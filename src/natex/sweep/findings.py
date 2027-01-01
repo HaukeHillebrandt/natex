@@ -323,7 +323,8 @@ def _to_the_day(r: Variable, t: Test) -> bool:
 
 
 def _where(r: Variable, t: Test) -> str:
-    """The cutoff in a headline: "at score = 60", "in 1990", "in Aug 2023", "on 2022-11-30"."""
+    """The cutoff in a headline: "at score = 60", "in 1990", "in Aug 2023", "on 2022-11-30". It is
+    "around Aug 2023" if only the search found it and a steep but smooth change fits as well."""
     if t.kind == SPELL:
         return during(r, t.cutoff, t.end, t.counts == "periods" or bool(np.isfinite(t.named)))
     if isinstance(r, Made) and r.where:
@@ -331,6 +332,8 @@ def _where(r: Variable, t: Test) -> str:
     at = cut_words(r, t)
     if r.kind != "time" or tells_age(r.key):  # those born before and after are people
         return f"at {r.key} = {at}"
+    if t.clear and t.p_sharp > SHARP and t.label is None and np.isnan(t.named):
+        return f"around {at}"
     return f"{'on' if re.fullmatch(r'[0-9]+-[0-9]+-[0-9]+', at) else 'in'} {at}"
 
 
@@ -1864,9 +1867,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         told, average = _told(v, e), f"From {at} on, {_average(v, rows)} for {called(g)}"
         headline = jump_of_group(t, story, e, _jump(e, told), the, who(g), where)
         sentence = _answer(
-            t, e, told, f"{average} is {told.right} instead of {told.the_left} that all other "
-            f"{rows} imply{told.both}.",
-            f"{average} is {told.right}, and all other {rows} imply {told.left}", "jump")
+            t, e, told, f"{average} is {told.right} instead of {told.the_left} that its own "
+            f"past and all other {rows} imply{told.both}.",
+            f"{average} is {told.right}, and its past and all other {rows} imply {told.left}",
+            "jump")
     else:
         told, slope = _told_bend(v, r, e), f"After {at} the slope of {the} for {called(g)}"
         other_way = "downward" if e.estimate > 0 else "upward"
@@ -1881,9 +1885,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                      f"{BESIDE_THEM.get(story, 'compared with the others')}"),
             f"bend in the trend of {the} for {not_here}")
         sentence = _answer(
-            t, e, told, f"{slope} is {told.right} instead of the {told.left} that all other "
-            f"{rows} imply (95% interval {told.interval}).",
-            f"{slope} is {told.right}, and all other {rows} imply {told.left}", "bend")
+            t, e, told, f"{slope} is {told.right} instead of the {told.left} that its own "
+            f"past and all other {rows} imply (95% interval {told.interval}).",
+            f"{slope} is {told.right}, and its past and all other {rows} imply {told.left}",
+            "bend")
     sentence += _starts_later(r, t, {f"row with {called(g)}": x[everyone & (flag == 1)],
                                      "other row": x[everyone & (flag == 0)]})
     mine, rest = f"{rows} with {called(g)}", f"other {rows}"
@@ -1975,9 +1980,10 @@ def _count(table: ColumnTable, t: Test, r: Variable, window: float | None = None
         *_abrupt(t, fit, fake, timed), _window(width.estimates, width.stable), _size(fit.ci),
     ]
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
-    u, near = center - t.cutoff, np.abs(center - t.cutoff) < fit.bandwidth
-    spread = tuple(float(np.mean((z - line[0] - line[1] * u)[near & side] ** 2))
-                   for line, side in zip(fit.lines, (u < 0, u >= 0)))
+    away = center - t.cutoff
+    near = np.abs(away) < fit.bandwidth
+    spread = tuple(float(np.mean((z - line[0] - line[1] * away)[near & side] ** 2))
+                   for line, side in zip(fit.lines, (away < 0, away >= 0)))
     e = in_averages(e, *spread) if t.kind == "jump" and np.isfinite(spread).all() else e
     where = _where(r, t)
     rows = table.rows_are if unit is None else f"units ({table.panel.unit})"
@@ -2554,7 +2560,7 @@ def _no_single_unit(e: AdoptionEffect | DoseEffect, ids: np.ndarray, names: np.n
 def with_other_laws(table: ColumnTable, t: Test, r: Variable) -> str:
     """Which other laws the same units got, and that their effect is no part of this one."""
     step, said = "year" if r.key.lower() in ("year", "yr") else "period", []
-    for other, n, most in t.beside:
+    for other, n, most in t.laws_out:
         law = table[other]
         what = " ".join(policy_words(law)) if law.kind == "binary" else f"{other} changes"
         said.append(f"{what} in {n} of these units as well, at most {most} "

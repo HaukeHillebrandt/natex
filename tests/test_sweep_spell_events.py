@@ -252,7 +252,7 @@ def test_a_second_lockdown():
         assert f.effect.ci[0] < size < f.effect.ci[1]
 
 
-@pytest.mark.parametrize("later, size, since", [(4, 4, "May 2015"), (-4, -4, "May 2016")])
+@pytest.mark.parametrize("later, size, since", [(4, 4, "in May 2015"), (-4, -4, "around May 2016")])
 def test_a_new_level_begins_with_what_is_left_out_next_to_it_or_after_it(later, size, since):
     """Higher still in its first year, or a rush before a lower level: the first one came with the
     time that is left out and the second one after it."""
@@ -261,7 +261,7 @@ def test_a_new_level_begins_with_what_is_left_out_next_to_it_or_after_it(later, 
         "month": pd.date_range("2012-01-01", periods=96, freq="MS").strftime("%Y-%m-%d"),
         "level": rng.normal(50, 1, 96) + 8 * ((t >= 40) & (t < 52)) + later * (t >= 52)})
     (f,) = _swept(df, "its").findings  # both begin or end at one date: one story
-    lasting = f"A {'jump' if later > 0 else 'drop'} in level in {since}"
+    lasting = f"A {'jump' if later > 0 else 'drop'} in level {since}"
     assert {f.headline, *f.also} == {
         "A temporary rise in level from May 2015 to Apr 2016", lasting}
     if f.headline == lasting:

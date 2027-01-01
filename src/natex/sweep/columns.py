@@ -641,6 +641,8 @@ ADDED_UP = {"cum", "cumul", "cumsum", "cumulative", "cumulated", "accumulated", 
 SUMS = {"total", "totals"}
 PERIODS = {1 / 365.25: "daily", 7 / 365.25: "weekly", 1 / 12: "monthly", 0.25: "quarterly",
            0.5: "half-yearly", 1.0: "yearly"}
+PERIOD_OF = {"daily": "day", "weekly": "week", "monthly": "month", "quarterly": "quarter",
+             "half-yearly": "half-year", "yearly": "year"}
 
 
 def _read_totals(table: ColumnTable) -> None:
@@ -693,6 +695,10 @@ def _read_totals_of_units(df: pd.DataFrame, table: ColumnTable) -> None:
     yearly rise. So the name has to say that something is added up, or the names of the rows do.
     Without such a word a total is what begins small and never falls in any of many units, and
     "total" may be the sum of several kinds as well: it has to begin small too.
+
+    Where rows come whenever something is added, most of them repeat the last total of their unit.
+    As observations they make the smallest wobble of an even pace a sure thing. A total that its
+    name gives away is then read at the end of every month, or another period, for all units alike.
     """
     place = _place_in_panel(table)
     if place is None:
@@ -703,12 +709,18 @@ def _read_totals_of_units(df: pd.DataFrame, table: ColumnTable) -> None:
     if not near.any() or gap[near].min() <= 0:
         return  # several rows for one unit and period
     usual = float(np.median(gap[near]))
-    near &= np.abs(gap / usual - 1) < 0.5
+    clock = next(v for v in table.of_kind("time") if v.source == table.panel.time)
+    in_years = clock.transform == "date" or "year" in clock.key.lower()
+    even = np.abs(gap / usual - 1) < 0.5
+    ends = None if not in_years or even[near].mean() >= 0.8 else _ends_of_periods(unit, when)
+    near &= even
+    if ends is not None:
+        rows, usual, near = ends
+        order, unit = order[rows], unit[rows]
     first = np.r_[True, np.diff(unit) != 0]
     last = np.r_[first[1:], True]
-    clock = next(v for v in table.of_kind("time") if v.source == table.panel.time)
     every = next((w for size, w in PERIODS.items() if abs(usual / size - 1) < 0.1), "") if (
-        clock.transform == "date" or "year" in clock.key.lower()) else ""
+        in_years) else ""
     told = "cumulat" in clock.source.lower() or any(  # "Cumulative through", "A100 cumulative to"
         df[c].dropna().astype(str).str.contains("cumulat", case=False).mean() > 0.9
         for c in df.columns if df[c].dtype.kind in "OTU")
@@ -721,6 +733,8 @@ def _read_totals_of_units(df: pd.DataFrame, table: ColumnTable) -> None:
                 is_clock(seen)):
             continue
         named, falls = told or bool(words & ADDED_UP), int(np.sum(seen < 0))
+        if ends is not None and not named:
+            continue
         if falls > 0.05 * named * seen.size:  # some totals are corrected later
             continue
         step[step < 0] = np.nan
@@ -739,9 +753,30 @@ def _read_totals_of_units(df: pd.DataFrame, table: ColumnTable) -> None:
                 aliases=[v.key, *v.aliases])
         table.notes.append(
             f"{v.key} adds something up in every {table.panel.unit}. It is examined by how much "
-            "comes on top in every period." + (
+            f"comes on top in every {'period' if ends is None else PERIOD_OF[every]}." + (
                 f" It falls in {falls} of {seen.size} periods, which no total does; they are left out."
                 if falls else ""))
+
+
+def _ends_of_periods(unit: np.ndarray, when: np.ndarray, most: int = 120, filled: float = 0.9,
+                     ) -> tuple[np.ndarray, float, np.ndarray] | None:
+    """The last row of every unit in every period, how long a period is, and between which of these
+    rows lies one. It is the shortest period in which nearly all units have a row nearly always,
+    the same one; None if there is none. ``when`` is in years."""
+    for size in PERIODS:
+        period = np.floor(when / size + 1e-6).astype(int)
+        if period.max() - period.min() >= most:
+            continue
+        rows = np.flatnonzero(np.r_[(np.diff(unit) != 0) | (np.diff(period) != 0), True])
+        u, p = unit[rows], period[rows]
+        whole = sum(int(np.ptp(p[u == k])) + 1 for k in np.unique(u))
+        ends = np.full(period.max() - period.min() + 1, -np.inf)
+        np.maximum.at(ends, period - period.min(), when)
+        alike = when[rows] >= ends[p - period.min()] - 1e-9
+        if rows.size < filled * whole or alike.mean() < filled:
+            continue
+        return rows, size, (np.diff(u) == 0) & (np.diff(p) == 1)
+    return None
 
 
 def _carries_on(step: np.ndarray, unit: np.ndarray, units: int = 5, steps: int = 60) -> bool:

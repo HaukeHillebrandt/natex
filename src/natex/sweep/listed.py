@@ -8,6 +8,11 @@ So the outcome is looked at inside every column of names, links or reports that 
 it never varies within one of them, there are two cases. Where a name comes back at several dates,
 the step says who is listed, and nothing else. Where every name has one date, a real change looks
 the same, but it has to be clear when every name counts once.
+
+In a panel nobody need be the same all the time to do this. Units that come and go are followed one
+by one there, each against its usual level. Few of a new chip are in use when it comes out, far
+fewer than usual later on: the makers that it joins lose something on that day, it seems, although
+nothing has gone. So a change is measured once more with those units that are there on both sides.
 """
 
 from __future__ import annotations
@@ -15,8 +20,8 @@ from __future__ import annotations
 import numpy as np
 
 from natex.sweep.columns import ColumnTable
-from natex.sweep.designs import Job, Test, run_job
-from natex.sweep.findings import LISTED, Check
+from natex.sweep.designs import SPELL, Job, Test, part_of, run_job
+from natex.sweep.findings import LISTED, Check, Finding, _by_design, _told, _told_bend
 from natex.sweep.spell_events import place
 
 NAMES = 6  # different ones that are seen again: fewer are kinds of rows, and no sources
@@ -58,6 +63,58 @@ def who_is_listed(table: ColumnTable, t: Test, rng: np.random.Generator) -> Chec
             else f"also for the {both} that have rows before and after: what changes is who is "
             "listed" if both > 1 else "so what changes is who is listed"))
     return None if once is None else _counted_once(table, t, *once, rng)
+
+
+def who_is_there(table: ColumnTable, f: Finding, rng: np.random.Generator) -> None:
+    """Is the change of ``f`` in a panel left with the units that have rows on both sides of it?
+    If it is, but of quite another size, the sentence tells that one too. Nothing is said where
+    nobody comes or goes."""
+    t = f.test
+    if table.panel is None or not table.periods(t.running) or t.design not in ("its", "did") or (
+            t.target not in table):
+        return
+    name, part, spell = table.panel.unit, part_of(table, t), t.kind == SPELL
+    r, v, unit = part[t.running], part[t.target], table.units[name]
+    if v.source in (name, *table.cells):
+        return
+    x, flag = r.values, np.zeros(unit.size) if t.group is None else part[t.group].values
+    known = (unit >= 0) & np.isfinite(x) & np.isfinite(v.values) & np.isfinite(flag)
+    late = (x >= t.cutoff) & ~(spell & (x >= t.end))
+    before, after = (np.bincount(unit[known & side], minlength=unit.max() + 1) > 0
+                     for side in (~late, late))
+    gone = known & (before != after)[unit]
+    if not gone.any():
+        return
+    some = f"each {name} that has rows {'then and at other times' if spell else 'before and after'}"
+    count = f"({np.unique(unit[known & ~gone]).size} of {np.unique(unit[known]).size})"
+    if any(not (known & ~gone & (flag == side)).any() for side in np.unique(flag[known])):
+        return f.add(Check(LISTED, False, f"nothing is left to compare with only {some} {count}"))
+    few = Check(LISTED, None, f"too few rows of {some} {count}")
+    try:
+        stay = part_of(table.blank(t.target, gone), t)
+        left = _by_design(stay, t, rng, False, ()).effect
+    except (ValueError, np.linalg.LinAlgError):
+        return f.add(few)
+    share = left.estimate / f.effect.estimate
+    if not np.isfinite(share):
+        return f.add(few)
+    job = Job(t.design, t.running, (t.target,), t.group, t.unit, label=t.label, **place(t))
+    if 0.5 <= share <= 2:
+        return f.add(Check(LISTED, True, f"remains with only {some} {count}"))
+    clear = share > 0 and next(a.p_value for a in run_job(stay, job, rng, replicas=199)
+                               if a.kind == t.kind) <= 0.01
+    if clear:
+        told = _told_bend(v, r, left) if t.kind == "kink" else _told(v, left)
+        f.sentence += f" With only {some} it is {told.right} instead of {told.left}."
+        return f.add(Check(LISTED, True, f"still clear with only {some} {count}, but of another "
+                           "size"))
+    # a part of the rows gives another answer than all of them, and the less sure it is the more so
+    luck = 2 * np.sqrt(max(left.se**2 - f.effect.se**2, 0.0))
+    if abs(f.effect.estimate - left.estimate) < luck:
+        return f.add(Check(LISTED, None, f"not clear with only {some} {count}, but that may be "
+                           "chance: they are few"))
+    return f.add(Check(LISTED, False, f"mostly gone with only {some} {count}: what changes is who "
+                       "is listed"))
 
 
 def _ids(names: np.ndarray) -> np.ndarray:

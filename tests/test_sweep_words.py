@@ -1578,7 +1578,7 @@ def test_slopes_are_compared_in_the_steps_of_the_sentence():
     ("rd", lambda: _people().assign(income=lambda d: d.income + 12 * (d.score >= 60)),
      dict(targets=["income"]), ("score", 58), "a jump at score = 60"),
     ("did", lambda: _launches(effect=15, n=1500), dict(targets=["weight"], groups=["maker = A"]),
-     ("launched", "2017-04-15"), "a jump on 2017-06-19"),
+     ("launched", "2017-04-15"), "a jump around 2017-06-19"),
     ("arrivals", lambda: _entries(effect=0.8), {}, ("registered", "2012-02-01"),
      "a jump in May 2012")])
 def test_a_named_place_is_not_confirmed_when_another_one_fits_clearly_better(

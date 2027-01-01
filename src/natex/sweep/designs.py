@@ -195,7 +195,7 @@ class Test:
     lone: float = float("nan")  # the gain of the best one without such a lasting change
     adoption: AdoptionEffect | DoseEffect | None = field(default=None, repr=False, compare=False)
     # what a policy did, with the assignments behind the p-value: the checks use the same ones
-    beside: tuple[tuple[str, int, int], ...] = field(default=(), repr=False)
+    laws_out: tuple[tuple[str, int, int], ...] = field(default=(), repr=False)
     # laws whose effect is taken out: how many units got both, and at most so many periods apart
 
     @property
@@ -208,7 +208,7 @@ class Test:
         return {k: getattr(self, k) for k in COLUMNS}
 
 
-COLUMNS = tuple(f.name for f in fields(Test) if f.name not in ("adoption", "beside"))
+COLUMNS = tuple(f.name for f in fields(Test) if f.name not in ("adoption", "laws_out"))
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:
@@ -1000,10 +1000,13 @@ def _feast_jobs(
 ) -> Iterator[Job]:
     """What is asked about every feast: the number of rows, of all and per group in ``counted``
     (None: rows are no events), and the outcomes, of all rows and in each of ``groups``. What has
-    too few rows is left out, unless ``every``: whoever names a column gets the reason."""
+    too few rows is left out, unless ``every``: whoever names a column gets the reason. What a
+    table knows once a month only, as the monthly rise of a total, says nothing about a feast."""
     dated = np.isfinite(r.values)
     rows = {g.key: dated & (g.values == 1) for g in (*(counted or ()), *groups)}
     known = {v.key: np.isfinite(v.values) for v in ys}
+    ys = [v for v in ys if known[v.key].all() or days_of(
+        replace(r, values=np.where(known[v.key], r.values, np.nan))) is not None]
     for feast in FEASTS:
         counts = [] if counted is None else [ROWS, *(
             f"{ROWS}: {g.key}" for g in counted if every or feast.enough(rows[g.key].sum()))]

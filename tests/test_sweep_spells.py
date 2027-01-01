@@ -743,7 +743,8 @@ def test_a_finding_about_one_group():
     assert re.fullmatch(r"A temporary rise in minutes for clinic = Birch from 2020-0[3-6]-\d\d to "
                         r"2020-0[3-6]-\d\d, but not for the others", f.headline)
     assert re.search(r"the average of minutes for clinic = Birch is [\d.]+ instead of the [\d.]+ "
-                     r"that all other visits imply \([\d.]+ higher; 95% interval", f.sentence)
+                     r"that its other times and all other visits imply \([\d.]+ higher; 95% "
+                     r"interval", f.sentence)
     assert f.assumption.startswith("This is causal if clinic = Birch would otherwise have kept")
     named = {c.name for c in f.checks}
     assert {"parallel before", "others stay calm", "placebo dates", "back afterwards", "window",

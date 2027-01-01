@@ -533,6 +533,24 @@ def test_a_group_that_only_follows_the_others_less_is_no_finding():
     assert check.passed is False and "9" in check.detail
 
 
+def test_more_rows_in_one_group_between_two_of_its_breaks():
+    """Only the periods between the neighbouring breaks are used, for the other rows as well."""
+    rng, rows = np.random.default_rng(1), []
+    for m in range(60):
+        month = pd.Timestamp("2018-01-01") + pd.DateOffset(months=m)
+        for kind, rate in (("letters", 30 + 60 * (20 <= m < 40)), ("calls", 50)):
+            days = rng.integers(0, 28, rng.poisson(rate))
+            rows += [((month + pd.Timedelta(days=int(d))).date().isoformat(), kind) for d in days]
+    df = pd.DataFrame(rows, columns=["day", "kind"])
+    table, best, _ = _find(df, design="arrivals", target="number of rows: kind = letters",
+                           running="day")
+    first, second = 2019 + 8 / 12, 2021 + 4 / 12
+    f = examine(table, replace(best, cutoff=first, between=(-np.inf, second)),
+                np.random.default_rng(0))
+    check = next(c for c in f.checks if c.name == "others stay calm")
+    assert check.passed and f.effect.estimate > 0
+
+
 @pytest.mark.parametrize("column, level, said", [
     ("Country", "China", "China"),
     ("Organization categorization", "Industry alone", "Industry alone"),

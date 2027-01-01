@@ -229,9 +229,10 @@ shifted. Where rows come in lots every day with new rows counts once, as above. 
 large factors: what the same days of other years say is pulled towards an even spread, and no more
 rows are expected on the days of a feast than the fullest stretch of that year held. If there are
 only three feasts, at least five have to be expected at each. natex computes the dates itself, for
-the years from 1900 to 2100. A group is asked about only if it has enough rows for 20 of them to
-fall into the weeks around the feast. In 2,000 made-up tables each of three kinds without an
-effect p ≤ .05 comes up in 5.1% to 5.3% and p ≤ .01 in 0.8% to 1.1% (same script).
+the years from 1900 to 2100. What is known only once a month, such as the sum of each month, is
+not asked about feasts. A group is asked about only if it has enough rows for 20 of them to fall
+into the weeks around the feast. In 2,000 made-up tables each of three kinds without an effect p ≤
+.05 comes up in 5.1% to 5.3% and p ≤ .01 in 0.8% to 1.1% (same script).
 
 **Experiments.** A randomised column looks like any other column, so whoever asks has to say that
 something was assigned: `--assigned treat`, or `--assigned "effort within model"` for models that
@@ -428,6 +429,13 @@ firms, wages never fall in most of them either, and a law lifts their level once
 yearly rise. There the name of a column has to say that it adds up ("total_cases", "cumulative
 units"), or the names of the rows do ("A100 cumulative to March 2024"), or it begins small and never
 falls in any of many units.
+
+Some tables have a row for every event and not for every period: a new model comes out, and with it
+the number of models trained on each chip so far. Such a total is read at the end of every month,
+quarter or year, the shortest of them in which nearly every group has a row, and only if its name
+says that it adds up. Read row by row it is a staircase, and any stretch without an event looks
+like a break. In 40 made-up tables in which the totals of five chips grew at an even pace, 15 had a
+finding in the total when it was read row by row, and 1 has one now.
 
 **In percent or in units.** A wave brings 50 more cases in a small country and 5,000 more in a
 large one. Counted in cases every country leaves the path of the others, in percent none does.
@@ -774,9 +782,10 @@ discoveries they would make the other designs less careful.
 | no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. If the group has a quarter of the rows or less, the change is the story of that group, and the page only counts it. It stays open where the group is so large that chance can do as much without it. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most). For a pile: most of it is gone if every value counts once for each name | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial`, piles |
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
 | who is listed | the outcome never varies within a name of another column (a maker has one country, a report one number of examples), so what changes is who is listed. Asked where at least six names are seen again and hold two thirds of the rows, and 95% of these rows have the usual value of their name. If every name has one date, each of them counts once and the break has to be clear again (p ≤ 0.01) | jumps and bends in `its`, `did`, without a panel |
+| who is listed, in a panel | units that have rows on one side of the date only came with it or went with it. They are taken out and the change is measured again. Passed if it stays between half and twice its size, or if it is clear by itself (p ≤ 0.01) and points the same way; then the sentence tells this size too. Open if so few units are left that the difference may be chance | `its` and `did` in a panel where somebody comes or goes |
 | more than its usual steps | a whole number that stays the same most of the time (open adverts, staff) has made steps of this size elsewhere: what counts there are its moves, not the days. It passes where one step is 6.3 times as large as every other one, or where the moves within 30 steps in a row add up to more than the same moves do in 999 random orders. A change of four or less is never enough | jumps in a single series in `its`, or of some units of a panel in `did` |
 | table kept alike | notes, links or sources change at the same date or value, or so does the number of rows of which nobody knows what they are ("unknown"; not in a cross table, where "unspecified" is a cell like the others): the table was probably filled in differently from then on. Decides on its own for numbers of rows; for averages it caps the grade at weak as well, see below | `its`, `rd`, `within`, `density`, `arrivals`, `did`, `exposure`, `policy`, `dose`, `waves`, where a table has notes, links or sources |
-| the world, not the table | never fails, but stays open where a cell is filled in from some date on, or where the group is "unknown": that may be the work on the table. Never strong | "X is reported", categories such as "unknown" |
+| the world, not the table | never fails, but stays open where a cell is filled in from some date on, or where the group is "unknown", also with other groups left out of the comparison: that may be the work on the table. Never strong | "X is reported", categories such as "unknown" |
 | one kind of rows | the cell is filled in for every row of one kind, more of them are listed from then on, and among the others most of the change is gone | "X is reported" |
 | back afterwards | half of a temporary change or more is still there afterwards, compared with where a straight line through the time before and after would be. Open with fewer than two periods on a side | temporary changes |
 | not every year | the level changes in the same way at the same time of other years, by half as much or more: a season. Open if the table has no other year. Decides on its own | temporary changes |
@@ -842,13 +851,15 @@ Seven checks name another explanation when they fail: "others stay calm" (it hap
 everybody), "table kept alike" (the table was filled in differently), "no single group" (one group
 did it all), "mix of rows" (other kinds of rows came in), "who is listed" (nobody changed, others
 were listed), "more than its usual steps" (the number moves by as much now and then) and "possible
-levels" (the comparison expects a share below 0% or above 100%). Of 14 findings in real tables
-about language models that independent checkers tried to refute, five had failed one of the first
-four, and none of the five was an effect. "Sharp" is none of these checks: people act before a
-deadline, so a true change need not be abrupt. "Clear size" names no other explanation, but decides
-as well. A search can be sure that something changes at a date while the size stays open, and who
-reads "27 fewer, and it may be 25 more" has learned of no effect. Of 126 planted effects that were
-found, none failed it.
+levels" (the comparison expects a share below 0% or above 100%). "Who is listed" was measured in
+320 made-up panels in which some units came late (two regions over 40 years, and chips in use by
+quarter). Of 160 without an effect 8 had a strong or moderate finding without this check and 3
+with it, of 160 with one 67 and 63. Of 14 findings in real tables about language models that
+independent checkers tried to refute, five had failed one of the first four, and none of the five
+was an effect. "Sharp" is none of these checks: people act before a deadline, so a true change
+need not be abrupt. "Clear size" names no other explanation, but decides as well. A search can be
+sure that something changes at a date while the size stays open, and who reads "27 fewer, and it
+may be 25 more" has learned of no effect. Of 126 planted effects that were found, none failed it.
 
 The rule matters most. Among 150 published tables a jump at a value that nothing explains was
 usually a difference between kinds of rows (first basemen drop fewer balls, an associate degree
@@ -990,7 +1001,8 @@ What follows from these numbers:
   change in one of several groups, where only the rows of that group speak: an unknown date
   and a trend of its own cost about three quarters of what they could show.
 - A date found from the data has a confidence interval. The headline gives the best single
-  month, the paragraph gives the interval. Above the checks stands what speaks against the finding.
+  month, the paragraph gives the interval. "Around Aug 2023" means that a steep but smooth change
+  fits as well. Above the checks stands what speaks against the finding.
 - "Strong" means real, abrupt and not explained by the usual artefacts. It does not mean
   causal. That rests on the assumption printed under every finding, and on knowing what else
   happened at that point.

@@ -158,7 +158,7 @@ from natex.sweep.findings import (
     twice_at_one_place,
     while_words,
 )
-from natex.sweep.listed import who_is_listed
+from natex.sweep.listed import who_is_listed, who_is_there
 from natex.sweep.local import local_fit, pick_bandwidth
 from natex.sweep.news import always_there, filled_in, tell, under_what_was_measured
 from natex.sweep.other_laws import each_alone
@@ -2012,9 +2012,12 @@ def _keys(
 
 
 def _nobody_knows(table: ColumnTable, t: Test) -> str | None:
-    """The category that says that nobody knows, if the question is about the rows in it."""
-    return next((k for k in (t.group, t.target.removeprefix(f"{ROWS}: "))
-                 if k in table and nobody_knows(table[k].level)), None)
+    """The category that says that nobody knows, if the question is about the rows in it, whoever
+    they are compared with."""
+    if t.group is not None and nobody_knows(table[t.group].level):
+        return called(table[t.group])
+    k = t.target.removeprefix(f"{ROWS}: ")
+    return k if k in table and nobody_knows(table[k].level) else None
 
 
 def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:
@@ -2106,6 +2109,8 @@ def _examine_events(
                     table, t, result.effect, g)) if t.clear else ():
                 if check is not None:
                     result.add(check)
+            if t.clear:
+                who_is_there(table, result, g)
             filled, nobody = filled_in(table, t) is not None, _nobody_knows(table, t)
             if filled or nobody:
                 result.add(FILLED_IN if filled else looked_up(nobody))

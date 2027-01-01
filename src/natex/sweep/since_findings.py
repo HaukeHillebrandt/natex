@@ -106,9 +106,9 @@ def tell_since(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     average = f"From {where.partition(' ')[2]} on, {_average(v, rows)} for {called(g)}"
     headline = jump_of_group(t, story, eff, _jump(eff, told), the, who(g), where)
     sentence = _answer(
-        t, eff, told, f"{average} is {told.right} instead of {told.the_left} that all other {rows} "
-        f"imply{told.both}.",
-        f"{average} is {told.right}, and all other {rows} imply {told.left}", "jump")
+        t, eff, told, f"{average} is {told.right} instead of {told.the_left} that its own past "
+        f"and all other {rows} imply{told.both}.",
+        f"{average} is {told.right}, and its past and all other {rows} imply {told.left}", "jump")
     sentence += said + f" That is {e.n_treated} of {n} units ({unit})."
     least = e.smallest_p
     if least > t.level or 0.01 < least and t.p_value < 1.5 * least:

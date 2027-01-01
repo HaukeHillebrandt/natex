@@ -201,7 +201,7 @@ def test_a_bend_is_told_by_what_a_step_adds_every_year(rng):
     rent = 300 + 8 * size + 1.5 * np.clip(t - 4, 0, None) * (size - 80) + rng.normal(0, 60, n)
     df = pd.DataFrame({"year": 2012 + t, "size": size, "rent": rent})
     f = finding(df, rng, "rent", "size", "year", kind="kink")
-    assert re.fullmatch(r"The trend in rent bends (up|down)ward in \w{3} 201\d where size is "
+    assert re.fullmatch(r"The trend in rent bends (up|down)ward around \w{3} 201\d where size is "
                         r"(high|low), compared with where it is (high|low)", f.headline), f.headline
     assert re.match(r"After \w{3} 201\d the difference in rent that each additional 20 units of "
                     r"size make changes by \+[\d.]+ per year instead of [+−]?[\d.]+ per year",
@@ -244,7 +244,7 @@ def test_the_same_percentage_for_all_is_no_matter_of_the_amount(rng):
     f = finding(sold(rng, rise=0.4), rng, "price", "size", "sold")
     assert f.test.p_value < 1e-3 and f.grade == "weak"
     assert checks(f)["in percent, too"] is False and checks(f)["others stay calm"] is False
-    assert re.match(r"Price jumps in \w{3} 201\d, and more where size is high", f.headline)
+    assert re.match(r"Price jumps around \w{3} 201\d, and more where size is high", f.headline)
 
 
 def strikes(rng, n=3000, common=0.0, more=0.0, base=-2.5):

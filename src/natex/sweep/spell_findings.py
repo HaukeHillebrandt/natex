@@ -476,8 +476,9 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
                     f"for {whom} {more} than for the others")
     sentence = _answer(
         t, e, told, f"{capitalized(time)} {average} is {told.right} instead of {told.the_left} "
-        f"that all other {rows} imply{told.both}.",
-        f"{capitalized(time)} {average} is {told.right}, and all other {rows} imply {told.left}",
+        f"that its other times and all other {rows} imply{told.both}.",
+        f"{capitalized(time)} {average} is {told.right}, and its other times and all other {rows} "
+        f"imply {told.left}",
         WHAT)
     mine, rest = f"{rows} with {called(g)}", f"other {rows}"
     for one, used, these, those in ((1, s.n_treated, mine, rest), (0, s.n_control, rest, mine)):
