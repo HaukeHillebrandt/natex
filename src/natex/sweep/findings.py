@@ -99,7 +99,7 @@ NONE = "none"  # what is printed in place of a grade when the answer is no
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
 SEARCHED, RULE, SIZE = "clear after the search", "known rule", "clear size"
 KEPT, FILLED = "table kept alike", "the world, not the table"
-SAME_NUMBER = "same number of rows"
+SAME_NUMBER, SISTERS = "same number of rows", "other tables"
 CAUSAL = "This is causal if"  # how the assumption of a finding begins
 NO_CAUSE = "As an answer about cause and effect this holds if"
 NARROW = " and rule out larger changes."  # how the sentence goes on that says what they allow
@@ -902,8 +902,9 @@ CURVED = ("nothing in this table says why the trend should change at this value,
 
 
 def refuted(f: Finding) -> bool:
-    """Did a check that decides on its own speak against it?"""
-    return any(c.decisive and c.passed is False for c in f.checks)
+    """Did a check that decides on its own speak against it? What is missing in another table is no
+    such case: the page says where."""
+    return any(c.decisive and c.passed is False and c.name != SISTERS for c in f.checks)
 
 
 def _by_definition(v: Variable, x: np.ndarray, c: float, h: float) -> list[Check]:

@@ -2,8 +2,8 @@
 
 **Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `again`, `season`, `did`,
 `subset`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`, `edges`, `feasts`, `trial`,
-`by_date`, `quantities`, `local`, `per_unit`, `findings`, `refusals`, `runner`), figures in
-`natex.sweep.figures`, pages in `natex.sweep.report`.
+`by_date`, `quantities`, `local`, `per_unit`, `findings`, `refusals`, `runner`, `sisters`), figures
+in `natex.sweep.figures`, pages in `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--group COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
 **Python:** `natex.sweep.sweep(df, rng=...)`.
@@ -548,6 +548,7 @@ policies, amounts and feasts are corrected as families of their own.
 | back when it goes back | where the amount went the other way the outcome did not. Open where hardly any unit went the other way | `dose` |
 | gone afterwards | half of the change or more is still there after the rule has ended, or once the amount is back where it was. For an amount it stays open where the units that went back cannot tell | `policy`, rules that end, `dose` |
 | back after each end | the same for a rule that applies more than once: after its ends, half of the change or more is still there, compared with the time before its first start. Open if no unit was seen at both times | `policy`, rules that come and go |
+| other tables | where several tables are searched at once, every strong or moderate finding is asked again at its place in the others that have the same columns and the same group. It fails if it is missing, or goes the other way, in as many tables as show it. Missing means: no answer of yes among at least as many rows, and the size found here outside of the interval. Decides on its own. A table that shares most of its rows with this one cannot confirm anything, but a longer copy in which the change is gone counts. In Python: `natex.sweep.sisters.ask_again(results, rng)` | all but `subset`, `corner`, `trial`, `feast` |
 
 *Strong*: at least four checks ran, all passed, at least one of them repeated the result (a
 placebo or held-out rows), none of the first two is open, and there is a comparison.

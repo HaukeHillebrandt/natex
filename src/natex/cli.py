@@ -47,6 +47,7 @@ from natex.survey import survey as run_survey
 from natex.sweep.report import write_report
 from natex.sweep.runner import WrongName
 from natex.sweep.runner import sweep as run_sweep
+from natex.sweep.sisters import ask_again
 from natex.sweep.tables import column_of, find_tables, lacking, left_out
 from natex.validate.density import density_test
 from natex.validate.panel import (
@@ -505,6 +506,14 @@ def sweep(
             typer.echo(fill(line, 110, initial_indent="  ", subsequent_indent="    "))
     if not results:
         raise typer.Exit(code=2)
+    if len(results) > 1:
+        try:
+            for res, f, check in ask_again(results, np.random.default_rng(seed), replicas=replicas):
+                typer.echo(fill(f"{res.name}, asked again elsewhere: {f.headline} ({f.grade}): "
+                                f"{check.detail}", 110, subsequent_indent="    "))
+        except Exception as exc:  # noqa: BLE001 - the report of every table is ready
+            typer.echo(f"findings were not asked again in the other tables: natex stopped with "
+                       f"{type(exc).__name__}: {exc}")
     page = write_report(results, out, failed=failed, workers=workers)
     typer.echo(f"report: {page}")
 

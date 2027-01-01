@@ -142,7 +142,8 @@ Excel (.xlsx) and Parquet; dates, "$1,200", Yes/No and lists in a cell are under
 files it left out. One that cannot be used is named in the report and stops nothing. `--ignore`,
 `--at` and `--assigned` count in the tables that have the column, and a table without the column of
 `--outcome` or `--group` is left out. For several tables with different settings, write a plan
-([format](AGENTS.md#plan-files-for-natex-sweep)).
+([format](AGENTS.md#plan-files-for-natex-sweep)). What is found in one table is asked again in the
+others that have the same columns; where it is missing in a table as large, it is weak.
 `out/sweep/` holds `report.html` (one self-contained file), `report.md`, and per table the
 figures, `findings.json` and `tests.csv` with every question that was asked and its answer.
 
