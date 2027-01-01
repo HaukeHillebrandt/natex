@@ -988,8 +988,8 @@ def _totals_of_panel(df: pd.DataFrame, table: ColumnTable) -> pd.DataFrame:
     """"All firms" is no firm: it moves whenever one of them does, and no firm can be compared with
     a number that holds its own."""
     p = table.panel
-    column = next(c for c in df.columns if str(c) == p.unit)
-    if pd.api.types.is_numeric_dtype(df[column]):
+    column = next((c for c in df.columns if str(c) == p.unit), None)
+    if column is None or pd.api.types.is_numeric_dtype(df[column]):
         return df
     when = next(v for v in table.of_kind("time") if v.source == p.time).values
     others = np.unique(np.nan_to_num(when, nan=-1e9), return_inverse=True)[1].ravel()
