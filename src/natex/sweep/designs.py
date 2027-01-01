@@ -1017,14 +1017,14 @@ def run_job(
         return _within_tests(table, job, rng, replicas)
     if job.design == "did":
         out: list[Test] = []
-        g = table[job.group].values
+        g, made = table[job.group].values, ({}, Scanners(job.ends))
         for key in job.targets:
             y = table.along(r.key, key, job.group).values
             independent = table.dependent(r.key, key) is None and all(
                 independent_rows(x, y, places, g) for places in table.units.values())
             result = group_break(x, y, g, rng, replicas=replicas, at=job.ends or job.at,
                                  independent=independent, panel=table.periods(r.key),
-                                 kinds=job.kinds)
+                                 kinds=job.kinds, made=made)
             s = result.series
             used = np.isfinite(x) & np.isfinite(y) & np.isfinite(g) if s is None else (
                 s.n_treated + s.n_control)

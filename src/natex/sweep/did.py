@@ -339,11 +339,19 @@ def independent_rows(t: np.ndarray, y: np.ndarray, places: np.ndarray, g: np.nda
     return abs(ratio - 1) <= 2 * np.sqrt(2 / df + 2 / df_inside)
 
 
-def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None) -> BreakScanner:
+def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None,
+                 made: dict[tuple, BreakScanner] | None = None) -> BreakScanner:
+    """``made`` are the scanners of other outcomes: those with the same rows share one."""
     small = np.minimum(s.n_treated, s.n_control)
-    return BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
-                        kinds=kinds, min_side=int(np.clip(0.08 * small.sum(), 6, 25)),
-                        max_df=GAP_DF, at=at)
+    same = kinds, at, *(v.tobytes() for v in (s.center, s.start, s.end, small, s.weights))
+    if made is None or same not in made:
+        scanner = BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
+                               kinds=kinds, min_side=int(np.clip(0.08 * small.sum(), 6, 25)),
+                               max_df=GAP_DF, at=at)
+        if made is None:
+            return scanner
+        made[same] = scanner
+    return made[same]
 
 
 def held_out_group(
@@ -370,13 +378,14 @@ def group_break(
     t: np.ndarray, y: np.ndarray, g: np.ndarray, rng: np.random.Generator, *,
     kinds: tuple[str, ...] = ("jump", "kink"), replicas: int = 499,
     at: float | tuple[float, float] | None = None, independent: bool = False, panel: bool = False,
+    made: tuple[dict, Scanners] | None = None,
 ) -> GroupBreak:
     """Search every date for a jump or a kink in the gap between group ``g`` and the rest, or for
     a "spell": a gap that is different for a while (:mod:`natex.sweep.spells`).
 
     ``at`` tests one date fixed in advance instead, or both ends of a spell. ``independent`` rows
     (new people every year, not the same firms) show inside each period how uncertain its
-    averages are.
+    averages are. ``made`` keeps the scanners for the next outcome.
     """
     t, y, g = (np.asarray(v, dtype=float) for v in (t, y, g))
     s = group_series(t, y, g, split=at, panel=panel)
@@ -386,11 +395,12 @@ def group_break(
         return GroupBreak(None, {k: untestable(k, why, n) for k in kinds})
     ends = at if isinstance(at, tuple) else None
     lasting = tuple(k for k in kinds if k != SPELL)
-    scanner = _gap_scanner(s, lasting, None if ends else at)
+    gaps, spells = made or ({}, Scanners(ends))
+    scanner = _gap_scanner(s, lasting, None if ends else at, gaps)
     tests = scanner.scan(s.difference, rng, replicas=replicas,
                          noise=s.noise if independent else None) if lasting else {}
     if SPELL in kinds:
-        tests[SPELL] = in_gap(s, scanner, Scanners(ends), rng.spawn(1)[0], replicas=replicas,
+        tests[SPELL] = in_gap(s, scanner, spells, rng.spawn(1)[0], replicas=replicas,
                               independent=independent)
     return GroupBreak(s, {k: with_rows(r, s, t, y, g) for k, r in tests.items()})
 
