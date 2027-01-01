@@ -241,8 +241,9 @@ the finding names itself. `--at points=60=insured`, with the name of a column as
 this is the treatment. Nobody is then compared among those who took it only: they are no longer
 alike on both sides. Where two amounts change at once nobody can tell what one unit of each does.
 And the number is right only if the rule works through nothing but this column. No table can show
-that, so it stands in the assumption of the finding. In `findings.json` it is `effect.per_unit`,
-with `estimate`, `interval`, `of` (which column), `unit` and `holds_if`.
+that, so it stands in the assumption of the finding, together with what else switches there. In
+`findings.json` it is `effect.per_unit`, with `estimate`, `interval`, `of` (which column), `unit`
+and `holds_if`.
 
 Three things the search cannot see. A cutoff that holds only for a combination of groups (the
 young in the North), or for fewer than 100 rows, is found only if it is still visible in a larger

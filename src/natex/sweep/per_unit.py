@@ -241,7 +241,8 @@ def add_per_unit(
         f.sentence += (f" There {', '.join(several[:-1])} and {several[-1]} change at once, so "
                        "nobody can tell what one unit of each does.")
     elif turns:
-        _tell_rule(rows, f, turns[0], r)
+        other = "" if switch is None else rows[switch.test.target].source
+        _tell_rule(rows, f, turns[0], r, "" if other == turns[0].amount.source else other)
     elif t.kind == "jump" and t.design != "its" and not (named and there):
         taken = [rows[k] for k in named] or _switching(rows, f, members)
         if len(taken) == 1 and (named or switch is not None and taken[0].key == switch.test.target
@@ -250,8 +251,9 @@ def add_per_unit(
                 switch.test.target == taken[0].key))
 
 
-def _tell_rule(rows: ColumnTable, f: Finding, turn: Turn, r: Variable) -> None:
-    """The size per unit of an amount that everybody gets by a rule."""
+def _tell_rule(rows: ColumnTable, f: Finding, turn: Turn, r: Variable, other: str = "") -> None:
+    """The size per unit of an amount that everybody gets by a rule. ``other``: what else switches
+    there. It may be how the amount works, or a reason of its own."""
     e, key = f.effect, turn.amount.key
     size, ends = e.estimate / turn.change, sorted(q / turn.change for q in e.ci)
     if f.test.kind == "jump":
@@ -275,6 +277,7 @@ def _tell_rule(rows: ColumnTable, f: Finding, turn: Turn, r: Variable) -> None:
             f"There {there}, so {much}.")
     only = f"nothing but {key} changed at that moment" if r.kind == "time" else (
         f"the rule works through nothing but {key}")
+    only += other and f", and {other} changes only because of it"
     f.sentence += f" {words}"
     f.assumption += f" The size per unit of {key} needs one thing more: {only}."
     f.evidence["treatment"] = r, turn.amount, None

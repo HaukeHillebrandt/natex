@@ -283,6 +283,20 @@ def test_the_name_of_the_rule_is_no_rival_of_its_amount():
     assert f.effect.per_unit.of == "grant" and "There grant goes from 0 to 5000" in f.sentence
 
 
+def test_what_else_switches_there_must_come_from_the_amount():
+    """Most schools with the grant have lessons in the afternoon. If not because of the grant, a
+    part of its effect is theirs."""
+    df, rng = _grants(), np.random.default_rng(1)
+    df["lessons"] = np.where(rng.random(len(df)) < np.where(df["points"] >= 60, 0.7, 0.1), "yes",
+                             "no")
+    f = _lead(_sweep(df), "results", "points")
+    assert "goes from" in f.sentence.split("the share of rows with lessons ")[1]
+    assert "There grant goes from 0 to 5000: for every 1000 more" in f.sentence
+    assert f.effect.per_unit.holds_if == ("the rule works through nothing but grant, and lessons "
+                                          "changes only because of it")
+    assert f.assumption.endswith(f"needs one thing more: {f.effect.per_unit.holds_if}.")
+
+
 def test_without_a_rule_there_is_no_size_per_unit():
     rng = np.random.default_rng(0)
     df = _grants(per=0.0).drop(columns="grant")
