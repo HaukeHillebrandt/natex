@@ -11,6 +11,7 @@ from natex.data.parse import typed_frame
 from natex.data.spec import Dataset
 from natex.intake.analyst import study
 from natex.survey.runner import survey
+from natex.sweep.runner import sweep
 
 
 def _grants(n=200):
@@ -140,6 +141,41 @@ def test_a_comma_in_a_name_and_in_every_number_separates_nothing(tmp_path):
     (tmp_path / "t.csv").write_text("Jahr;Umsatz, netto\n2001;5,3\n2002;6,1\n2003;7,2\n")
     df = typed_frame(read_table(tmp_path / "t.csv"))[0]
     assert list(df["Umsatz, netto"]) == [5.3, 6.1, 7.2] and list(df["Jahr"]) == [2001, 2002, 2003]
+
+
+def _sales(path, more="", sep=";"):
+    """Sales as a German office writes them, with one more cell in each row."""
+    sales = [969, 1231, 1150, 898, 1300, 45000, 7] * 8
+    days = pd.date_range("2019-06-01", periods=len(sales))
+    lines = [sep.join([f"{d:%d.%m.%Y}", f"{x:,}".replace(",", "."), *([more] if more else [])])
+             for d, x in zip(days, sales, strict=True)]
+    path.write_text("\n".join([sep.join(["day", "sales", "more"][: 3 if more else 2]), *lines]))
+    return read_table(path), sales
+
+
+@pytest.mark.parametrize("sep, more", [(";", "9,6"), (";", "1.231,50"), (";", "1.231.000"),
+                                       (";", "0,075"), (";", "9,6 \u20ac"), (",", '"9,6"')])
+def test_a_point_between_thousands_is_no_decimal_point(sep, more, tmp_path):
+    """A rise from 969 to 1.231 was a fall by more than 99%, although another column with 9,6 tells
+    what a point means in this file."""
+    df, sales = _sales(tmp_path / "t.csv", more, sep)
+    assert list(df["sales"]) == sales and "notes" not in df.attrs
+    euros = df.assign(sales=[f"{x:,} \u20ac".replace(",", ".") for x in sales])
+    assert list(typed_frame(euros)[0]["sales"]) == sales
+
+
+def test_a_file_that_does_not_tell_what_a_point_means_gets_a_note(tmp_path):
+    df, sales = _sales(tmp_path / "t.csv")
+    assert list(df["sales"])[:2] == [969, 1.231]
+    found = sweep(df, at=[("day", "20.06.2019", None)], search=False, replicas=19)
+    assert found.remarks[0].startswith("read as a number with decimals: 1.231 in sales. Nothing")
+    df, _ = _sales(tmp_path / "t.csv", "9.6")  # a decimal point
+    assert list(df["sales"])[:2] == [969, 1.231] and "notes" not in df.attrs
+    for cells in ("1.231,2.5,3.125", "0.969,1.231,1.15", "969,1231,1.231", "1.231,2.105,3.125",
+                  "969,898,1231"):
+        (tmp_path / "t.csv").write_text("\n".join(["x", *cells.split(",")] ) + "\n")
+        df = read_table(tmp_path / "t.csv")
+        assert list(df["x"]) == [float(c) for c in cells.split(",")] and "notes" not in df.attrs
 
 
 def test_the_survey_reads_a_file_as_all_other_commands_do(tmp_path):

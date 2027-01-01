@@ -33,7 +33,8 @@ frequent level, and gaps into "is reported". Dates are read as spreadsheets and 
 packages write them (2023Q2, 2010/11, May-23, 196407, days since 1960), in one column or in
 several (`year`, `month`). Numbers that only name things, such as a district code or a brand
 number, become categories. A comma means the same in every column: next to a price of 0,072 a
-sugar content of 2,000 is two grams, not two thousand. A table with one column per year is
+sugar content of 2,000 is two grams, not two thousand, and sales of 1.231 are 1,231. If a file
+does not tell what a point means, a note says so. A table with one column per year is
 turned into one row per year first; with `--units state` so is a table with one column per
 state. Columns that cannot be used (free text, constants, row numbers) are listed with the
 reason. `designs.plan` then writes down every question:

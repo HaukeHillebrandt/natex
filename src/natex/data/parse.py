@@ -160,7 +160,7 @@ _TWO_THEN_YEAR = r"^\s*(?:[a-z]+\.?,?\s+)?(\d{1,2})([-/.])(\d{1,2})[-/.]\d{2,4}"
 # 1,200.50 and 12,34,567; then, where commas are decimals, 1.200,50 and 12,5
 _NUMBER_TEXT = r"[-+]?(?:(?:\d{1,3}(?:,\d{2,3})*,\d{3}|\d+)\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 _DECIMAL_COMMA = r"[-+]?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?(?:[eE][-+]?\d+)?"
-_BELOW_ONE = r"[-+]?0+,\d"  # 0,072 groups no thousands
+_THOUSANDS = r"[-+]?[1-9]\d{0,2}\.\d{3}"  # or are these decimals?
 _MONEY = r"[$€£¥₹]|\b(?:USD|EUR|GBP|CHF)\b"
 _LIMIT = r"^[<>≤≥]=?\s*|\+$"  # <5 and 85+
 # 12.3[1], 12.3 (e), 2019 (est.) and 5*, but not 5 (km)
@@ -544,23 +544,32 @@ def _bare(s: pd.Series) -> tuple[pd.Series, np.ndarray]:
 
 
 def _comma(text: pd.Series) -> str | None:
-    """What a comma does in a column of numbers: it "groups" thousands, marks "decimals",
-    or "either" (2,000). None when the texts are not numbers."""
+    """What a comma does in a column of numbers: it "groups" thousands, marks "decimals", and
+    then a point can group, or "either" (2,000 and 1.231). None when the texts are not numbers."""
     if text.empty:
         return None
-    groups = text.str.fullmatch(_NUMBER_TEXT).fillna(False).mean() >= 0.9
-    decimals = text.str.fullmatch(_DECIMAL_COMMA).fillna(False).mean() >= 0.9
-    if groups and decimals and text.str.contains(",", regex=False).any():
-        return "decimals" if text.str.match(_BELOW_ONE).any() else "either"
-    return "groups" if groups else "decimals" if decimals else None
+    groups, decimals = (text.str.fullmatch(p).fillna(False).to_numpy(dtype=bool)
+                        for p in (_NUMBER_TEXT, _DECIMAL_COMMA))
+    if min(groups.mean(), decimals.mean()) < 0.9:
+        return "groups" if groups.mean() >= 0.9 else "decimals" if decimals.mean() >= 0.9 else None
+    point = text.str.contains(".", regex=False).fillna(False).to_numpy(dtype=bool)
+    if text.str.match(r"[-+]?0+,\d").any() or (point & decimals & ~groups).any():
+        return "decimals"  # 0,072 groups no thousands, and 1.231.000 has no decimals
+    if text.str.match(r"[-+]?0+\.\d").any() or (point & groups & ~decimals).any():
+        return "groups"  # 0.072 and 12.5
+    return "either" if text.str.contains("[.,]").any() else "groups"
 
 
-def decimal_comma(df: pd.DataFrame) -> bool:
-    """Does a comma mark decimals in this table?
+def unclear_point(s: pd.Series) -> bool:
+    """Whether the column has 1.231 (or 1,231?) and otherwise only whole numbers below 1,000."""
+    text = _bare(s.dropna())[0].dropna()
+    point = text.str.contains(".", regex=False).astype(bool)
+    return bool(point.any() and text[point].str.fullmatch(_THOUSANDS).all()
+                and text[~point].str.fullmatch(r"[-+]?\d{1,3}").all())
 
-    One column can leave it open: 2,000 is two thousand, or two. A column of 0,072 or 12,5
-    next to it settles it, unless other columns are written with a decimal point.
-    """
+
+def comma_says(df: pd.DataFrame) -> set[str | None]:
+    """What the columns of a table say about the comma, see :func:`_comma`."""
     said = set()
     for name in df.columns:
         s = df[name]
@@ -569,9 +578,17 @@ def decimal_comma(df: pd.DataFrame) -> bool:
             said |= {"groups"} if np.any(x[np.isfinite(x)] % 1) else set()
         elif pd.api.types.is_string_dtype(s) or s.dtype == object:
             text = s.dropna().astype("string")
-            if text.str.contains(r"\d,\d", regex=True).any():
-                said |= {_comma(_bare(text[text.str.contains(r"\d[.,]\d", regex=True)])[0])}
-    return "decimals" in said and "groups" not in said
+            said.add(_comma(_bare(text[text.str.contains(r"\d[.,]\d", regex=True)])[0]))
+    return said
+
+
+def decimal_comma(df: pd.DataFrame) -> bool:
+    """Does a comma mark decimals in this table?
+
+    One column can leave it open: 2,000 is two thousand, or two, and 1.231 may be 1,231. A column
+    of 0,072 or 12,5 next to it settles it, unless other columns are written with a decimal point.
+    """
+    return "decimals" in (said := comma_says(df)) and "groups" not in said
 
 
 def _numbered_periods(s: pd.Series) -> np.ndarray | None:

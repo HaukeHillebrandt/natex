@@ -995,7 +995,8 @@ def sweep(
         keep=[*(running or ()), *(targets or ()), *(groups or ()), *assigned])
     lots = assign(df, table, assigned) if assigned else []
     rel = relations(table)
-    known = _cutoffs(df, table, at, read := [])
+    read = list(getattr(df, "attrs", {}).get("notes", []))  # what the reader of the file has to say
+    known = _cutoffs(df, table, at, read)
     running, targets = (_keys(table, names, None if df is table else df)
                         for names in (running, targets))
     groups = _keys(table, groups, None if df is table else df, rel)

@@ -12,11 +12,22 @@ import gzip
 import statistics
 import warnings
 import zipfile
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
-from natex.data.parse import no_value, parse_dates, parse_numbers, read_value
+from natex.data.parse import (
+    comma_says,
+    no_value,
+    parse_dates,
+    parse_numbers,
+    read_value,
+    unclear_point,
+)
+from natex.words import any_of
 
 HEAD = 50_000  # bytes at the start of a file that show how it is laid out
 
@@ -126,6 +137,40 @@ def _all_columns(path: Path, **how) -> pd.DataFrame:
     return df.reset_index(names=[f"Unnamed: {i}" for i in range(df.index.nlevels)])
 
 
+def _points(df: pd.DataFrame, again: Callable[..., pd.DataFrame]) -> pd.DataFrame:
+    """A German 1.231 is 1,231, but pandas takes the point for a decimal point.
+
+    A decimal comma anywhere in the file settles it, for all its columns. So the cells in doubt
+    are read ``again`` as they are written. Where nothing settles it, a note says so.
+    """
+    def thousandths(x: np.ndarray) -> bool:
+        x = 1000 * x[~np.isnan(x)]
+        return x.size > 0 and bool(np.all((np.abs(x) < 1e6) & (np.abs(x - np.round(x)) < 1e-6)))
+
+    doubt = [c for c in df.columns if pd.api.types.is_float_dtype(df[c]) and thousandths(
+        df[c].to_numpy(dtype=float))]
+    said = comma_says(rest := df.drop(columns=doubt))
+    if "decimals" not in said:  # else 45.000, which pandas takes for 45, is 45,000
+        doubt = [c for c in doubt if (df[c] % 1 > 0).any()]
+    cells = again(dtype=dict.fromkeys(doubt, str))[doubt] if doubt else df[[]]
+    said |= comma_says(cells)
+    if "groups" in said:
+        return df
+    if "decimals" in said:
+        for c in [c for c in doubt if unclear_point(cells[c])]:
+            df[c] = pd.to_numeric(cells[c].str.replace(".", "", regex=False))
+        return df
+    odd = {c: s for c, s in (*cells.items(), *rest.items()) if pd.api.types.is_string_dtype(s)
+           and s.str.fullmatch(r"\D*[1-9]\d\d\D*").any() and unclear_point(s)}
+    if odd:
+        cell = next(x.strip() for x in next(iter(odd.values())).dropna() if "." in x)
+        df.attrs["notes"] = [
+            f"read as a number with decimals: {cell} in {any_of([' '.join(c.split()) for c in odd])}"
+            ". Nothing in the file says whether a point marks decimals or stands between thousands. "
+            "If it stands between thousands, take it out"]
+    return df
+
+
 def read_table(path: str | Path) -> pd.DataFrame:
     """Read a CSV or another text file with one row per line, also compressed (.gz, .zip), an
     Excel (.xlsx), a Stata (.dta) or a Parquet file; ValueError when it is none of these."""
@@ -141,8 +186,9 @@ def read_table(path: str | Path) -> pd.DataFrame:
     # latin-1 accepts every byte, but has no euro sign
     for encoding in ("utf-16",) if wide else ("utf-8-sig", "cp1252", "latin-1"):
         try:
-            df = _all_columns(path, encoding=encoding, low_memory=False, skipinitialspace=True,
-                              **_layout(head.decode(encoding, errors="ignore")))
+            read = partial(_all_columns, path, encoding=encoding, low_memory=False,
+                           skipinitialspace=True, **_layout(head.decode(encoding, errors="ignore")))
+            df = _points(read(), read)
             return df.rename(columns=lambda name: " ".join(name.split()))  # "18-34\n(%)"
         except UnicodeDecodeError:
             continue

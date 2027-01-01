@@ -165,7 +165,7 @@ def _dataset_meta(raw: pd.DataFrame, df: pd.DataFrame, source: str, declared: De
         "time_range": time_range,
         "read_as": dict(intake.read_as),
         "not_searched_along": dict(intake.profile.not_scanned),
-        "preparation": list(intake.prep_log),
+        "preparation": [*raw.attrs.get("notes", []), *intake.prep_log],
         "advice_not_used": list(intake.guidance_errors),
     }
 
