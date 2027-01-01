@@ -80,9 +80,10 @@ def started(df: pd.DataFrame) -> dict[str, np.ndarray]:
 
     Many panels record a policy by its first year and by nothing else: ``first.treat`` is 2004
     in all rows of a county that was treated from 2004 on, and 0, 9999 or empty in a county that
-    never was. "first.treat = reached" is 1 from that year on. A unit has to keep its date while
-    time goes on, and most have to be seen before it and after: a firm has no "before" its first
-    year, and nothing after its last.
+    never was. "first.treat = reached" is 1 from that year on. Beside a 0 that says never an empty
+    cell is unknown, and so is the answer. A unit has to keep its date while time goes on, and
+    most have to be seen before it and after: a firm has no "before" its first year, and nothing
+    after its last.
     """
     numbers = {str(c): df[c].to_numpy(dtype=float, na_value=np.nan) for c in df.columns
                if pd.api.types.is_numeric_dtype(df[c])}
@@ -103,7 +104,8 @@ def started(df: pd.DataFrame) -> dict[str, np.ndarray]:
             first, last, start = seen["t"].min(), seen["t"].max(), seen["x"].first()
             gone = (last == start)[start < np.nanmax(t)]
             if ((first < start) & (start <= last)).mean() > 0.5 and not gone.mean() > 0.5:
-                made[column] = np.where(np.isfinite(t), date & (t >= x), np.nan)
+                unknown = np.isnan(x) & np.any(np.isfinite(x) & ~date)
+                made[column] = np.where(np.isfinite(t) & ~unknown, date & (t >= x), np.nan)
                 break
     return made
 

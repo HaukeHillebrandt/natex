@@ -179,6 +179,7 @@ _WITH_UNIT = (r"^([-+]?[\d.,]*\d[.,]?(?:[eE][-+]?\d+)?)\s*"
               r"((?!(?:st|nd|rd|th)$)[^\W\d_]\D*|[%°]\D*)?$")  # 1st and 2nd are no amounts
 _SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "bn": 1e9, "billion": 1e9}
 _NOTHING = r"[\W_]*|n\.?/?a\.?|missing|no data|not available|#\S+[!?]"  # .. - * n.a. #DIV/0!
+_NEVER = r"(?:never|no|none|not|without)(?: .*)?|untreated"  # since when? a word that says so
 
 
 def plain_columns(df: pd.DataFrame) -> pd.DataFrame:
@@ -1334,7 +1335,14 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
             two_numbers[str(name)] = x  # 0 and 2004: never, and since 2004
     for name, clock in joined_clocks(out).items():
         out[name], read_as[name] = clock, "date"
-    starts = started(with_columns(out, two_numbers | dates))
+    numbers = with_columns(out, two_numbers | dates)
+    starts = started(numbers)
+    for column, on in starts.items():  # an empty cell beside one that says "never" is unknown
+        if (name := column.removesuffix(" = reached")) in answers:
+            never = answers[name].astype("string").str.strip().str.fullmatch(_NEVER, case=False)
+            blank = blanks_missing(answers[name]).isna() & ~never.fillna(False).astype(bool)
+            if (numbers[name].isna() & ~blank).any():
+                starts[column] = np.where(blank, np.nan, on)
     for name in start_dates(pd.DataFrame(dates).assign(**starts)):
         plain = pd.to_numeric(categories.pop(name), errors="coerce").max() == np.nanmax(dates[name])
         out[name], read_as[name] = dates[name], "number" if plain else "date"

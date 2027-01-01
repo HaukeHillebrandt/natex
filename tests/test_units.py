@@ -344,6 +344,20 @@ def test_a_state_without_the_law_says_never(years, word, date):
     assert (found["since = reached"].values == law).all() and f"since = {word}" not in found
 
 
+@pytest.mark.parametrize("never", [0, 9999, "never", "Not treated"])
+def test_an_empty_start_is_unknown_where_others_say_never(never):
+    """Two states with the law do not say since when. Beside others that say 0 they were read as
+    states without it. If nobody says so, an empty cell is how the table says never."""
+    df, on = _laws("first.treat", 0)
+    lost = df["state"].isin(["S00", "S01"]).to_numpy()
+    law = df["first.treat"].where(~lost)
+    df["first.treat"] = law if never == 0 else law.astype(object).replace(0, never)
+    reached = typed_frame(df)[0]["first.treat = reached"]
+    assert reached[lost].isna().all() and (reached[~lost] == on[~lost]).all()
+    df["first.treat"] = law.where(law > 0)
+    assert (typed_frame(df)[0]["first.treat = reached"] == (on & ~lost)).all()
+
+
 def test_other_years_of_a_unit_start_nothing():
     df, on = _laws("first.treat", 0)
     first, year = df.pop("first.treat"), df["year"]
