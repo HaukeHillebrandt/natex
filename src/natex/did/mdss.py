@@ -14,7 +14,8 @@ Candidate generation per dimension (audit item 16):
 * ``"single_delta"`` — order values by ``gamma_k = C_tilde_k / B_tilde_k``
   both descending **and** ascending (both signs of Delta, audit item 15) and
   evaluate the LLR at every prefix. Its root is quasi-convex in the two sums
-  (C, B), so the best of all value subsets is one of these prefixes;
+  (C, B), so the best of all value subsets is one of these prefixes, before
+  the cost of its name is subtracted, and with it nearly always;
 * the double-beta model has no such ordering. When the dimension's cardinality
   ``k_j`` is small (``k_j <= exhaustive_max_values``), all ``2^k_j - 1``
   nonempty value subsets are scored in one vectorized evaluator call, which is

@@ -1,4 +1,4 @@
-"""Effect estimation for discovered DD subsets (thesis section 6.3.3, repaired).
+"""Effect estimation for discovered DD subsets (thesis section 6.3.2, repaired).
 
 Given a discovery ``(s_tau, T0)`` and a control construction from
 :mod:`natex.did.controls`, :func:`did_effect` estimates the treated-subset

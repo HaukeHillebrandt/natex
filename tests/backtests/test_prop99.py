@@ -22,13 +22,14 @@ What the run says (deterministic; measured on the real panel 2026-12-30):
   of the five donors ADH publish). Synthetic control and GESS follow the
   movements of sales, not their level. A synthetic control that has to match the
   level as well, as in ADH, gives -19.5 (``natex donors``, test_prop99_donors.py):
-  on this panel the answer depends on that choice. The thesis values fit an
-  effective window of about five years: the gap grows from -5 packs in 1989 to
-  more than -30 by 2000.
+  on this panel the answer depends on that choice. The thesis values would fit
+  an effect over about five years (the gap grows from -5 packs in 1989 to more
+  than -30 by 2000); the thesis does not say which years it used.
 * Significance: handing the law to each of the 38 other states moves sales by as
   much in 3 of them for difference-in-differences (p = 4/39 = .10), in 9 for the
-  synthetic control and in 5 for GESS. The thesis's "all significant at 5%" does
-  not survive: that would require California to be the most extreme state of all.
+  synthetic control and in 5 for GESS. With this rank over single states 5%
+  needs California to be the most extreme state of all. The thesis used random
+  untreated groups and does not say how large or how many.
   The DISCOVERY is significant: a policy that is 0 for 19 years and 1 for the
   last 12 comes up in random order with probability 2 / C(31, 12), and the
   Bernoulli scan beats all replicas drawn from its fitted null.

@@ -485,8 +485,9 @@ class _Groups:
 
     Every set of values of the dimensions ``dims`` is tried. Within each of these the values of
     one more dimension, ``along``, are put in the order of their own jump, and the group is a run
-    from either end: splitting numbers into two clusters never takes one out of the middle. A
-    small grid needs no such order: ``along`` is None and ``width`` 1.
+    from either end: splitting numbers into two clusters never takes one out of the middle, before
+    the cost of its name is subtracted, and with it hardly ever. A small grid needs no such order:
+    ``along`` is None and ``width`` 1.
     """
 
     dims: list[int]

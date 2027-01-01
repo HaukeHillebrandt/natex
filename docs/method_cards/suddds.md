@@ -1,7 +1,8 @@
-# Method card — SuDDDS (Subset Discovery of Difference-in-Differences)
+# Method card — SuDDDS (Subset DD Discovery System)
 
-**Source:** thesis ch. 6 (never published outside the thesis; this is the first public
-implementation). **Governing math:** [docs/math_audit_final.md](../math_audit_final.md) — the
+**Source:** thesis ch. 6 (Herlands 2020; DD stands for difference-in-differences). The thesis
+names no other publication of this chapter, and we know of no other public implementation.
+**Governing math:** [docs/math_audit_final.md](../math_audit_final.md) — the
 audit wins every conflict with the printed chapter. **Modules:** `natex.did.*` (adoption, panel,
 background, statistics, mdss, suddds, controls, effects, metrics), `natex.validate.panel`,
 `natex.survey.families.did`, `natex.data.synthetic_did`. **Benchmark:**
@@ -14,7 +15,7 @@ background, statistics, mdss, suddds, controls, effects, metrics), `natex.valida
 |---|---|
 | Who took up a policy and when (`law` = 1 from 2004 on in six states) | No search. The dates are read from the column and every outcome is compared with the units that do not have the policy (yet). See [the survey's did family](#the-surveys-did-family). |
 | Only take-up: some people or places use something more from some date on, but neither the group nor the date is known | **SuDDDS**, this card's main subject: it names the group and the date. |
-| No policy at all | A search for a group whose *outcome* left the path of all others at some date (`natex.sweep.did.group_break`). |
+| No policy at all | A search for a group whose *outcome* left the path of all others at some date (`natex.sweep.did.group_break`), or for several units that change together (`natex.sweep.subset`). |
 
 `natex survey` chooses by itself; `natex discover --design did` always runs the SuDDDS scan. If
 it tries several treatments or panels, `p_corrected` counts them all (Benjamini-Hochberg).
@@ -28,9 +29,12 @@ treatment `theta` and outcome `y`, SuDDDS
    **more than in everybody else** — reading only `(x, t, theta)`, never `y`. A group is named by
    attributes that never change (region = north) or unit by unit (state = California). Columns
    that change over time cannot name a group: a second outcome or a value from after the policy
-   would leak into the choice;
-2. **validates** the discovery (Monte Carlo calibration of the scan, composition and
-   anticipation checks, composition placebos per dimension);
+   would leak into the choice. Columns that are left out are named with the reason: by the
+   command, in `results.json` (`did.searched.left_out`), in `CategoricalPanel.left_out` and, where
+   they name units or places, among the caveats of the survey;
+2. **validates** the discovery (Monte Carlo calibration of the scan; composition and anticipation
+   checks; whether it is clear that this group changed, and not all the others; in tables without
+   units a placebo for every column that does not describe the group);
 3. **identifies a control** (difference in differences, synthetic control, or GESS) and
    **estimates** the effect `tau_hat` on the outcome, with a p-value from handing the policy to
    other units.
@@ -49,8 +53,8 @@ Records outside the window carry `c = b = 0`, so subset sums restrict automatica
 
 Residuals `r_i = theta_i - f(unit_i, t_i)` from the background fit; `H1` gives the window
 sides separate means `beta_g0, beta_g1`. Sufficient statistics use **sigma-squared** weights —
-`c_i = r_i / sigma_i^2`, `b_i = 1 / sigma_i^2`. The thesis page prints `sigma_i`; the printed
-Eq 6.9 only follows from Eq 6.7 with the squared weights (audit §1, adjudicated). Eq 6.9:
+`c_i = r_i / sigma_i^2`, `b_i = 1 / sigma_i^2`, as printed on page 108 of the thesis (audit §1).
+Eq 6.9:
 
 ```
 LLR(s, g) = C1^2/(2 B1) + C2^2/(2 B2) − (C1 + C2)^2 / (2 (B1 + B2))
@@ -64,7 +68,8 @@ problem; remedies are the greedy ordering and weighted convex combinations (`rho
 
 ### Corrected single-Delta model (Eqs 6.13–6.16, audit item 15)
 
-The printed statistic treats per-profile means `mu_i` as known and sums over all records. The
+The printed statistic estimates the per-profile means `mu_i` as if there were no jump and keeps
+these values when there is one. `B_i` sums over all records and not only over the window. The
 repair **profiles `mu_i` out under both hypotheses** and **restricts to the window**: with
 side signs `d_j = +1` (post) / `−1` (pre), per profile `p` the precision-weighted correction
 gives the corrected sufficient statistics
@@ -75,7 +80,7 @@ B-tilde_p = sum_j b_j (d_j − delta-bar_p)^2,   delta-bar_p = (sum_j d_j b_j) /
 ```
 
 with `C = sum_p C-tilde_p`, `B = sum_p B-tilde_p` and the MLE `Delta_hat = C / B`. This is the
-fast exact path (`method="single_delta"`, the default); it requires the normal model.
+fast path (`method="single_delta"`, the default); it requires the normal model.
 
 **Against the rest.** The printed statistic `C^2 / (2 B)` asks whether the group jumped at all.
 A trend or a change that everybody shares then counts as evidence, and on staggered or trending
@@ -86,12 +91,24 @@ jump and that of all other units (`statistics.split_llr`):
 LLR = (Delta_group − Delta_rest)^2 / (2 (1/B_group + 1/B_rest)),   Delta = C / B
 ```
 
-It is 0 without a comparison group. A group and its complement score the same; the one whose own
-policy moved more is reported (`suddds._own_moves`). Both signs of a shift are scanned.
+It is 0 without a comparison group. Both signs of a shift are scanned. A group and its complement
+score the same. Reported is the side whose policy moved more by itself within `W` of the date
+(`suddds.Sides`). The drift that both sides share is taken out first: the smaller of their two
+slopes, each fitted beside a step at the date. With fewer than four periods the median step of all
+units stands for it. `side_test` (`side_passed`) says when ups and downs that all units share
+could have made the difference between the sides, so that it may be the others that changed.
 
 **Naming cost.** Among 39 states there are 39 groups of one but 82,251 groups of four. A group of
 `k` out of `n` values pays `log C(n, k)`, and the reported `llr` is net of it, so ten units picked
-one by one need more evidence than one region.
+one by one need more evidence than one region. Where several columns could describe the group, it
+also pays for the choice of its `c` out of `m` columns, `log C(m, c)`, and for how many values it
+takes in each of them but the one with the most values, `log(n − 1)`. Where nothing happens, the
+best groups of one, two and three columns then score alike (medians 2.2, 2.0 and 2.1 in 60 tables
+of 200 units and 10 periods with three columns of four values). Without this cost chance groups of
+several columns hid single units that did change. A group scores what its cheapest name gives.
+What it is called is another matter: attributes that describe it are its name, unless its units
+are fewer than the values this takes. So California is called California, and not a class of its
+sales in 1975 and another one in 1980.
 
 ### Bernoulli variant (audit item 19)
 
@@ -103,21 +120,29 @@ ran Normal-residual models on Prop 99's binary treatment). Working residuals
 `(theta − p_hat) / sqrt(p_hat (1 − p_hat))` are used **only to order MDSS priorities**; every
 LLR evaluation is exact-Bernoulli. Null replicas draw `theta* ~ Bernoulli(p_hat)` directly
 (audit item 2 — the released generator's clipped-Normal indicator has the wrong success
-probability). `discover` and the survey use the normal model with `single_delta`, whose search is
-exact; the Bernoulli scan stays available. A **Poisson variant for count treatments**
+probability). `discover` and the survey use the normal model with `single_delta`, whose search
+tries every group up to the limits below and says so when it could not; the Bernoulli scan stays
+available. A **Poisson variant for count treatments**
 (traffic-stop replication) is documented future work.
 
 ## Algorithms 6–9 with the audit repairs
 
 | Alg | Role | Repairs |
 |-----|------|---------|
-| 6 | Search over `(s_tau, T0)` and a `W` grid | With `single_delta`, lists of units and attribute grids of up to 4,096 groups are searched **exhaustively** at every date and window (the best list of units is always one end of the units ordered by their own jump), so the answer does not depend on random starts. Larger grids and the other methods alternate between group and date from several starts. **Item 11**: one global incumbent `(s*, T0*, W*, llr*)` is kept across ALL windows and starts; every optimum with a comparison group is recorded, deduped on `(mask, t0)`, ranked by LLR — `discoveries[0]` is the global incumbent, never the last window's best. |
+| 6 | Search over `(s_tau, T0)` and a `W` grid | With `single_delta` the best of all groups that the columns can describe is looked for at every date and window, without random starts. Up to 4,096 groups of several columns are scored one by one. Otherwise, and for lists of units, the values of the largest column are put in the order of their own jump and taken from either end, together with every set of values of the other columns. Before the naming cost is subtracted this misses no better group; with it, nearly never (1,500 searches with 9 units: the best list was missed in 0 to 3.2%, by at most 1.15, and the right group was found equally often). That is done for up to 8 million scored groups over all dates and windows. Above that, all groups that fewer columns describe are tried and random starts look for the rest. Then the command, the results (`did.searched.complete` and `notes`), the survey and the reports say "search not complete". The other methods alternate between group and date from several starts. **Item 11**: one global incumbent `(s*, T0*, W*, llr*)` is kept across ALL windows and starts; every optimum with a comparison group is recorded, deduped on `(mask, t0)`, ranked by LLR — `discoveries[0]` is the global incumbent, never the last window's best. |
 | 7 | Exhaustive `T0` over in-subset times | **Item 12**: a cutoff candidate qualifies only with `>= min_side` in-subset records on EACH side inside the window; no qualifying candidate → the caller keeps its incumbent (an empty side is never scored). |
-| 8 | MDSS subset optimization per dimension | **Item 13**: the printed algorithm is deletion-only; repair = relax dimension `j`, slice over ALL its values, retain the incumbent explicitly. **Item 16**: when a dimension has `k_j <= exhaustive_max_values` values, all `2^k − 1` value subsets are enumerated — exact for the printed statistic; the `rho`-priority scan is a documented heuristic beyond that. |
+| 8 | MDSS subset optimization per dimension | **Item 13**: the printed algorithm is deletion-only; repair = relax dimension `j`, slice over ALL its values, retain the incumbent explicitly. **Item 16** (`greedy` and `wcc`; for `single_delta` see algorithm 6): when a dimension has `k_j <= exhaustive_max_values` values, all `2^k − 1` value subsets are enumerated — exact for the printed statistic; the `rho`-priority scan is a documented heuristic beyond that. |
 | 9 | GESS control expansion | **Item 14**: line 6 is **argmin** over candidate control MSEs (the printed argmax is a typo); the incumbent MSE initializes at `+inf` via the empty control of `s_sup = s_tau`, so the first nonempty expansion always wins. Single-value and whole-dimension (`full_dimension=True`, Eq 6.21 intent) expansion modes. A group that is a list of units grows by whole units; with more than 60 others to try at every step the control stays empty and `extras["failure"]` says so. |
 
-Background model (Eq 6.4 lineage): one level per unit plus a polynomial in standardized time.
-The printed global-intercept-plus-full-dummies design is rank-deficient (audit typo list); natex
+Background model: one level per unit plus one polynomial in standardized time for all units. The
+thesis uses a polynomial in the columns and time (6.3.1), and for the traffic stops a level and a
+time term per state (6.4.4). It also lets columns in that do not describe the group (6.3.1); natex
+does not. Eq 6.4, whose full set of dummies is rank-deficient (audit typo list), is the regression
+for the outcome. A table that names no units and has fewer than about three rows for each
+combination of its columns gets another background: a level for every value of every column and for
+every period, drawn to zero where it has few rows. Searched there are only groups that few columns
+describe, so few that most of their combinations are seen in more than one period, and the notes
+say "search not complete". In all other tables natex
 subtracts each unit's mean, which is the same fit as one dummy per unit without a matrix of
 records times units, and solves for the powers of time by least squares. Per-profile residual
 variances are shrunk toward the global variance with a count-based weight and a **data-scaled**
@@ -125,7 +150,10 @@ floor `1e-12 · s2_global` — no absolute variance floor (audit item 24).
 
 A **yes/no policy gets no polynomial** (`degree = 0`). Its only movement over time is the jump
 that is being looked for; a fitted trend absorbs part of it and hands the rest to every other
-unit. With `degree = 1` six of nine simulated designs named the wrong group.
+unit. That is the default of `natex.discover`, the survey and `natex discover --design did` alike;
+`--degree` sets another. Before the group was named by its own movement, `degree = 1` named the
+wrong group in six of nine simulated designs. Now both degrees name the right one equally often (40
+of 60, 60 of 60 and 7 of 60 tables in three simulated designs).
 
 ### Controls and standard errors
 
@@ -175,9 +203,15 @@ unit. With `degree = 1` six of nine simulated designs named the wrong group.
     everybody stay in place, the rest is moved to other dates, upside down half of the time. A
     volatile unit stays volatile and a slow swing stays slow (audit item 18). Only the
     coincidence of several units changing together is lost, which is what the scan looks for.
-    Share of tables without any policy at p ≤ .05: at most .04, for independent, autocorrelated,
-    wandering and drifting units. The previous default, one AR(1) process fitted to all units,
+    Share of tables without any policy at p ≤ .05: at most .08, for independent, autocorrelated,
+    wandering and drifting units. With few units or periods it can be more: .23 with eight slow
+    units, .14 with five periods at autocorrelation .5.
+    The previous default, one AR(1) process fitted to all units,
     reached .43 for wandering and .68 for drifting units.
+  * `rows` (default in a table without units that has fewer than about three rows for each
+    combination of its columns): nobody is seen twice, so there is no history to move. Every row
+    keeps what is usual for its values and its period and takes the deviation of another row; a
+    yes/no policy is drawn at its usual rate. Rows count as independent of each other.
   * `order` (exact, no draws): a clean policy that switches once per unit is not a noisy series.
     In random order a unit's `m` ones among `T` periods all come last with probability
     `1 / C(T, m)`; units multiply, and a factor 2 allows for either direction.
@@ -189,9 +223,16 @@ unit. With `degree = 1` six of nine simulated designs named the wrong group.
 * **Composition + anticipation checks replace McCrary-in-time** (audit item 18): McCrary on
   calendar time is information-free when record times are design-determined. Composition:
   chi-square independence of unit counts before and after, inside the group and the window; a
-  group of one unit seen on both sides passes. Anticipation: placebo jumps at `T0 − shift·step`
-  restricted to `t < T0` with a background refitted there, Holm across shifts; a policy that is
-  constant before `T0` leaves nobody room to move early and passes.
+  group of one unit seen on both sides passes. Anticipation: did the group move away from the other
+  units before `T0`? Its mean over the last 1, 2, 3 and 5 periods before the date is compared with
+  all earlier ones, as a difference to the same comparison in the other units, so that what hits
+  everybody cancels; Holm across the four. The yardstick is how far such differences stray among
+  the others. With fewer than four others the group's own units count as well, and a group that is
+  clearly more restless is judged by its own ups and downs. A policy that is constant before `T0`
+  leaves nobody room to move early and passes. A group without others gets no answer.
+* **`side_test`**: is it clear that this group changed, and not all the others the other way round?
+  The scan statistic is the same for both. The check fails when ups and downs that all units share
+  could have made the difference between how far the two sides moved.
 * **`tau_randomization_test`** (audit item 5): two-sided **studentized** statistic
   `|tau_p / se_p|`. With a unit column the policy is handed to other sets of as many units, drawn
   from **all** units, treated and untreated alike. If the policy did nothing, every such set was
@@ -199,7 +240,10 @@ unit. With `degree = 1` six of nine simulated designs named the wrong group.
   from the untreated alone is not, and leaves nothing to draw when most units are treated.
   Without a unit column, placebo groups are **matched in shape**: the same number of covariate
   profiles without `s_tau` records, the same `T0`, the same constrained dimensions, `s_tau`
-  records removed. Exact zero movement (`tau = 0` and `se = 0`) maps to statistic 0.0, the least
+  records removed. Where the group has several profiles, the placebos are widened by the ratio of a
+  t-quantile (degrees of freedom: the number of other profiles less one) to a normal one, because
+  how far such sets stray is only known from the few others.
+  Exact zero movement (`tau = 0` and `se = 0`) maps to statistic 0.0, the least
   extreme outcome; any other undefined case stays NaN. Fewer than 5 usable placebos is a refusal
   (`p = NaN`, reason in `extras["refusal"]`), never a fake p.
 * **Opt-in fallback inference** (issue #55; `fallback="permutation"` /
@@ -214,7 +258,10 @@ unit. With `degree = 1` six of nine simulated designs named the wrong group.
   refuses too, with its own reason. The default remains refusal.
 * **Per-dimension composition placebos**: for each dimension not defining `s_tau`, the modal
   one-hot share replaces the outcome, the tested dimension is removed from the profile
-  definition (matched shapes again), Holm across dimensions.
+  definition (matched shapes again), Holm across dimensions. `natex.discover` and
+  `natex discover --design did` run them when the table names no units; where it does, what
+  describes a unit never changes. With too few other groups to compare with, the answer is "could
+  not be computed", not "passed".
 
 ### The precise conditional statement (replacing "independence of the two tests")
 
@@ -227,20 +274,21 @@ claimed anywhere in natex.
 
 ## Hyperparameters and defaults
 
-The thesis reports **none** of these (spec §10 unreported-hyperparameter risk: number of
-randomization draws, W grid, restart count, rho draw count are all absent from the chapter);
-every default below is a natex decision, documented here and in docstrings.
+The thesis does not report the number of random draws, the window widths, the number of starts and
+the number of rho draws (spec §10 unreported-hyperparameter risk). It does report four bins for
+Proposition 99 and a first start with the whole table. Every other default below is a natex
+decision, documented here and in docstrings.
 
 | Parameter | Default | Notes |
 |-----------|---------|-------|
 | `windows` (W grid) | `default_windows(t)`: `(span/8, span/4, span/2)` snapped up to multiples of the median time step, each `>= 2` steps | Prop 99 backtest pins `(5, 8, 10)` years (plan-fixed). |
-| `restarts` | 8 | Only for searches that are not exhaustive. Restart 0 initializes `s = D` (thesis practice); later restarts draw per-dimension Bernoulli(1/2) value masks. |
-| `dims` | lasting attributes + the unit | Attributes that change within a unit are never used. Names of single units are searched by themselves, not together with other attributes. Without a unit column: every covariate but those with one value per date (`post`, `era`), which name a period. Covariates that natex chooses itself leave out row numbers and names of single rows. |
+| `restarts` | 8 | Only for `greedy` and `wcc`, and where `single_delta` cannot try every group. Restart 0 initializes `s = D` (thesis practice), with `single_delta` the best group that fewer columns describe; later restarts draw per-dimension Bernoulli(1/2) value masks. |
+| `dims` | lasting attributes + the unit | Attributes that change within a unit are never used, and the notes name them. Names of single units are searched by themselves, not together with other attributes. Without a unit column: every covariate but those with one value per date (`post`, `era`), which name a period. Covariates that natex chooses itself leave out row numbers and names of single rows. |
 | `bins` | 4 | Quantile bins per numeric covariate; 4 matches the thesis's Prop 99 setup. |
 | `min_side` | 3 | Audit-12 minimum two-sided in-window support per cutoff candidate. |
 | `n_rho` | 10 | WCC rho draws, U(0,1). |
-| `exhaustive_max_values` | 12 | Per-dimension exact enumeration threshold (audit 16). |
-| `degree` | 1 for a dose; 0 for a yes/no policy in `discover` and the survey | Background polynomial order in standardized time. For a yes/no policy any polynomial absorbs part of the jump (see above). `suddds_scan` called directly keeps 1: pass `degree=0` for a yes/no policy. |
+| `exhaustive_max_values` | 12 | Per-dimension exact enumeration threshold (audit 16), for `greedy` and `wcc` only. |
+| `degree` | 1 for a dose; 0 for a yes/no policy in `discover`, the survey and the command | Background polynomial order in standardized time. For a yes/no policy any polynomial absorbs part of the jump (see above). `suddds_scan` called directly keeps 1: pass `degree=0` for a yes/no policy. |
 | `shrink` | count-based `10/(10+n_prof)` | Variance shrinkage toward global; data-scaled floor (audit 24). |
 | `Q` (scan calibration) | 99 in `discover`; in the survey `max(99, columns / 0.05)` | More take-up columns need smaller p-values after the correction, hence more replicas. Stops early (see above). |
 | `Q` (tau placebos) | `"auto"`: every other set of units when there are <= 200 of them, else 199 random ones | With one treated unit this is Abadie's placebo-in-space. |
@@ -263,7 +311,12 @@ every default below is a natex decision, documented here and in docstrings.
 5. **The null keeps each unit's own history** instead of a fitted parametric process (see the
    battery above). It costs power where take-up is fuzzy and few units are treated: a rise of 1.5
    standard deviations in 5 units is found in .25 of tables, 3 standard deviations in 2 units in
-   .62, take-up by people within states in .67.
+   .62, take-up by people within states in .67. The draws keep every change of the data and only
+   move it to another date. One unit alone, or a group beside others that changed at other dates,
+   can therefore hardly stand out, however large its change. If the p-value is above .05 and the
+   draws hardly ever reach the find once the units that clearly changed have lost their step (and a
+   single unit moves as the others do), natex says "named, not tested" with the reason and gives no
+   p-value.
 6. **Estimation uses the full pre/post split** at `T0` (`t < T0` / `t >= T0`), not the scan
    window — Eq 6.17/6.18 as printed. See the Prop 99 magnitude reconciliation below.
 7. **Staggered adoption** is handled where policies are recorded: by imputation, one effect per
@@ -288,11 +341,14 @@ states × 31 years.
   GESS follow the *movements* of sales. A synthetic control that must also match the *level*, as
   in ADH, gives −19.5 (`natex donors`, [the IV/SC card](iv_sc.md)). On this panel the answer
   depends on that choice, and an honest report says so. The gap grows from −5 packs in 1989 to
-  more than −30 in 2000; the thesis values fit an effective window of about five years.
+  more than −30 in 2000; the thesis values would fit an effect over about five years. The thesis
+  speaks of 30 states and names no years for the effect, so its numbers are not directly
+  comparable.
 * **Is the effect more than chance?** Not at 5%. Handing the law to each of the 38 other states
   gives a statistic as large in 3 of them for dd (p = 4/39), 9 for the synthetic control and 5
-  for gess. The thesis's "all significant at 5%" would need California to be the most extreme
-  state of all.
+  for gess. With natex's two-sided rank over single states, 5% needs California to be the most
+  extreme state of all. The thesis used random untreated groups and does not say how large or how
+  many.
 * **Checks**: composition and anticipation pass (one state, seen every year; the policy is 0
   everywhere before 1988). The seven attributes that do not define the group cannot change over
   time: Holm p = 1.
@@ -369,7 +425,8 @@ in one is no effect on another.
 Take-up that differs between the rows of one unit and period, or goes on and off, is searched
 with the SuDDDS scan: at most 20 columns, Holm-corrected, by the finest unit that somebody else
 can have treated. People who switch by themselves are not listed as a "treated group" (their
-state or village is searched instead), unless the column is declared as the treatment.
+state or village is searched instead), unless the column is declared as the treatment. A group that
+is named but not tested becomes no policy; a caveat says what was found.
 
 ### 2. Every policy against every outcome
 

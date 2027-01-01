@@ -22,7 +22,7 @@ Calibration run of record (2026-07-11, real CSV, macOS arm64):
   Connecticut .109, New Hampshire .045, Colorado .015 — summed weight on the
   ADH five = 0.955; att_post = -19.514 (matches the canonical ADH ~-19
   average through 2000 and the phase-3 finding -19.5; the thesis Table 6.1
-  -8.96 reflects a shorter effective post window — same reconciliation as
+  -8.96 would fit an effect over about five years, see
   test_prop99.py). pre_rmspe 1.656 (8-donor variant: att -22.648, pre 3.671).
 * Placebo (exclude_poor_fit=None, all 38 placebos usable, 0 skipped):
   treated ratio 12.440 (full pool) / 6.570 (n_donors=8); California ranks

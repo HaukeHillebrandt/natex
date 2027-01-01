@@ -12,7 +12,8 @@ experiments, Table 6.1), `".../RDD/docs/notes/review_data-inventory.md"`.
 
 ## Phase objective (spec §9 phase 3)
 
-1. **SuDDDS** — first public implementation of thesis ch. 6, with every audit repair:
+1. **SuDDDS** — implementation of thesis ch. 6 (we know of no other public one), with every audit
+   repair:
    heterogeneous RDiT search (Algorithms 6–8) over categorical covariate profiles with the
    double-β, corrected single-Δ, and Bernoulli observation models; control identification
    (standard DD, synthetic control, GESS Algorithm 9); validation battery (dependence-preserving

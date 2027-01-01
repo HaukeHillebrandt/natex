@@ -466,7 +466,7 @@ fails loudly instead of silently rendering blanks.
 
 1. Title + `> **{{ banner }}**` blockquote as the FIRST body line.
 2. **Introduction** — method lineage citing Herlands, McFowland III, Somanchi & Neill (2018, KDD),
-   Herlands (2019, CMU thesis), Jakubowski, Somanchi, McFowland III & Neill (2023); one paragraph
+   Herlands (2020, CMU thesis), Jakubowski, Somanchi, McFowland III & Neill (2023); one paragraph
    corrections note: natex deviates from the printed formulas where the two-model math audit found
    errors — see `docs/math_audit_final.md` and README "Corrections vs the papers"; all p-values are
    +1-rank Monte Carlo, never exact (audit 1).
