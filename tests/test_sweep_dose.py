@@ -481,6 +481,8 @@ def test_a_column_is_told_once_in_the_version_that_says_more():
     assert more.found[0].headline == "The more minage goes up, the lower deaths"
     switch = _sweep(_ages(switch=-4.0), designs=["dose", "policy"])
     assert [(f.test.design, f.test.group) for f in switch.found] == [("policy", "minage rises")]
+    assert switch.found[0].headline == "A fall in deaths once minage rises"
+    assert switch.found[0].sentence.startswith("Minage rises in ")
 
 
 def test_the_answer_of_no_is_told_once_too():

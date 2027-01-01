@@ -822,6 +822,11 @@ def test_too_few_units_for_a_policy():
     assert notes[-1] == f"no answer for shops once law switches on: {why}"
     why, _ = _refused(_shops(units=4, with_it=2), "policy", **one)
     assert why == "only 4 units (town) (need 5)"
+    limit = _shops(units=8, with_it=1)
+    limit["limit"] = 18 + (limit.town == limit.town[0]) + 1.5 * limit.pop("law")
+    _, notes = _refused(limit, "policy", targets=["shops"], groups=["limit rises"])
+    assert notes[-1] == ("no answer for shops once limit rises: only 7 other units (town) could have "
+                         "had it instead (need 9)")
 
 
 def test_too_few_rows_in_one_of_four_cells_or_with_one_setting():

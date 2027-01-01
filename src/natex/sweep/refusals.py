@@ -409,8 +409,9 @@ def _units(table: ColumnTable, t: Test) -> list[str]:
     seen, with_it = np.unique(ids[ok]).size, np.unique(ids[ok & (policy.values == 1)]).size
     out = _few(seen, "units", f"({t.unit})", 5)
     if with_it == 1 and not out:
-        out = _few(seen - 1, "other units",
-                   f"({t.unit}) could have had {policy_words(policy)[0]} instead", 9)
+        what, turns = policy_words(policy)
+        out = _few(seen - 1, "other units", f"({t.unit}) could have had "
+                   f"{'it' if turns in ('rises', 'falls') else what} instead", 9)
     return out
 
 
