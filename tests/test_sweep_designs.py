@@ -432,6 +432,21 @@ def test_a_rare_event_is_no_rule(events):
     assert set(relations(build_table(df)).rules) == {("income", "died")}
 
 
+@pytest.mark.parametrize("pieces, rule", [
+    ((0, 1), True), ((0, 1, 0), True), ((0, 1, 0, 1), False), ((0, 1, 0, 1, 0), False),
+    ((0, 10, 20, 10, 0), True), ((0, 1, 0, 1, 0, 10), False)])
+def test_a_rule_goes_up_and_down_again_at_most(pieces, rule):
+    """Models that see more examples answer more questions right: sorted by accuracy they were
+    shown 0, 1, 0, 1, 0 and 10 examples. That was read as a rule with five cutoffs, and whatever
+    happened at one of them was "exactly where the number of examples switches"."""
+    rng = np.random.default_rng(2)
+    accuracy = np.sort(rng.uniform(20, 90, 240)).round(2)
+    df = pd.DataFrame({"accuracy": accuracy, "pay": rng.normal(30, 5, 240),
+                       "shots": np.repeat(pieces, np.diff(np.linspace(0, 240, len(pieces) + 1)
+                                                          .astype(int)))})
+    assert set(relations(build_table(df)).rules) == ({("accuracy", "shots")} if rule else set())
+
+
 @pytest.mark.parametrize("first, last", [(2019, 2020), (2004, 2006)])
 def test_a_law_of_a_few_years_is_a_rule_of_the_calendar(first, last):
     """In force in the last two of forty years, or in three years in the middle."""

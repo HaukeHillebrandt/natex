@@ -378,6 +378,8 @@ def relations(table: ColumnTable) -> Relations:
             if steps.size <= MAX_STEPS and b.kind != "time":
                 if b.transform == "level" and not (b.outcome or b.law):
                     continue  # where the schools of district 82010 lie is no rule
+                if a.kind == "numeric" and steps.size > 2 * (levels - 1):
+                    continue  # a rule goes up and down again at most, and not back and forth
                 if a.kind == "numeric" and b.kind == "binary" and (
                         _names_a_value(x, y, _distinct(a))):
                     rel.same.add((a.key, b.key))

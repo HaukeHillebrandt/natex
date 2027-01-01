@@ -14,7 +14,7 @@ import pytest
 from natex.data.parse import decimal_year_to_date
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import ROWS, Job, Test, run_job
-from natex.sweep.findings import NONE, Effect, _told, examine
+from natex.sweep.findings import NONE, Effect, _told, examine, measured_again
 from natex.sweep.runner import sweep
 
 # ---------------------------------------------------------------------------------------
@@ -1443,6 +1443,25 @@ def test_a_jump_that_was_measured_in_a_narrower_window_says_so():
             f"{told:.1f} higher.") in " ".join(_texts(_drawn(r.table, f, "support")))
     same = replace(f, evidence=f.evidence | {"placebo_own": told})
     assert not any("All are" in t for t in _texts(_drawn(r.table, same, "support")))
+
+
+@pytest.mark.parametrize("effect", [0.2, 0.02])
+def test_a_share_that_was_measured_again_differs_in_points(effect):
+    """The note under the picture said "0.17 higher", next to an axis in points and a sentence in
+    percentage points."""
+    rng = np.random.default_rng(3)
+    score = rng.uniform(0, 100, 4000)
+    passed = (rng.random(4000) < 0.3 + effect * (score >= 60)).astype(int)
+    r = sweep(pd.DataFrame({"score": score, "passed": passed}), designs=["rd"], search=False,
+              targets=["passed"], fdr=1.0, replicas=99, at=[("score", 60, "a rule")])
+    f, v = r.findings[0], r.table["passed"]
+    told = re.search(r"[\d.]+ percentage points? (higher|lower)", f.sentence)[0]
+    digits, own = len(told.split()[0].partition(".")[2]), f.effect.estimate - 0.05
+    there = f"{100 * abs(own):.{digits}f} percentage points {'higher' if own > 0 else 'lower'}"
+    assert measured_again(replace(f, evidence=f.evidence | {"placebo_own": own}), v) == (
+        f"All are measured closer to the point. This one is then {there} and not {told}.")
+    assert measured_again(
+        replace(f, evidence=f.evidence | {"placebo_own": f.effect.estimate}), v) == ""
 
 
 def test_numbers_of_rows_are_compared_in_the_units_of_the_sentence():

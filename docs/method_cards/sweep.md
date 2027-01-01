@@ -257,7 +257,8 @@ has to be paid for the search. They are tested as a family of their own:
   long there. Four classes of a variable or more (an age by decades, the fifths of all incomes)
   are the variable itself, not a rule. A name is no rule either: forty copies of one machine have
   one efficiency, and "machine = X" only says which rows lie there. Classes follow a rule all
-  together (micro, small and large firms by size) or not at all;
+  together (micro, small and large firms by size) or not at all. And along a measured variable a
+  rule goes up and down again at most: what comes, goes and comes again follows something else;
 - *natural thresholds*: zero for what can be positive or negative (a vote margin, a profit), one
   half for shares (nobody is half an age). A break there counts only if the free search does not
   find a clearly better one elsewhere (6 BIC points, 20 times as likely).
