@@ -99,6 +99,7 @@ from natex.sweep.designs import (
     natural_points,
     part_of,
     plan,
+    switches_at,
     relations,
     run_job,
 )
@@ -1124,8 +1125,10 @@ def sweep(
     odd = [d for d in designs or () if d not in NEEDS]
     if odd and len(odd) < len(designs):  # none of them known: that is the answer further on
         designs = [d for d in designs if d in NEEDS]
-    if groups and designs is not None:  # who names the rows on one side has cut already
-        designs = list(dict.fromkeys("within" if d == "corner" else d for d in designs))
+    asked_as = designs
+    if groups and designs is not None:  # who names a group asks about its rows, next to the others
+        asked_as = [{"rd": "within", "its": "did", "corner": "within"}.get(d, d) for d in designs]
+        designs = list(dict.fromkeys([*(d for d in designs if d != "corner"), *asked_as]))
     two = two_columns(table, rel) if search and (
         designs is None or {"corner", *ALONG} & set(designs)) else []
     limits = dict(rel=rel, designs=designs, targets=targets, groups=groups)
@@ -1182,7 +1185,7 @@ def sweep(
                     _of_rules, level)
     notes += [r.words for r in two]
     notes += fitted(table, [*asked, *jobs], designs)
-    notes += not_asked(table, rel, asked, known, designs, targets, groups)
+    notes += not_asked(table, rel, asked, known, asked_as, targets, groups)
     named = _with_q(_run(table, asked, rng, replicas, workers), lambda t: "known", level)
     named = [explained(table, t) for t in named]
     natural = [p for p in natural_points(table, rel) if (running is None or p[0] in running) and not
@@ -1333,7 +1336,9 @@ def sweep(
             if e.rule and not ruled_before:
                 notes.append(_rule_note(table, rel, e))
         elif e.lead.design not in ("rd", "its", "did", "exposure") or (
-                e.lead.label is not None and targets is None):  # tested for all columns before
+                e.lead.label is not None and targets is None and (  # all columns were tested before
+                    groups is None or e.lead.group is not None or any(switches_at(
+                        table, rel, e.lead.running, e.lead.cutoff, g) for g in groups))):
             continue
         else:
             taken = {table[t.target].source for t in e.members}
@@ -1342,7 +1347,7 @@ def sweep(
                                               e.lead.label or e.lead.target)],
                                   **{**limits, "targets": None, "designs": [e.lead.design], **(
                                       {"groups": [e.lead.group]} if e.lead.design == "exposure"
-                                      else {})})
+                                      else {"groups": None} if e.lead.group is None else {})})
                     if j.group == e.lead.group]
         jobs = [i for j in jobs if j.targets for i in in_stretches(j, of_series)]
         follow += jobs

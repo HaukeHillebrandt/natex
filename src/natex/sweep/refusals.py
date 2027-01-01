@@ -31,6 +31,7 @@ from natex.sweep.designs import (
     _policy,
     count_edges,
     failed_tests,
+    switches_at,
 )
 from natex.sweep.did import DID_BINS, MIN_GROUP, group_series
 from natex.sweep.dose import KINDS_ONLY, only_kinds, unit_of
@@ -217,10 +218,13 @@ def not_asked(
     for key, place, label in known:
         r, (c, end) = table[key], place if isinstance(place, tuple) else (place, None)
         mine = [j for j in jobs if (j.running, j.at, j.end, j.label) == (r.key, c, end, label)]
+        # all rows have it from there on: what all of them do is the answer
+        told = {g for g in groups or () if switches_at(table, rel, r.key, c, g) and any(
+            j.group is None and not j.groups and {*j.targets} - {g} for j in mine)}
         for d in designs or [None]:
             some = [j for j in mine if d is None or j.design in (d, TWIN.get(d))]
             alone = d in ("rd", "its", "density")  # these know no groups
-            for g in [None] if alone else groups or [None]:
+            for g in [None] if alone or not groups else [g for g in groups if g not in told]:
                 for k in [ROWS if g is None else f"{ROWS}: {g}"] if d in COUNTS else (
                         targets or [None]):
                     if any((k is None or k in j.targets) and (

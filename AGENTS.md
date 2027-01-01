@@ -95,7 +95,8 @@ single name or a single cutoff will do.
 - `targets`: the outcomes, when they are known (`--outcome` on the command line). Fewer
   questions are asked then, so weaker effects can be seen.
 - `groups`: look only into these rows and compare them with the others (`--group` on the command
-  line): `["member"]`, `["town = Ash"]`, or a side of a value, `["income < 20000"]`. With `at` this
+  line): `["member"]`, `["town = Ash"]`, or a side of a value, `["income < 20000"]`. A treatment,
+  `["law"]`, is asked about in the same way, and breaks of other columns are left out. With `at` this
   asks about a limit that has two conditions, such as help from 65 on for low incomes.
 - `running`, `designs`: restrict the search further; leave them out by default.
 

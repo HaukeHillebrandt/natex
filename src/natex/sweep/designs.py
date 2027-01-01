@@ -842,7 +842,34 @@ def plan(
                     v.key for v in ys if v.source not in column.split(" × ")
                     and (single is None or v.kind != "binary")
                     and not _kept_by(ids, v.values)]], unit=column)
-    return jobs
+    return jobs if groups is None else [*_about(
+        table, rel, jobs, {v.key for v in (*flags, *(chosen or ()))}, wanted or set())]
+
+
+def switches_at(table: ColumnTable, rel: Relations, running: str, place: float | None,
+                column: str) -> bool:
+    """Do all rows get ``column``, or lose it, at this place along ``running``?"""
+    x = table[running].values
+    return place is not None and bool(np.isfinite(place)) and any(
+        not ((x >= min(place, c)) & (x < max(place, c))).any()
+        for c in rel.rules.get((running, column), ()))
+
+
+def _about(table: ColumnTable, rel: Relations, jobs: Iterable[Job], named: set[str],
+           wanted: set[str]) -> Iterator[Job]:
+    """The questions about what somebody named as the group or the treatment.
+
+    Of those about all rows it is meant where they ask whether it changes itself, what changes
+    along it, and what changes at the place from which on all rows have it. Lots and piles of
+    rows are no question about a group: they are asked about if somebody names them as well."""
+    for j in jobs:
+        if j.group is None and not j.groups and j.running not in named and j.design not in {
+                "trial", *({"density"} & wanted)} and not any(
+                switches_at(table, rel, j.running, j.at, g) for g in named):
+            j = replace(j, targets=tuple(
+                k for k in j.targets if k.removeprefix(f"{ROWS}: ") in named))
+        if j.targets:
+            yield j
 
 
 def _kept_by(ids: np.ndarray, x: np.ndarray, least: float = 0.98) -> bool:
