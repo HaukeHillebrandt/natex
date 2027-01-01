@@ -30,6 +30,7 @@ from math import comb
 from typing import Protocol, runtime_checkable
 
 import numpy as np
+from scipy.special import ndtri, stdtrit
 
 from natex.did.controls import (
     ControlResult,
@@ -487,7 +488,9 @@ def tau_randomization_test(
     :func:`did_effect` scales ``se`` by ``1/|delta_hat|`` alongside ``tau``.
     Placebo effects are computed with the ``s_tau`` records REMOVED from the
     panel (Abadie's placebo-in-space practice), so a real effect never
-    contaminates placebo controls.
+    contaminates placebo controls. Where ``s_tau`` has several profiles, the placebos
+    are widened as a t-quantile is against a normal one: how far such sets stray is
+    only known from the few profiles of the pool.
 
     ``Q="auto"`` enumerates every profile combination when the pool yields at
     most 200 placebos (deterministic; single-profile ``s_tau`` — the Prop 99
@@ -560,6 +563,10 @@ def tau_randomization_test(
     null_stats, n_failed = _studentized_draws(
         placebo_panel, pid_p, draws, panel, discovery, control
     )
+    if k > 1 and not by_unit:
+        # Sets of several profiles overlap. How far they stray is known no better than the
+        # spread of the few profiles they are drawn from, and s_tau itself is not among them.
+        null_stats = null_stats * stdtrit(pool.size - 1, 0.975) / ndtri(0.975)
     q = int(null_stats.size)
     # Issue #37: a refusal records WHY in ``extras["refusal"]`` so consumers
     # (the CLI, reports) can explain the NaN instead of surfacing it bare.

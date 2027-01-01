@@ -6,6 +6,9 @@ test (audit item 5: +1-rank p, matched placebo shapes, negative-effect
 regression), and the per-dimension placebo tests with Holm correction.
 """
 
+from dataclasses import replace
+from itertools import combinations
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -555,6 +558,20 @@ def test_placebo_dimensions_without_enough_other_groups_are_no_pass():
         rep = placebo_dimension_tests(panel, disc, control="dd")
         assert rep.p_holm["h"] >= 0.1 and rep.passed is None
         assert rep.note == "there are too few other groups to compare the mix of the rows with"
+
+
+def test_few_other_groups_do_not_make_a_group_look_special():
+    """Nothing happened in these four tables. Three of nine groups are taken for the treated ones,
+    in all 84 ways. Sets of three out of the other six say little about how far such sets stray:
+    taken at face value, 36 of the 336 p-values were at most .05. Now 22 are."""
+    low = 0
+    for seed in range(4):
+        panel, disc = two_dim_panel(n_g=9, seed=seed)
+        for three in combinations(range(9), 3):
+            group = replace(disc, subset_values={"g": [f"g{v}" for v in three]},
+                            mask=np.isin(panel.codes[:, 0], three))
+            low += placebo_dimension_tests(panel, group).p_values["h"] <= 0.05
+    assert low <= 0.08 * 336
 
 
 def test_placebo_dimensions_time_invariant_composition_passes():

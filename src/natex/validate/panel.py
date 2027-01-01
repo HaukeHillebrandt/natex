@@ -25,7 +25,8 @@ Null replica kinds (audit item 18 — preserve unit/time dependence):
   (:func:`_own_histories`). No model of the noise is needed: uneven, slow and
   drifting units keep these properties. The previous default, one AR(1) process
   fitted to all units, reported random walks at p <= .05 in 25-40% of tables
-  and units with their own trends in 68%; this one stays at or below 8%.
+  and units with their own trends in 68%; this one stays at or below 8%, but
+  not with a handful of slow units: eight of them still gave 23%.
 * ``"rows"`` (default for single people or events, ``CategoricalPanel.thin``) —
   nobody is seen twice, so there is no history to move. Every row keeps what is
   usual for its values and its period and takes the deviation of another row
