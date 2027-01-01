@@ -151,8 +151,11 @@ def no_answers(
 def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
     """Why a search has no question at all."""
     if designs is None:
-        return (f"{NOTHING}: a sweep needs a date or a measured variable with at least {AXIS} "
-                "distinct values, and a second column")
+        unused = [f"{c} was not used: {why}" for c, why in table.skipped.items()
+                  if "ignored" not in why]
+        return "; ".join((f"{NOTHING}: a sweep needs a date or a measured variable with at least "
+                          f"{AXIS} distinct values, and a second column", *_few_dates(table),
+                          *unused[:3]))
     needs = [f"{'it' if len(designs) == 1 else d} needs {NEEDS[d]}" if d in NEEDS else
              f"natex has no design {d!r}, only {', '.join(NEEDS)}" for d in designs]
     other = [f" For a jump along {v.key} ask for {TWIN[d]}" for d in designs if d in TWIN
@@ -163,6 +166,22 @@ def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
         other += [f" {v.key}: {no_steps(table, v, named=False)}" for v in table.of_kind("numeric")[:3]]
     return f"{NOTHING} with {any_of(list(designs))}: {'; '.join(needs)}" + (
         f".{'.'.join(other)}" if other else "")
+
+
+def unanswered(table: ColumnTable, tests: Sequence[Test], designs: Sequence[str] | None) -> str:
+    """Why none of the questions of a search got an answer: what most of them lacked."""
+    some = [t for t in tests if t.design not in COUNTS] or tests
+    if not some:
+        return nothing_to_test(table, designs)
+    common = Counter((t.design, t.reason) for t in some).most_common(1)[0][0]
+    first = next(t for t in some if (t.design, t.reason) == common)
+    return f"{NOTHING}: {'; '.join((*_few_dates(table), explained(table, first).reason))}"
+
+
+def _few_dates(table: ColumnTable) -> list[str]:
+    """That a date has too few values to search along it."""
+    sizes = {v.key: np.unique(v.values[np.isfinite(v.values)]).size for v in table.of_kind("time")}
+    return [f"{k} has only {n} different dates (need {AXIS})" for k, n in sizes.items() if n < AXIS][:1]
 
 
 def no_steps(table: ColumnTable, v: Variable, named: bool = True) -> str:
@@ -524,4 +543,4 @@ def _arms(table: ColumnTable, t: Test) -> list[str]:
 
 
 __all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "explained", "fitted", "no_answers", "no_steps",
-           "not_asked", "nothing_to_test", "unusable"]
+           "not_asked", "nothing_to_test", "unanswered", "unusable"]

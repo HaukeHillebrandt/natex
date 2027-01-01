@@ -510,7 +510,8 @@ scale; `effect.levels` and `effect.percent` give them as rows, dollars or percen
 says what `n` counts, `test.rows` how many rows were used, and `test.named` which place was named.
 `tests.csv` has one line per question. A question that somebody named and that cannot be tested is
 listed in the report under "no answer", with every condition that fails and what the table has. A
-design that does not fit the axis is replaced ("asked as its instead of rd") or explained.
+design that does not fit the axis is replaced ("asked as its instead of rd") or explained. A table in
+which nothing could be tested is reported as that, with the reason, and not as one without a break.
 
 ## How often it errs
 

@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from natex import cli
+from natex.sweep.report import sweep_page
 from natex.sweep.runner import sweep
 
 
@@ -135,3 +136,78 @@ def test_an_error_says_which_argument_it_is_about():
         with pytest.raises(WrongName) as e:
             sweep(df.drop(columns="year") if "units" in kw else df, replicas=19, **kw)
         assert e.value.argument == argument
+
+
+# ---------------------------------------------------------------------------------------
+# what was not asked is no "no"
+# ---------------------------------------------------------------------------------------
+
+
+def _countries(n=30, seed=0) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    return pd.DataFrame({"country": [f"country {i}" for i in range(n)],
+                         "gdp_per_head": rng.lognormal(9, 1, n).round(),
+                         "life_expectancy": rng.normal(70, 6, n).round(1)})
+
+
+NO = ("from chance", "Every column was tested", "0 findings", "0 questions")  # words of a "no"
+
+
+@pytest.mark.parametrize("df, why", [
+    (_countries(), "only 30 complete countries (need 40)"),
+    (_births(9)[["year", "births"]],
+     "a sweep needs a date or a measured variable with at least 10 distinct values, and a second "
+     "column; year has only 9 different dates (need 10)"),
+    (pd.DataFrame({"year": np.tile(np.arange(2012, 2021), 2), "town": np.repeat(["a", "b"], 9),
+                   "deaths": np.random.default_rng(0).normal(100, 5, 18)}),
+     "year has only 9 different dates (need 10); only 18 countries (need 50)"),
+    (_deaths().assign(deaths=7), "a sweep needs a date or a measured variable with at least 10 "
+                                 "distinct values, and a second column; deaths was not used: "
+                                 "constant")])
+def test_a_table_without_any_answer_says_why_and_is_no_negative_result(df, why, tmp_path):
+    r = sweep(df, rows="countries", name="small.csv", replicas=19)
+    assert r.asked == 0 and r.remarks == [f"nothing to test: {why}"]
+    page = sweep_page([r], tmp_path, figures=False)
+    assert page["nothing"] == f"Nothing could be tested: {why}."
+    assert page["summary"] == "Nothing could be tested"
+    assert not [w for w in NO if w in json.dumps(page)]
+
+
+def test_a_table_without_answers_is_not_listed_among_those_without_a_break(tmp_path):
+    asked, small = sweep(_deaths(), name="deaths.csv", replicas=99), sweep(
+        _countries(), name="small.csv", replicas=19)
+    page = sweep_page([asked, small], tmp_path, figures=False)
+    assert page["nothing"] == ("No break in these data stands out from chance. Nothing could be "
+                               "tested in small.csv.")
+    assert f"No break stood out from chance in deaths.csv ({asked.asked} questions)." in page["how"]
+    assert "Nothing could be tested in small.csv: only 30 complete rows (need 40)." in page["how"]
+    assert [a["text"] for a in page["accounts"]] == [
+        f"{asked.asked} questions, 0 findings", "nothing could be tested"]
+
+
+def test_the_command_says_why_nothing_could_be_tested(tmp_path):
+    _countries().to_csv(tmp_path / "small.csv", index=False)
+    r = _run(tmp_path / "small.csv", out=tmp_path / "out")
+    assert r.exit_code == 0 and "nothing to test: only 30 complete rows (need 40)" in r.output
+
+
+@pytest.mark.parametrize("kw, said", [
+    ({"designs": ["its"], "targets": ["births"]}, "Only jumps and bends along time (its) in births "),
+    ({"targets": ["births", "deaths"]}, "Only breaks in births or deaths "),
+    ({"groups": ["law"]}, "Only breaks that concern law "),
+    ({"running": ["year"]}, "Only breaks along year "),
+    ({"search": False, "at": [("year", 1995, None)]}, "Only the cutoffs and dates "), ({}, "Every ")])
+def test_the_page_says_what_a_restricted_search_looked_for(kw, said, tmp_path):
+    df = _births().assign(deaths=_deaths().deaths, law=np.tile([0, 1], 25))
+    r = sweep(df.drop(columns="id"), name="t", replicas=19, **kw)
+    how = sweep_page([r], tmp_path, figures=False)["how"]
+    assert r.asked and how[0].startswith(said)
+    assert (said == "Every ") == ("Every column was tested" in " ".join(how))
+
+
+def test_tables_that_were_asked_different_things_are_told_apart(tmp_path):
+    a, b = (sweep(_births(), name=n, replicas=19, targets=t) for n, t in (
+        ("a.csv", ["births"]), ("b.csv", None)))
+    how = sweep_page([a, b], tmp_path, figures=False)["how"]
+    assert how[0].startswith("a.csv: Only breaks in births ")
+    assert how[1].startswith("b.csv: Every column was tested ")

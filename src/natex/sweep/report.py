@@ -23,14 +23,31 @@ from natex.sweep.corners import Made
 from natex.sweep.figures import lead_figure, support_figure
 from natex.sweep.findings import GRADES, NONE, Finding, refuted
 from natex.sweep.per_unit import turning
+from natex.sweep.refusals import NOTHING
 from natex.sweep.runner import SweepResult
-from natex.words import capitalized
+from natex.words import any_of, capitalized
 
 GRADE_WORDS = {"strong": "Strong evidence", "moderate": "Moderate evidence",
                "weak": "Weak evidence"}
 CAUSAL_NOTE = ("“Strong” means that the break is real, abrupt and not explained by the usual "
                "artefacts. Whether it is causal rests on the assumption at the end of each "
                "paragraph, which no test can prove.")
+EVERYTHING = (
+    "Every column was tested against every date and every measured variable: does it jump or bend "
+    "at any point, in all rows, inside one group, among the rows below or above some value of "
+    "another column, or in one group compared with the others? Along time it may also be different "
+    "for a while and then as before. Policies that switch on or off for some units, dates from "
+    "which an amount matters more or less, and jumps in the number of rows, were searched too.")
+KINDS = {  # what each design looks for
+    "rd": "jumps and bends along a measured variable", "its": "jumps and bends along time",
+    "within": "jumps and bends inside one group", "did": "groups that leave the others at a date",
+    "corner": "jumps and bends among the rows below or above some value of another column",
+    "subset": "units that change together", "policy": "policies that switch on for some units",
+    "dose": "amounts that units change in steps", "density": "piles and jumps in the number of rows",
+    "exposure": "dates from which an amount matters more or less",
+    "arrivals": "changes in the number of new rows", "trial": "effects of what was assigned",
+    "waves": "groups that change more than the others between two periods",
+    "feast": "changes at feasts whose date moves"}
 
 
 @dataclass
@@ -150,7 +167,39 @@ def _draw_all(entries: list[_Entry], out: Path, workers: int) -> str | None:
     return None
 
 
+def _asked(r: SweepResult) -> str:
+    """What was looked for in a table: everything, unless the caller restricted the search."""
+    if not r.only:
+        return EVERYTHING
+    if "search" in r.only:
+        return "Only the cutoffs and dates that were named in advance were tested."
+    what = " and ".join(f"{KINDS.get(d, d)} ({d})" for d in r.only.get("designs", ())) or "breaks"
+    what += "".join(f" {word} {any_of(r.only[k], 12)}" for k, word in (
+        ("targets", "in"), ("running", "along"), ("groups", "that concern")) if k in r.only)
+    return (f"Only {what} were looked for, because the search was restricted to this. What else "
+            "changes at the same place was then looked up. A break elsewhere is not listed.")
+
+
+def _untested(r: SweepResult, where: str = "") -> str:
+    """Why a table gave no answer at all."""
+    why = next((n.removeprefix(NOTHING) for n in r.notes if n.startswith(NOTHING)), None)
+    return f"Nothing could be tested{where}{why or ': ' + '; '.join(r.remarks)}."
+
+
+def _nothing(results: Sequence[SweepResult], weak: int) -> str:
+    """What the page says without a finding. Only what was asked can stand out from chance or not."""
+    mute = [r for r in results if not r.asked]
+    if len(mute) == len(results):
+        return _untested(*results) if len(results) == 1 else (
+            "Nothing could be tested in any of these tables.")
+    no = ("No break held up under the checks." if weak
+          else "No break in these data stands out from chance.")
+    return no + (f" Nothing could be tested in {any_of([r.name for r in mute], 12)}." if mute else "")
+
+
 def _summary(results: Sequence[SweepResult], found: int, weak: int) -> str:
+    if not any(r.asked for r in results):
+        return "Nothing could be tested"
     tables = f" in {len(results)} tables" if len(results) > 1 else ""
     more = f" · {weak} more did not hold up" if weak else ""
     k = sum(len(r.findings) - len(r.found) for r in results)
@@ -161,26 +210,26 @@ def _summary(results: Sequence[SweepResult], found: int, weak: int) -> str:
 
 def _how(results: Sequence[SweepResult], failed: dict[str, str]) -> list[str]:
     """Plain statements about what was asked and what was left out."""
-    out = [
-        "Every column was tested against every date and every measured variable: does it jump or "
-        "bend at any point, in all rows, inside one group, among the rows below or above some value "
-        "of another column, or in one group compared with the others? Along time it may also be "
-        "different for a while and then as before. Policies that switch on or off for some units, "
-        "dates from which an amount matters more or less, and jumps in the number of rows, were "
-        "searched too.",
-        "Each p-value accounts for having tried every position. Within each table the share of "
-        "false alarms among the reported breaks is held at the chosen rate (5% by default).",
-        CAUSAL_NOTE,
-    ]
+    asked: dict[str, list[str]] = {}
+    for r in results:
+        if r.asked:
+            asked.setdefault(_asked(r), []).append(r.name)
+    out = [what if len(asked) == 1 else f"{', '.join(names)}: {what}"
+           for what, names in asked.items()]
+    if asked:
+        out += ["Each p-value accounts for having tried every position. Within each table the share "
+                "of false alarms among the reported breaks is held at the chosen rate (5% by "
+                "default).", CAUSAL_NOTE]
     gone = sum(refuted(f) for r in results for f in r.findings if _doubted(f))
     if gone:
         out.append(f"{gone} break{'s were' if gone > 1 else ' was'} refuted by a check that settles "
                    "it alone: a smooth curve fits as well, or the same happens where nothing did, "
                    "or the notes about the rows change there too. "
                    f"{'They are' if gone > 1 else 'It is'} only listed in findings.json.")
-    quiet = [f"{r.name} ({r.asked:,} questions)" for r in results if not r.found]
+    quiet = [f"{r.name} ({r.asked:,} questions)" for r in results if r.asked and not r.found]
     if quiet:
         out.append(f"No break stood out from chance in {', '.join(quiet)}.")
+    out += [_untested(r, f" in {r.name}") for r in results if not r.asked and len(results) > 1]
     return out + [f"{name} could not be used: {why}." for name, why in failed.items()]
 
 
@@ -217,12 +266,12 @@ def sweep_page(
         "summary": _summary(results, sum(e.finding.test.clear for e in entries), weak),
         "note": missing,
         "findings": [e.describe(out) for e in entries],
-        "nothing": ("No break held up under the checks." if weak
-                    else "No break in these data stands out from chance."),
+        "nothing": _nothing(results, weak),
         "doubtful": doubtful,
         "how": _how(results, failed or {}),
         "accounts": [{"table": r.name, "lines": _account(r),
-                      "text": f"{r.asked:,} questions, {len(r.found)} findings"}
+                      "text": f"{r.asked:,} questions, {len(r.found)} findings" if r.asked else
+                      "nothing could be tested"}
                      for r in results],
     }
 

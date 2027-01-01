@@ -138,6 +138,7 @@ from natex.sweep.refusals import (
     no_answers,
     not_asked,
     nothing_to_test,
+    unanswered,
     unusable,
 )
 from natex.sweep.spell_events import (
@@ -185,6 +186,7 @@ class SweepResult:
     name: str = "table"
     about: str = ""
     two: list[TwoColumns] = field(default_factory=list)  # columns that follow two others
+    only: dict[str, list[str]] = field(default_factory=dict)  # what the caller restricted it to
 
     @property
     def asked(self) -> int:
@@ -984,6 +986,9 @@ def sweep(
     and ``rules`` (columns that follow a cutoff rule).
     """
     rng = np.random.default_rng(0) if rng is None else rng
+    only = {k: [*names] for k, names in (("designs", designs), ("targets", targets),
+                                         ("running", running), ("groups", groups),
+                                         ("search", None if search else ())) if names is not None}
     turned = None
     if not isinstance(df, ColumnTable):
         df = plain_columns(df)
@@ -1048,7 +1053,7 @@ def sweep(
         notes += not_followed(table, rel, dict.fromkeys(j.running for j in jobs))
     if not jobs and not known and not two:
         notes.append(nothing_to_test(table, designs))
-        return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about)
+        return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about, only=only)
 
     level = LEVEL if fdr >= 1 else fdr
     points = _rule_points(rel) if search else {}
@@ -1261,7 +1266,10 @@ def sweep(
                            ("search", searched), ("further", further),
                            ("linked", linked))
                           for t in group])
-    return SweepResult(table, tests, findings, events, rel.rules, notes, name, about, two)
+    result = SweepResult(table, tests, findings, events, rel.rules, notes, name, about, two, only)
+    if not result.asked and not any(n.startswith((NO_ANSWER, NOTHING)) for n in notes):
+        notes.append(unanswered(table, [*ruled, *named, *signs, *searched], designs))
+    return result
 
 
 def _ended_together(events: list[Event]) -> list[Event]:
