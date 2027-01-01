@@ -103,7 +103,7 @@ def test_budget_precedence_explicit_wins_over_plan_hints():
                    rng=np.random.default_rng(1), budget={"k": 25})
     assert rep.searched["budget"]["k"] == 25  # explicit arg wins
     assert rep.searched["budget"]["q"] == 9  # plan hint kept
-    assert rep.searched["budget"]["degree"] == 1  # default kept
+    assert rep.searched["budget"]["degree"] is None  # default kept: depends on the treatment
 
 
 # ---------------------------------------------------------------------------

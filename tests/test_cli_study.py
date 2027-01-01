@@ -323,6 +323,7 @@ def test_discover_plan_takes_the_options_of_the_policy_search(tmp_path):
     said = {"windows": [3, 5], "restarts": 2, "bins": 3, "degree": 2, "method": "greedy"}
     assert report["searched"]["budget"].items() >= said.items()
     assert report["configs"][0]["summary"]["searched_windows"] == [3, 5]
+    assert report["configs"][0]["summary"]["degree"] == 2  # although the law is a yes/no column
 
 
 def test_plan_mode_says_what_a_table_without_a_treatment_lacks(tmp_path):

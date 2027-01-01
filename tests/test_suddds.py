@@ -472,6 +472,22 @@ def test_a_change_everybody_got_is_no_discovery():
     assert scan(unit_panel(lambda u, y, rng: y >= 2008)).discoveries == []
 
 
+@pytest.mark.parametrize("policy", [
+    lambda unit, year, rng: unit % 3,  # its residuals are all zero, and that was a traceback
+    lambda unit, year, rng: rng.normal(size=26)[unit],  # a group was named in rounding errors
+])
+@pytest.mark.parametrize("degree", [0, 1])
+def test_a_treatment_that_never_changes_is_no_discovery(policy, degree):
+    assert not scan(unit_panel(policy, region=np.arange(26) % 2), degree=degree).discoveries
+
+
+def test_without_a_column_that_describes_a_group_there_is_no_discovery():
+    df = pd.DataFrame({"time": np.tile(np.arange(10.0), 20), "theta": np.random.default_rng(0).normal(size=200)})
+    spec = DatasetSpec(treatment="theta", outcome=None, forcing=[], covariates=[], time="time")
+    res = scan(Dataset(df, spec))
+    assert res.discoveries == [] and res.complete
+
+
 def test_an_attribute_names_the_group_when_it_fits():
     # take-up rises from 20% to 80% in the north; 'odd' says nothing
     north = np.repeat(["north", "south"], [10, 16])

@@ -7,7 +7,9 @@ import os
 import shutil
 import tempfile
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from textwrap import fill
@@ -37,10 +39,10 @@ from natex.dee.cutoffs import (
 from natex.dee.cutoffs import pool as pool_cutoffs
 from natex.dee.debias import dee_debias
 from natex.dee.vknn import QuasiExperiment, VKNNResult, honest_experiments, strong_experiments
-from natex.did.effects import did_effect, tau_randomization_test
-from natex.did.panel import all_of, build_panel, why_left_out
+from natex.did.effects import did_effect, placebo_dimension_tests, tau_randomization_test
+from natex.did.panel import build_panel, why_left_out
 from natex.did.suddds import resolve_default_model, suddds_scan
-from natex.discover import DiscoverReport, placebo_dimension_tests
+from natex.discover import DiscoverReport
 from natex.discover import discover as run_discover
 from natex.estimate.local2sls import EffectEstimate, average_effect, local_2sls, wald_estimate
 from natex.intake.analyst import IntakeReport
@@ -75,7 +77,7 @@ from natex.validate.panel import (
 )
 from natex.validate.placebo import PlaceboReport, placebo_tests
 from natex.validate.randomization import randomization_test
-from natex.words import any_of, format_number
+from natex.words import all_of, any_of, format_number
 
 app = typer.Typer(add_completion=False)
 
@@ -540,7 +542,21 @@ def sweep(
 
 
 def _widths(windows: str | None) -> tuple[float, ...] | None:
-    return tuple(float(w) for w in windows.split(",")) if windows else None
+    try:
+        return tuple(float(w) for w in windows.split(",")) if windows else None
+    except ValueError:
+        typer.echo(f"--windows takes numbers with commas between them, got {windows!r}")
+        raise typer.Exit(code=2) from None
+
+
+@contextmanager
+def _plain_refusal() -> Iterator[None]:
+    """A search that refuses its options or its table ends the command with a sentence."""
+    try:
+        yield
+    except ValueError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=2) from None
 
 
 def _discover_plan(
@@ -738,6 +754,8 @@ def _finish_discover(
         f"scanned {s['n_scanned']}/{s['n_total']} configs "
         f"({s['n_skipped_budget']} skipped by budget)"
     )
+    for why, n in Counter(r.error for r in rep.configs if r.error).most_common(3):
+        typer.echo(f"{n} could not be tested: {why}")
     for note in s.get("notes", []):
         typer.echo(note)
     best = rep.best()
@@ -902,27 +920,32 @@ def discover(
         covariates=covariates.split(",") if covariates else "auto",
     )
     treatment, outcome = ds.spec.treatment, ds.spec.outcome
+    if degree < 1 or not ds.spec.forcing:
+        typer.echo("there is no numeric column besides the treatment to look for a cutoff in"
+                   if degree >= 1 else f"--degree must be at least 1 for lord3, got {degree}")
+        raise typer.Exit(code=2)
     rng = np.random.default_rng(seed)
     ds = _spread_ties(ds, rng)  # once: every step below reads the same values
     coarse_block, geometry, search = None, None, None
-    if coarse:
-        geometry = build_geometry(ds.Z_std, k)
-        ctf = coarse_to_fine_scan(ds, k=k, n_coarse=n_coarse, degree=degree, rng=rng,
-                                  geometry=geometry)
-        # Validation/estimation below operate on the fine-stage (full-resolution)
-        # result; the coverage block reports what was and wasn't searched (spec 6b).
-        res = ctf.result
-        coarse_block = {"frac_centers_scanned": ctf.frac_centers_scanned, **ctf.params}
-        # Issue #21: calibrate the coarse-to-fine observed statistic with
-        # coarse-to-fine replicas (frozen coarse subsample, per-replica
-        # localization); full-scan replica maxima would inflate the p-value.
-        search = coarse_to_fine_search(
-            ds, ctf.coarse_result.centers, k=k, top_m=int(ctf.params["top_m"]),
-            radius_mult=float(ctf.params["radius_mult"]), model=res.model,
-            degree=degree, geometry=geometry,
-        )
-    else:
-        res = lord3_scan(ds, k=k, degree=degree, rng=rng)
+    with _plain_refusal():
+        if coarse:
+            geometry = build_geometry(ds.Z_std, k)
+            ctf = coarse_to_fine_scan(ds, k=k, n_coarse=n_coarse, degree=degree, rng=rng,
+                                      geometry=geometry)
+            # Validation/estimation below operate on the fine-stage (full-resolution)
+            # result; the coverage block reports what was and wasn't searched (spec 6b).
+            res = ctf.result
+            coarse_block = {"frac_centers_scanned": ctf.frac_centers_scanned, **ctf.params}
+            # Issue #21: calibrate the coarse-to-fine observed statistic with
+            # coarse-to-fine replicas (frozen coarse subsample, per-replica
+            # localization); full-scan replica maxima would inflate the p-value.
+            search = coarse_to_fine_search(
+                ds, ctf.coarse_result.centers, k=k, top_m=int(ctf.params["top_m"]),
+                radius_mult=float(ctf.params["radius_mult"]), model=res.model,
+                degree=degree, geometry=geometry,
+            )
+        else:
+            res = lord3_scan(ds, k=k, degree=degree, rng=rng)
     if not res.discoveries:
         # Issue #28: the audit-item-21 fast path skips every treatment-
         # homogeneous neighborhood, so a well-separated dataset can yield an
@@ -936,8 +959,9 @@ def discover(
             f"no scoreable neighborhood: {why}; try a larger --k or check the forcing columns"
         )
         raise typer.Exit(code=1)
-    rand = randomization_test(ds, res, Q=q, rng=rng, scan_kwargs={"k": k, "degree": degree},
-                              geometry=geometry, search=search)
+    with _plain_refusal():
+        rand = randomization_test(ds, res, Q=q, rng=rng, scan_kwargs={"k": k, "degree": degree},
+                                  geometry=geometry, search=search)
     bar = rand.threshold()
     places = separate_places([d for d in res.discoveries if d.llr > bar])
     shown = places or res.discoveries[:1]  # the best one is described even if it does not stand out
@@ -952,7 +976,7 @@ def discover(
         # Issue #34: a vacuous battery records null + a note, never true with an empty Holm dict.
         return {"placebo_holm": placebo.p_holm, "placebo_passed": placebo.passed,
                 "placebo_note": placebo.note, "density_p": dens.p_value, "density_se": dens.se,
-                "density_passed": dens.passed}
+                "density_passed": dens.passed, "density_note": dens.note}
 
     payload = _clean(
         {
@@ -999,11 +1023,12 @@ def discover(
         score = f"  LLR={d.llr:.2f} p={rand.p_of(d.llr):.3f}" if len(shown) > 1 else ""
         typer.echo(f"{name} (raw z): {ds.recorded.Z[d.center_index]}{score}")
         placebo_txt = (
-            "— (no non-forcing covariate was testable; battery vacuous)"
+            "— (there is no other column that could be tested)"
             if placebo.passed is None
             else str(placebo.passed)
         )
-        typer.echo(f"placebo passed: {placebo_txt}   density p: {dens.p_value:.3f}")
+        density_txt = f"{dens.p_value:.3f}" if dens.note is None else f"— ({dens.note})"
+        typer.echo(f"placebo passed: {placebo_txt}   density p: {density_txt}")
         effect = None
         if ds.y is not None:
             slopes, wald = local_2sls(ds, d, held), wald_estimate(ds, d)
@@ -1017,7 +1042,7 @@ def discover(
             same = f" with {all_of(list(effect.held))} held constant" if effect.held else ""
             typer.echo(f"{name} tau={effect.tau:.3f} CI=({effect.ci[0]:.3f},{effect.ci[1]:.3f}) "
                        f"weak_iv={effect.weak_instrument}{same}")
-        why = _speaks_against(placebo, dens, effect)
+        why = _speaks_against(placebo, dens, effect) if places else "it does not stand out"
         if why is not None:
             typer.echo(f"this place does not count: {why}")
         elif effect is not None:
@@ -1925,18 +1950,21 @@ def _discover_did(
     # combination exactly as natex.discover does (shared helper, 405a7ae);
     # an explicit --model bernoulli still raises inside suddds_scan.
     model = resolve_default_model(model, method)
-    res = suddds_scan(
-        ds, windows=_widths(windows), restarts=restarts, model=model, method=method,
-        bins=bins, degree=degree, rng=rng, panel=panel,
-    )
+    with _plain_refusal():
+        res = suddds_scan(
+            ds, windows=_widths(windows), restarts=restarts, model=model, method=method,
+            bins=bins, degree=degree, rng=rng, panel=panel,
+        )
     for note in res.notes:
         typer.echo(note)
     if not res.discoveries:
-        typer.echo("no qualifying discovery (no cutoff had two-sided support); nothing to report")
+        typer.echo(f"no qualifying discovery (no group whose {treatment} changed differently from "
+                   "the others'); nothing to report")
         raise typer.Exit(code=1)
-    rand = panel_randomization_test(
-        ds, res, Q=q, rng=rng, scan_kwargs={"bins": bins, "degree": degree}
-    )
+    with _plain_refusal():
+        rand = panel_randomization_test(
+            ds, res, Q=q, rng=rng, scan_kwargs={"bins": bins, "degree": degree}
+        )
     top = res.discoveries[0]
     comp = composition_test(panel, top)
     antic, side = anticipation_test(panel, top), side_test(panel, top)

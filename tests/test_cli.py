@@ -421,7 +421,7 @@ def test_issue_34_vacuous_placebo_records_null_not_true(tmp_path):
     assert validation["placebo_holm"] == {}
     assert "vacuous" in validation["placebo_note"]
     assert "placebo passed: True" not in result.output
-    assert "no non-forcing covariate was testable" in result.output
+    assert "placebo passed: — (there is no other column that could be tested)" in result.output
 
 
 def test_issue_28_discover_rdd_homogeneous_neighborhoods_exit_1(tmp_path):
@@ -539,6 +539,7 @@ def test_lord3_says_when_no_place_stands_out(tmp_path):
         found = json.loads((tmp_path / "results.json").read_text())
         assert said in result.output and found["places"] == [] and "average" not in result.output
         assert found["discoveries"] and set(found["effects"]) == {"2sls", "wald"}
+        assert "this place does not count: it does not stand out" in result.output
 
 
 def test_lord3_holds_only_named_columns_constant(tmp_path):
@@ -902,6 +903,90 @@ def test_a_did_check_without_a_p_value_says_why(tmp_path):
         assert CliRunner().invoke(app, [command, "--bundle", str(out)]).exit_code == 0
         text = (page or next(out.rglob("research-brief.md"))).read_text(encoding="utf-8")
         assert why in text and "omposition check" in text
+
+
+@pytest.mark.parametrize("design, given, said", [
+    ("did", "--windows abc", "--windows takes numbers with commas between them, got 'abc'"),
+    ("did", "--windows -3", "every window must be a finite positive width, got -3.0"),
+    ("did", "--restarts 0", "restarts must be >= 1, got 0"),
+    ("did", "--degree -1", "degree must be >= 0, got -1"),
+    ("did", "--q 0", "Q must be >= 1, got 0"),
+    ("did", "--method best", "method must be one of"),
+    ("did", "--model bernoulli", "requires model='normal'"),
+    ("lord3", "--k 900", "k must satisfy 2 <= k <= n (240 scan rows); got k=900"),
+    ("lord3", "--k 1", "k must satisfy 2 <= k <= n"),
+    ("lord3", "--q 0", "Q must be >= 1, got 0"),
+    ("lord3", "--degree 0", "--degree must be at least 1 for lord3, got 0"),
+])
+def test_an_option_that_a_search_cannot_use_ends_in_a_sentence(design, given, said, tmp_path):
+    """It ended in a traceback."""
+    rng, csv = np.random.default_rng(0), tmp_path / "laws.csv"
+    state, year = np.repeat(np.arange(20), 12), np.tile(np.arange(2000, 2012), 20)
+    pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": year, "age": rng.random(240),
+                  "law": (rng.random(240) < 0.1 + 0.8 * ((state < 6) & (year >= 2006))) * 1,
+                  }).to_csv(csv, index=False)
+    panel = ["--time", "year", "--unit", "state", "--covariates", "state"]
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", design, "--treatment", "law", "--q", "1",
+        *(panel if design == "did" else ["--k", "50"]), *given.split(), "--out", str(tmp_path)])
+    assert result.exit_code == 2 and isinstance(result.exception, SystemExit), result.output
+    assert said in result.output
+
+
+def test_discover_says_why_a_configuration_could_not_be_tested(tmp_path):
+    """"scanned 2/3 configs" left open what was missing about the third."""
+    rng = np.random.default_rng(0)
+    a, b = rng.random((2, 300))
+    pd.DataFrame({"a": a, "b": b, "t": ((a > 0.5) ^ (rng.random(300) < 0.1)) * 1}).to_csv(
+        tmp_path / "t.csv", index=False)
+    res = CliRunner().invoke(app, ["discover", str(tmp_path / "t.csv"), "--treatment", "t",
+                                   "--k", "400", "--out", str(tmp_path)])
+    assert "scanned 2/3 configs" in res.output
+    assert "1 could not be tested: only 300 complete rows for a joint search" in res.output
+
+
+@pytest.mark.parametrize("years, columns, said", [
+    (1, ["--unit", "state"], "there is only one period, so nothing has a before and an after"),
+    (10, [], "no group whose law changed differently from the others'"),
+    (10, ["--unit", "state"], "no group whose law changed differently from the others'"),
+])
+def test_discover_did_with_nothing_to_compare_says_so(years, columns, said, tmp_path):
+    """One period; no column that describes a group; a law that no state ever changed."""
+    state, year = np.repeat(np.arange(12), years), np.tile(np.arange(2000, 2000 + years), 12)
+    table = pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": year,
+                          "law": (state < 4) * 1})
+    table[["year", "law", *columns[1:]]].to_csv(tmp_path / "laws.csv", index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(tmp_path / "laws.csv"), "--design", "did", "--treatment", "law",
+        "--time", "year", "--q", "9", "--out", str(tmp_path), *columns])
+    assert result.exit_code in (1, 2) and isinstance(result.exception, SystemExit), result.output
+    assert said in result.output
+
+
+def test_lord3_without_a_running_variable_says_so(tmp_path):
+    rng = np.random.default_rng(0)
+    pd.DataFrame({"town": rng.choice(list("abc"), 90), "law": rng.integers(0, 2, 90)}).to_csv(
+        tmp_path / "d.csv", index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(tmp_path / "d.csv"), "--design", "lord3", "--treatment", "law",
+        "--out", str(tmp_path)])
+    assert result.exit_code == 2 and isinstance(result.exception, SystemExit), result.output
+    assert "no numeric column besides the treatment to look for a cutoff in" in result.output
+
+
+def test_lord3_says_why_the_rows_beside_a_cutoff_cannot_be_counted(tmp_path):
+    """The command said "density p: nan"."""
+    rng = np.random.default_rng(0)
+    pd.DataFrame({"age": rng.random(45), "law": rng.integers(0, 2, 45)}).to_csv(
+        tmp_path / "d.csv", index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(tmp_path / "d.csv"), "--design", "lord3", "--treatment", "law", "--k", "20",
+        "--q", "1", "--out", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    note = "too few rows or distinct values to count them"
+    assert f"density p: — ({note})" in result.output
+    found = json.loads((tmp_path / "results.json").read_text())["validation"]
+    assert found["density_p"] is None and found["density_note"] == note
 
 
 def test_discover_did_requires_time(tmp_path):

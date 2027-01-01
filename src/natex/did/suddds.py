@@ -170,7 +170,7 @@ def default_windows(t: np.ndarray) -> tuple[float, ...]:
     t = np.asarray(t, dtype=float)
     u = np.unique(t)
     if u.size < 2:
-        raise ValueError("default_windows requires >= 2 distinct time points")
+        raise ValueError("there is only one period, so nothing has a before and an after")
     span = float(u[-1] - u[0])
     step = float(np.median(np.diff(u)))
     grid: list[float] = []
@@ -369,7 +369,7 @@ def _choice_cost(sizes: list[int], used: np.ndarray, of: int) -> np.ndarray:
 def _levels(panel: CategoricalPanel) -> list[CategoricalPanel]:
     """The ways to name a group: by lasting attributes, by names of units, or unit by unit."""
     if panel.unit_name not in panel.dim_names or panel.m < 2:
-        return [panel]
+        return [panel] if panel.m else []
     unit = panel.dim_names.index(panel.unit_name)
     names = [j for j, k in enumerate(panel.dim_sizes) if j != unit and k > panel.unit_values.size / 2]
     shared = [j for j in range(panel.m) if j not in (unit, *names)]
@@ -506,7 +506,7 @@ class _Groups:
         ``of`` is the number of dimensions to choose from, if the panel has only some of them.
         """
         sizes = list(panel.dim_sizes)
-        if panel.m == 0 or (panel.m > 1 and _runs(sizes) > max(most, _MAX_SETS)):
+        if panel.m > 1 and _runs(sizes) > max(most, _MAX_SETS):
             return None
         along = None if panel.m > 1 and _sets(sizes) <= _MAX_SETS else int(np.argmax(sizes))
         width = 1 if along is None else panel.dim_sizes[along]
@@ -744,13 +744,15 @@ def suddds_scan(
     notes = left_out_notes(panel.left_out)
     most = _MAX_RUNS / max((np.unique(panel.t).size - 1) * len(windows), 1)
     thin = method == "single_delta" and panel.thin  # nobody to compare with at the full level
-    for level in _levels(panel):
+    first = panel.theta[np.unique(panel.unit, return_index=True)[1]][panel.unit]
+    steady = not panel.thin and np.array_equal(panel.theta, first)  # nobody's treatment changes
+    for level in [] if steady else _levels(panel):
         groups = _Groups.lay_out(level, most) if method == "single_delta" and not thin else None
         few = _narrower(level, most, thin) if groups is None and method == "single_delta" else []
         levels += [(part, _Groups.lay_out(part, most, level.m)) for part in few]
         if not thin:
             levels.append((level, groups))
-        if groups is None and level.m:
+        if groups is None:
             notes.append(_not_complete(level, few[0].m if few else 0, 0 if thin else restarts))
 
     # (net llr, mask, state, level, t0, W, extras, factory) of every optimum (audit item 11)
@@ -817,6 +819,6 @@ def suddds_scan(
         min_side=min_side,
         n_rho=n_rho,
         exhaustive_max_values=exhaustive_max_values,
-        complete=not thin and all(groups is not None for level, groups in levels if level.m),
+        complete=not thin and all(groups is not None for _, groups in levels),
         notes=notes,
     )
