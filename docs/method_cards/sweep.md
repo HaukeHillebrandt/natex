@@ -199,7 +199,9 @@ described with the [kinks](kink.md#bunching-do-people-pile-up-at-a-threshold).
 **Two periods in one column.** A table made for a comparison of two periods often holds the
 answer to "which rows are treated, and when": a column that is the product of two yes/no
 columns, such as `after × high earner`. One of the two is the period and the other the group.
-Names such as "after" or "1981" tell which. Where they do not, the columns do: people before and
+Names such as "after" or "1981" tell which. (Where every unit was seen under both, "after" may also
+be the second of two settings. The text then says "afterwards (after = yes)".) Where names do not
+tell, the columns do: people before and
 after a reform are alike in most respects, and high and low earners are not. If neither tells,
 no such question is asked, and the reading is written under the finding as an assumption.
 
