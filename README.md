@@ -15,6 +15,7 @@ open out/sweep/report.html
 | Does a column jump or bend at some value of another one, for everybody, in one group only, or only among the rows below or above some value of a third column? | regression discontinuity, regression kink |
 | Does it jump or bend at some date? | interrupted time series |
 | Does one group leave the path of the others at some date, or several units that nobody named? | difference-in-differences, subset scan |
+| Does an outcome depend more, or less, on an amount from some date on (pay on the share of low wages)? | difference-in-differences with an amount in place of a group (exposure design) |
 | Does an outcome move when units adopt or end a policy, each at its own date, or for a while? | difference-in-differences with staggered adoption |
 | Does it move with every dollar or point by which units change an amount: a minimum wage, a tax, a price? | difference-in-differences with stayers, per unit of the treatment |
 | Do rows pile up at a value, or start to arrive at a date? | bunching and arrival breaks |

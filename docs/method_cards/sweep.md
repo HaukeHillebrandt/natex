@@ -1,8 +1,9 @@
 # Method card: the exhaustive search (`natex sweep`)
 
 **Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `again`, `season`, `did`,
-`subset`, `dose`, `amounts`, `corners`, `cuts`, `edges`, `feasts`, `trial`, `local`, `per_unit`,
-`findings`, `refusals`, `runner`), figures in `natex.sweep.figures`, pages in `natex.sweep.report`.
+`subset`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`, `edges`, `feasts`, `trial`,
+`local`, `per_unit`, `findings`, `refusals`, `runner`), figures in `natex.sweep.figures`, pages in
+`natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--group COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
 **Python:** `natex.sweep.sweep(df, rng=...)`.
@@ -44,6 +45,7 @@ reason. `designs.plan` then writes down every question:
 | `its` | Does y jump or bend at some date? | the time before |
 | `did` | Does the gap between one group and all others jump or bend at some date? | all other groups |
 | `subset` | Do some of the units (states, firms, products) change together at some date, while the others do not? Nobody has to say which. | the units that did not |
+| `exposure` | Does y depend more, or less, on an amount from some date on: pay on the share of low wages in a county, the price of a flat on its size? | rows or units with less of the amount |
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while? Three periods are enough. | units that never switch or switch later |
 | `dose` | By how much does y move for every unit of an amount that units change in steps, each at its own date and by its own size: a minimum wage, a tax rate, a price, a speed limit? | units that had kept theirs until then |
 | `waves` | Did one group change more than the others between two periods? For tables with two periods, or with a column `treated × after`. | the change among the others |
@@ -79,6 +81,36 @@ no group moves, p ≤ .05 comes up in 0.6% (independent years), 1.4% (years that
 (random walks), 8.2% (half of the units jump, each at its own date) and 11.8% (three years with
 four times the noise), and p ≤ .01 in 0.0%, 0.4%, 1.8%, 4.2% and 2.6%
 (`benchmarks/run_test_calibration.py`).
+
+**Amounts.** Often there is no group but an amount that was there before. A minimum wage bites where
+many earned little, and a tax on space makes large flats dearer. `exposure` compares much of an
+amount with little of it, as `did` compares two groups: in every period the outcome has a slope on
+the amount (for a yes/no column that is the gap between its two groups), and the question is from
+which date on this slope is another one. Rows such as sales or patients have an amount each and
+share one curve of the outcome along the amount; otherwise new buyers who want other sizes would
+look like a new price. Units such as counties or firms keep their amount and have a level of their
+own, and units, not rows, are independent. What changes within a unit may itself respond to what
+happens, so a unit counts with what it had in the first eighth of its periods, and these are left
+out; if that says little about later, a note says that the amount was not asked about. What only
+tells the time is no amount, nor is a law, a code, or a rank among ever more rows. Some columns
+were computed from the outcome itself: towns whose jobs grew until 2013 have more jobs in the end,
+whatever happened. They give themselves away because they know the luck of the outcome (they explain
+its value in one year, an average or the growth between two years 20 times better than the same
+number for the years beside it) and are left out for this outcome. At most 24 amounts are asked
+about, those first that units keep and that change least with time. "Larger flats became dearer"
+and "dearer flats became larger" are one fact and one question.
+
+In 2,000 made-up tables each of seven kinds without an effect p ≤ .05 comes up in 2.1% to 5.3% and
+p ≤ .01 in 0.4% to 1.1% (`benchmarks/run_test_calibration.py`): a curve with other rows later on,
+noise that grows with the amount, very skewed amounts with outliers, rare events, units whose years
+carry on, units whose trends grow with the amount, and twelve units. Harder are good and bad years
+that units with much of the amount feel more (9.7% and 2.8% of 1,000 tables). Where the slope goes
+up and down in waves most tables have p ≤ .05, for a jump as for a bend: only the checks "no wave"
+and "placebo dates" can tell then, and 5 of 200 such tables keep a moderate finding. If one standard
+deviation of the amount brings half a standard deviation of the noise more from some date on,
+p ≤ .01 in 76 of 100 tables with 400 to 1,600 rows and in 64 of 100 panels of 15 to 60 units over 18
+to 45 periods, in 32 where good years carry on, and in 4 with twelve units. A change that builds up
+slowly needs far more.
 
 **Feasts.** What happens at Christmas may be the winter. Easter, Ramadan, Diwali and the Chinese
 New Year follow the moon, so the same day of the year comes with the feast and without it, and
@@ -270,7 +302,7 @@ neighbouring periods do. On every such data set the complete search is repeated,
 of the best of a hundred positions is the p-value of a best-of-a-hundred. Very small p-values are
 extrapolated with an exponential tail that is never thinner than that of a likelihood ratio.
 
-Three designs work on something derived from the data first. For `did` it is the gap between the
+Four designs work on something derived from the data first. For `did` it is the gap between the
 group and all other rows, period by period. How much it moves by chance is read from the rows
 inside each period only if they are independent: a good year of a state lifts all its people, and
 then only the ups and downs of the gap itself tell. The places decide which it is: if their
@@ -283,6 +315,16 @@ nearest one, never across a date that was asked for, and rows with nobody of the
 about the same time are left out. Where all things grow, rows of 2019 and of 2021 differ for that
 reason alone: what everybody gained or lost within a period is taken off first. The finding says
 how many rows were left out if they are more than 3%.
+
+For `exposure` it is the slope of the outcome on the amount, period by period. Where rows have
+amounts of their own, all periods share one curve along the amount, with as many bends as BIC finds
+worth it, and the slopes are measured beside it. Up to eight classes of amounts have a noise of
+their own each, since large firms often vary more than small ones. Amounts far beyond the quartiles
+count like a limit, so that one giant does not decide. Where units keep their amount, every unit and
+every period has a level (Frisch and Waugh 1933), and restless units count less. There are two
+p-values then: that of the scan, and how often amounts that are handed out to the units at random
+give a break as clear at any date. The larger one counts. The first says that the course of the
+slopes breaks, the second that it is this amount and not a few restless units.
 
 For `policy` the effect is an average over the units that switch, each compared with units that had
 not switched, and the p-value counts how often a random assignment of the same dates to units gives
@@ -347,7 +389,10 @@ policies, amounts and feasts are corrected as families of their own.
    are near it, over the whole course of the groups. Cells with several names ("Industry,
    Academia") are searched name by name, and compared as whole cells, which do not overlap.
 3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves
-   the others, all others leave it. Such mirror images are dropped.
+   the others, all others leave it. Such mirror images are dropped. Counties with low wages are also
+   poor and in the South: if a group moved, or all rows, or if two amounts go together, the change
+   is told as what explains it better when both are measured at once, and the other one is named
+   beside it.
 4. **Lead with the outcome.** If a yes/no column flips at the cutoff for at least 40% of the
    rows, the finding is what else changed there; the flip is its reason.
 5. **Check and grade.**
@@ -356,24 +401,28 @@ policies, amounts and feasts are corrected as families of their own.
 |---|---|---|
 | known rule | stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap. It fails for rows that pile up at a value or around it without a rule: people round, work 40 hours, and write zero for "none" and "no change". Only a pile on one side of a value looks like people who stay below a limit. It fails as well where only the kind of rows changes along a measured variable (another maker, another cell that is filled in) and nothing says why: that is how a table is made up | `rd`, `within`, `density` |
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
-| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` |
+| sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect | jumps, and bends in `did` and `exposure` |
 | window | the size or sign depends on how much data around the break is used | all but `policy`, `dose` and piles |
-| placebo cutoffs, dates, groups, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well | all |
+| placebo cutoffs, dates, groups, amounts, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well | all |
 | as round | other values that are as round hold as many rows | piles at one value |
-| others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting. At a feast: by half as much or more | `did`, `feast` |
+| others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting. At a feast: by half as much or more. For an amount: the end that moves less still moves by more than the two ends differ | `did`, `exposure`, `feast` |
 | only there | at the same cutoff the other rows move the same way by half as much or more, or the two changes do not differ clearly | `within` |
 | same days without it | these days are unusual in years without the feast too, by more than half of the effect | `feast` |
 | year after year | the years that go the other way count for more than a third of the others, or most of the effect is gone without one year | `feast` |
 | no single day | the size depends on a few days with very many rows | `feast`, numbers of rows |
-| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `within`, `its`, `did`, `trial` |
+| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits) | `rd`, `within`, `its`, `did`, `exposure`, `trial` |
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
-| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `policy`, `dose`, `waves`, `trial` |
-| other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed | `rd`, `within`, `its`, `waves` |
+| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial` |
+| other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
-| parallel before | the gap to the others already changed course before; for `policy`, `dose`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `policy`, `dose` |
+| parallel before | the gap to the others already changed course before; for `policy`, `dose`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `exposure`, `policy`, `dose` |
+| no wave | a smooth course that goes up and down describes the slopes as well as the jump does, or nearly: there are good and bad times for those with much of the amount | jumps in `exposure` |
+| all along the amount | the change does not grow from the lowest over the middle to the highest third of the amount, or most of it is gone without the tenth with the least and the tenth with the most: a few extreme rows make the slope | `exposure` |
+| same kind of rows | most of the change is gone when every period gets the same mix of amounts, or among the units that are there before and after | `exposure` |
+| in percent, too; in odds, too | all change by the same percentage. That is more where the values are larger anyway, and has nothing to do with the amount. Shares are compared in odds: near 0% or 100% there is no room to move | `exposure`, not for logarithms or where values are negative |
 | quiet before | an earlier period shows a gap as large as the effect. Earlier gaps are measured like later ones, against units that do not have the policy yet, or have not changed the amount | `policy`, `dose` |
 | the more, the more | among the units that changed an amount, those that went further did not change more: it may count that it changed, and not how far. Only an amount can show this. Open where all went about as far, or where the units are too few to tell | `dose` |
 | back when it goes back | where the amount went the other way the outcome did not. Open where hardly any unit went the other way | `dose` |
@@ -391,12 +440,14 @@ takes two years), not an effect. So the best a blind search can say there is *mo
 a law, a limit or a rule at that value, name it with `--at`, and run it again. A group that
 drifts away from the others at a steady pace has no real comparison (the drift is taken out, but
 the others do not show what would have happened), and neither have the months of a single series,
-nor two periods: they are moderate at best. Four checks decide on their own. Along a measured
+nor two periods: they are moderate at best. Some checks decide on their own. Along a measured
 variable a jump must be sharp, unless the cutoff was known from another column, because steep
 curves are far more common than jumps. A bend must be far larger than the change of the trend at
 other points on both sides, and its interval must exclude zero. A break along another variable
 must remain when the date is held fixed: above a price of 98,000 often only means "sold later".
-And a break in one group must be larger than the breaks of the other groups at the same date.
+And a break in one group must be larger than the breaks of the other groups at the same date. A
+change along an amount must be larger than when the same amounts are shuffled among the rows or
+units, must be no wave, and must be more than one percentage (or one change of the odds) for all.
 
 What the comparison of a bend with the other points achieves was measured where it matters most,
 with the point at the sharpest place of a smooth curve: 156 settings with humps, waves, growth and
@@ -424,7 +475,13 @@ For a step in a series and for the gap between groups, how much periods hang tog
 what the model of the size leaves over, corrected for bias, and a period that decides nearly alone
 gets at least the error of the others. In 3,200 made-up tables each, the intervals held the truth
 in 94 of 100 cases for a step in a series and in 91 for a step or bend of the gap; for a step where
-the gap itself was curved, in 79.
+the gap itself was curved, in 79. Along an amount the slopes are measured in the same way. Where
+units keep their amount, what differs from one period to the next is not all: a county that lost its
+mine and never recovered leaves calm slopes before and after. So the change is also measured without
+one part of the units after the other, and the wider of the two intervals is printed. In 200
+made-up tables of each kind they held the truth in 92 of 100 cases where rows have amounts of their
+own (five kinds), and in 96 where units keep them (twelve kinds), 88 in the worst: good and bad
+years that units with much of the amount feel more.
 `held_out_effect` in `findings.json` is the size in halves of the data that were not used to find
 it.
 
