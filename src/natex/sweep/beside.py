@@ -31,8 +31,10 @@ from natex.sweep.findings import (
 from natex.sweep.nearest import LONGEST, steps_of
 from natex.words import apart, capitalized
 
-SPANS = ((1 / 12, "month"), (0.25, "3 months"), (1.0, "12 months"))  # along a calendar
 ENOUGH = 10  # rows on each side of a date that a count needs
+SPANS = (  # along a calendar, and how many rows they need on each side
+    (1 / 12, "month", ENOUGH), (0.25, "3 months", ENOUGH), (1.0, "12 months", ENOUGH // 2))
+RARE = 20  # rows without exception for each one in which a beginning may lie beside its date
 NEAREST_ROWS = 20  # where there is no calendar
 FAR = 4.0  # times the usual distance between two rows: nobody knows what happened in between
 MONTHS = 45 / 365  # and no shorter than that: the name of one month says enough then
@@ -50,8 +52,34 @@ def _rows(table: ColumnTable, t: Test) -> tuple[np.ndarray, np.ndarray]:
     return x[ok], y[ok]
 
 
+def _timed(r: Variable) -> bool:
+    return r.kind == "time" and not tells_age(r.key)
+
+
+def _sides(table: ColumnTable, f: Finding) -> tuple:
+    """Place and outcome of the rows that changed, which of them lie before and after, and on which
+    side all are the same. What begins does so with its first row, and that may lie a few rows
+    beside the day that was found: so few that it is rarely by chance that no other lies before."""
+    t, climb = f.test, f.evidence.get("climb")
+    x, y = _rows(table, t)
+    left, right = x < (climb or (t.cutoff,))[0], x >= t.cutoff
+    if table[t.target].kind != "binary" or min(left.sum(), right.sum()) <= LAST:
+        return x, y, left, right, [False, False]
+    if climb is None and t.clear and _timed(table[t.running]):
+        new, old = x[y != y[x.argmin()]], x[y != y[x.argmax()]]
+        new, old = new.min() if new.size else np.inf, old.max() if old.size else -np.inf
+        if (right & (x < new)).sum() <= ENOUGH and (
+                (x < new).sum() >= max(ENOUGH, RARE * (left & (x >= new)).sum())):
+            left, right = x < new, x >= new
+        elif (left & (x > old)).sum() <= ENOUGH and (
+                (x > old).sum() >= max(ENOUGH, RARE * (right & (x <= old)).sum())):
+            left, right = x <= old, x > old
+    return x, y, left, right, [side.sum() >= ENOUGH and np.unique(y[side]).size == 1
+                               for side in (left, right)]
+
+
 def _calendar(r: Variable) -> bool:
-    return r.kind == "time" and r.transform == "date" and not tells_age(r.key)
+    return _timed(r) and r.transform == "date"
 
 
 def _with(v: Variable, rows: str, yes: bool = True) -> str:
@@ -66,19 +94,20 @@ def in_between(table: ColumnTable, f: Finding) -> None:
     the date: then both ends are named between which the change lies."""
     t, r, rows = f.test, table[f.test.running], table.rows_are
     if t.kind != "jump" or t.design not in ("its", "did") or t.label is not None or (
-            "climb" in f.evidence or r.kind != "time" or tells_age(r.key)):
+            "climb" in f.evidence or not _timed(r)):
         return
-    x, _ = _rows(table, t)
-    before, after = x[x < t.cutoff], x[x >= t.cutoff]
-    if min(before.size, after.size) < LAST:
+    x, y, left, right, exact = _sides(table, f)
+    if min(left.sum(), right.sum()) < LAST:
         return
-    first, last, usual = before.max(), after.min(), np.median(np.diff(np.unique(x)))
+    first, last, usual = x[left].max(), x[right].min(), np.median(np.diff(np.unique(x)))
     whose = "" if t.group is None else f" for {who(table[t.group])}"
-    if last - first > max(FAR * usual, MONTHS if r.transform == "date" else 0.0):
-        why = (f"No {rows.removesuffix('s')}{whose} lies between {r.place(first)} and "
-               f"{r.place(last)}: the change may have come at any time in between.")
+    short = MONTHS if r.transform == "date" else 0.0
+    if last - first > max(FAR * usual, short):
+        why = (f"There are no {rows}{whose} between {r.place(first)} and {r.place(last)}: the "
+               f"change may have come at any time in between.")
     else:
-        moved = _without_a_day(table, f)
+        moved = _next_to_it(x, y, left, right, exact, max(2 * FAR * usual, short)) or (
+            _without_a_day(table, f))
         if moved is None:
             return
         first, last, days = moved
@@ -91,6 +120,21 @@ def in_between(table: ColumnTable, f: Finding) -> None:
     f.evidence["between"] = (float(first), float(last))
     f.headline = f.headline.replace(_where(r, t), f"between {x_} and {y_}", 1)
     f.sentence += f" {why}"
+
+
+def _next_to_it(x: np.ndarray, y: np.ndarray, left: np.ndarray, right: np.ndarray, exact: list,
+                far: float) -> tuple | None:
+    """(last place before, first place after, the day twice), if without the rows of the first day
+    after the change, or of the last day before it, its date would be ``far`` away."""
+    day = x[right].min()
+    there = right & (x > day) & ((y != y[left][0]) if exact[0] else True)
+    if there.any() and (new := x[there].min()) - day > far:
+        return float(x[(x < new) & (x != day)].max()), float(new), (day, day)
+    day = x[left].max()
+    there = left & (x < day) & ((y != y[right][0]) if exact[1] and not exact[0] else True)
+    if there.any() and day - (old := x[there].max()) > far:
+        return float(old), float(x[(x > old) & (x != day)].min()), (day, day)
+    return None
 
 
 def _without_a_day(table: ColumnTable, f: Finding) -> tuple | None:
@@ -117,23 +161,10 @@ def _without_a_day(table: ColumnTable, f: Finding) -> tuple | None:
     return None
 
 
-def _one_sided(t: Test, x: np.ndarray, yes: np.ndarray, left: np.ndarray, right: np.ndarray
-               ) -> tuple[np.ndarray, np.ndarray, list[bool]]:
-    """Rows before and after, and on which side all are the same. The first rows that differ may
-    lie a few rows before the day that was found: then that is where it begins."""
-    places = np.unique(x)
-    j = int(np.searchsorted(places, x[right].min()))
-    lo = min(t.cutoff_ci[0], places[max(j - ENOUGH, 0)])
-    hi = max(t.cutoff_ci[1], places[min(j + ENOUGH, places.size) - 1])
-    odd = x[left & (yes != yes[x.argmin()])], x[right & (yes != yes[x.argmax()])]
-    if not odd[0].size or odd[0].min() >= lo:
-        start = odd[0].min() if odd[0].size else np.inf
-        left, right = left & (x < start), right | (left & (x >= start))
-    elif not odd[1].size or odd[1].max() <= hi:
-        start = odd[1].max() if odd[1].size else -np.inf
-        left, right = left | (right & (x <= start)), right & (x > start)
-    return left, right, [side.sum() > LAST and np.unique(yes[side]).size == 1
-                         for side in (left, right)]
+def _say(f: Finding, words: str) -> None:
+    """Adds what the rows say, before what is told of the others."""
+    own, others, rest = f.sentence.partition(" Among the others ")
+    f.sentence = f"{own} {words}{others}{rest}"
 
 
 def in_counts(table: ColumnTable, f: Finding) -> None:
@@ -144,20 +175,18 @@ def in_counts(table: ColumnTable, f: Finding) -> None:
     if t.kind != "jump" or t.design not in TOLD or table[t.target].kind != "binary":
         return
     v, r = table[t.target], table[t.running]
-    x, y = _rows(table, t)
+    x, y, left, right, exact = _sides(table, f)
     yes, rows = y == 1, table.rows_are
-    left, right = x < f.evidence.get("climb", (t.cutoff,))[0], x >= t.cutoff
     if min(left.sum(), right.sum()) <= LAST:
         return
-    left, right, exact = _one_sided(t, x, yes, left, right)
-    timed = r.kind == "time" and not tells_age(r.key)
+    timed = _timed(r)
     switch = t.clear and any(exact) and timed and "climb" not in f.evidence
     only = not yes[left if exact[0] else right][0]  # on one side only: with it, or without it
     yes = yes == (only if switch else True)
     c = x[right].min()
     sides = list(zip((left, right), exact, ("before", "after") if timed else ("below", "above")))
-    span = next(((width, name) for width, name in SPANS if _calendar(r) and all(
-        (np.abs(x[side] - c) < width).sum() >= ENOUGH for side, all_, _ in sides
+    span = next(((width, name) for width, name, few in SPANS if _calendar(r) and all(
+        (np.abs(x[side] - c) < width).sum() >= few for side, all_, _ in sides
         if not all_)), None)
     told = []
     for side, all_, way in sides:
@@ -171,7 +200,7 @@ def in_counts(table: ColumnTable, f: Finding) -> None:
     counts, whose = f"{a} {rows} {before} and {b} {after}", "" if t.group is None else (
         f" for {who(table[t.group])}")
     if not switch:
-        f.sentence += f" In the table that is{whose} {counts}."
+        _say(f, f"In the table that is{whose} {counts}.")
         return
     here = x[(right if exact[0] else left) & yes]
     what, which = _with(v, rows, only), "first" if exact[0] else "last"
@@ -200,7 +229,7 @@ def in_the_table(table: ColumnTable, f: Finding) -> None:
     if t.kind != "jump" or t.design not in ("its", "rd", "within") or "climb" in f.evidence:
         return
     v, r = table[t.target], table[t.running]
-    timed = r.kind == "time" and not tells_age(r.key)
+    timed = _timed(r)
     first, second = ("before", "after") if timed else ("below", "above")
     told, unclear = _told(f.evidence["values"], e), e.ci[0] <= 0 <= e.ci[1]
     if unclear and told.size:
@@ -226,9 +255,9 @@ def in_the_table(table: ColumnTable, f: Finding) -> None:
         *(_plain(v, q) for q in means))
     kind = "average" if logs_of(v) is None else "typical value"
     what = "values" if series else f"{table.rows_are} just"
-    f.sentence += (f" In the table the {kind} of the {few} {what} {first} is {a} and of the {few} "
-                   f"{'' if series else 'just '}{second} {b}"
-                   f"{', with the season in them' if f.evidence['values'].season else ''}.")
+    _say(f, f"In the table the {kind} of the {few} {what} {first} is {a} and of the {few} "
+            f"{'' if series else 'just '}{second} {b}"
+            f"{', with the season in them' if f.evidence['values'].season else ''}.")
 
 
 def why_left_out(table: ColumnTable, f: Finding, reasons: dict[str, list]) -> list:

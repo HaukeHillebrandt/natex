@@ -2,8 +2,8 @@
 
 **Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `again`, `season`, `did`,
 `subset`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`, `edges`, `feasts`, `trial`,
-`local`, `per_unit`, `findings`, `refusals`, `runner`), figures in `natex.sweep.figures`, pages in
-`natex.sweep.report`.
+`local`, `per_unit`, `findings`, `nearest`, `beside`, `lasts`, `story`, `refusals`, `runner`),
+figures in `natex.sweep.figures`, pages in `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--group COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
 **Python:** `natex.sweep.sweep(df, rng=...)`.
@@ -601,10 +601,11 @@ For a series the averages of the three values on each side stand beside it, and 
 the 20 nearest rows if they lie far from the lines. Where the interval of the size includes no
 change, the two levels are left out. A share comes with its counts ("0 of 38 rows before and 8 of
 11 in the 12 months after"). Where one side has none of them, or all, the finding says what begins
-or ends there, and no jump. If no row lies near the date, or if the date hangs on the rows of one
-day, both ends are named between which the change lies. No date cuts through a run of rows that
-belong together. If most of a jump is gone later on, or all of it, the sentence says by when. Breaks
-of one series next to each other are told once (`beside.py`, `nearest.py`, `lasts.py`, `story.py`).
+or ends there, from its first or last row on, and no jump. If no row lies near the date, or if the
+date hangs on the rows of one day, both ends are named between which the change lies. No date cuts
+through a run of rows that belong together. If a series goes back later and most of its jump is
+gone, the sentence says by when. Breaks of one series next to each other are told once (`beside.py`,
+`nearest.py`, `lasts.py`, `story.py`).
 
 **In the files.** `findings.json` has every finding with its numbers. `effect.scale` names their
 scale; `effect.levels` and `effect.percent` give them as rows, dollars or percent. `test.counts`

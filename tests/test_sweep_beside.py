@@ -120,24 +120,41 @@ def test_without_a_row_for_half_a_year_both_ends_are_named():
     f = _found(df, "its", "price")
     last, first = df.date[day < 1600].max(), df.date[day > 1600].min()
     assert f.headline == "A jump in price between Feb 2018 and Aug 2018"
-    assert f"No row lies between {last} and {first}: the change may have come at any time in " \
+    assert f"There are no rows between {last} and {first}: the change may have come at any time in " \
            "between." in f.sentence
     f = _found(df.assign(open=np.where(day < 1600, "no", rng.choice(["yes", "no"], 300))),
                "its", "open")
     assert f.headline == "The first rows with open come between Feb 2018 and Aug 2018"
 
 
-def test_a_date_that_hangs_on_the_rows_of_one_day():
+@pytest.mark.parametrize("none", [(1020, 1040, 1060), (1061,)])
+def test_a_date_that_hangs_on_the_rows_of_one_day(none):
     """30 Nov 2022 was the date of four rows of one model. Without them the step lies in Feb 2023."""
     rng = np.random.default_rng(1)
     day = np.sort(rng.integers(0, 2000, 400))
     day = day[(day < 1000) | (day >= 1080)]
     told = np.where(day >= 1080, rng.random(day.size) < 0.9, False)
-    df = pd.DataFrame({"date": _dates(np.r_[day, [1000] * 6, 1020, 1040, 1060]),
-                       "told": np.where(np.r_[told, [True] * 6, [False] * 3], "yes", "no")})
+    df = pd.DataFrame({"date": _dates(np.r_[day, [1000] * 6, none]),
+                       "told": np.where(np.r_[told, [True] * 6, [False] * len(none)], "yes", "no")})
     f = _found(df, "its", "told")
     assert f.headline == "The first rows with told come between Sep 2016 and Dec 2016"
-    assert "The date hangs on the rows of 2016-09-27: without them the change lies " in f.sentence
+    last, first = _dates(np.r_[none[-1], day[told][0]])
+    assert (f"The date hangs on the rows of 2016-09-27: without them the change lies between {last} "
+            f"and {first}.") in f.sentence
+
+
+def test_what_begins_does_so_with_its_first_row():
+    """"0 of 37 before and 5 of 12 after" from Oct 2025 on, where the first one came in May 2026."""
+    rng = np.random.default_rng(1)
+    day = np.sort(rng.integers(0, 3000, 300))
+    day = np.r_[day[(day < 1500) | (day >= 1520)], 1505, 1510]
+    told = (day >= 1520) & (rng.random(day.size) < 0.7)
+    df = pd.DataFrame({"date": _dates(day), "told": np.where(told, "yes", "no")})
+    first = df.date[told].min()
+    f = _found(df, "its", "told", at=pd.Timestamp("2018-02-14").dayofyear / 365 + 2018)
+    assert f.test.cutoff < 2018 + pd.Timestamp("2018-02-16").dayofyear / 365
+    assert f.headline == f"The first rows with told are from {first}"
+    assert f": 0 of {(df.date < first).sum()} rows before and " in f.sentence
 
 
 def test_a_jump_among_rows_of_every_day_has_one_date():
