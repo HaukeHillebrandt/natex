@@ -370,6 +370,25 @@ def test_the_discontinuity_family_hands_over_what_is_needed():
     assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"] < r.key_numbers["plain"]
 
 
+def test_the_distance_of_a_person_is_no_copy_of_the_score():
+    """Five rows for each person: every score goes with one distance. The search took the distance
+    for the score in other units and left it out, so nothing told the places apart."""
+    rng = np.random.default_rng(1)
+    df = _table(rng, n=1200)
+    df.insert(0, "person", [f"p{i}" for i in rng.permutation(1200)])
+    df = df.loc[np.repeat(np.arange(1200), 5)].reset_index(drop=True)
+    df["income"] += rng.normal(size=len(df))
+    df, _ = typed_frame(df)
+    declared = DeclaredInputs(treatment="grant", outcomes=("income",))
+    intake, found = study(df, rng=np.random.default_rng(0)), {}
+    RUNNERS["rdd"](df, intake, declared, None, None, np.random.default_rng(1), None, found)
+    r = run_dee(df, intake, declared, None, None, np.random.default_rng(2), None,
+                {"rdd": found["dee"]})
+    assert r.status == "design", r.reason
+    assert r.diagnostics["alike_in"] == ["score", "distance", "mood"]
+    assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"] < r.key_numbers["plain"]
+
+
 def test_places_where_nobody_follows_the_rule_do_not_count():
     """The rule holds for those who live far away; the others choose for themselves. Eight places
     lie along the cutoff, and only the four far ones can tell the effect of the grant."""

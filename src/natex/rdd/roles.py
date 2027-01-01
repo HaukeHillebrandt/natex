@@ -58,6 +58,7 @@ def copies(variables: list[Variable]) -> dict[str, str]:
     """Rounded or rescaled copies: name of the copy -> name of the variable that is kept."""
     table = ColumnTable(variables[0].values.size, variables, {}, []) if variables else None
     same = set() if table is None else relations(table).same
+    same = {(a, b) for a, b in same if not _two_traits(table[a].values, table[b].values)}
     kept: list[Variable] = []
     out: dict[str, str] = {}
     for v in variables:
@@ -68,6 +69,19 @@ def copies(variables: list[Variable]) -> dict[str, str]:
         else:
             out[v.key] = out.get(finer.key, finer.key)
     return out
+
+
+def _two_traits(x: np.ndarray, y: np.ndarray) -> bool:
+    """Does nearly every value of ``y`` come with one value of ``x`` alone, but in another order?
+
+    With five rows for each person every income goes with one distance, as every age goes with one
+    age group. But a group holds several ages, and a copy in other units keeps the order.
+    """
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = np.unique(np.column_stack([x[ok], y[ok]]), axis=0).T  # sorted by x
+    if 2 * np.unique(y).size <= y.size or (np.diff(y) >= 0).all() or (np.diff(y) <= 0).all():
+        return False
+    return bool(stats.spearmanr(x, y)[0] ** 2 <= 0.99999)
 
 
 def one_measure(x: np.ndarray, y: np.ndarray, above: np.ndarray) -> bool:

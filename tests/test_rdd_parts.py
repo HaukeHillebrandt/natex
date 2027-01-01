@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy.special import expit
+from scipy.stats import norm
 
 from natex.estimate.held import as_numbers
 from natex.estimate.local2sls import outcome_jump, ratio_interval
@@ -71,6 +72,15 @@ def test_only_the_finest_of_several_copies_is_searched():
     table = [numeric("rounded", np.round(x / 5) * 5), numeric("celsius", x), numeric("kelvin", x + 273),
              numeric("other", x[::-1])]
     assert copies(table) == {"rounded": "celsius", "kelvin": "celsius"}
+
+
+def test_two_traits_of_a_person_are_no_copies_of_each_other():
+    """With five rows for each of many people, every score goes with one distance and back. The
+    distance was called a copy of the score, so no cutoff in it was ever found."""
+    score, distance = np.random.default_rng(0).normal(size=(2, 300)).repeat(5, axis=1)
+    table = [numeric("score", score), numeric("distance", distance), numeric("miles", -distance / 1.6),
+             numeric("points", 100 * norm.cdf(score))]
+    assert copies(table) == {"miles": "distance", "points": "score"}
 
 
 def test_ten_rows_of_one_firm_are_a_unit_and_an_age_band_is_none():
