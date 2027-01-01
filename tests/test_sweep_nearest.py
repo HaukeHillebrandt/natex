@@ -119,3 +119,21 @@ def test_true_jumps_hardly_ever_look_like_climbs():
         there = at_the_levels(s, 40, s.lines, np.inf)
         told += there is False or climb(s, 40, there) is not None
     assert told <= 5
+
+
+def test_the_figure_of_a_climb_shows_the_values_on_the_way(tmp_path):
+    """The sentence said "step by step", and the figure showed a hole and one clean jump."""
+    plt = pytest.importorskip("matplotlib.pyplot")
+    from natex.sweep.figures import lead_figure
+
+    df, axes = _output(), []
+    table, f = build_table(df), _found(df, "its", "output")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(plt, "close", lambda fig: axes.extend(fig.axes))
+        lead_figure(table, f, tmp_path)
+    assert "step by step" in {t.get_text() for t in axes[0].texts}
+    x, (a, b) = table["date"].values, f.evidence["climb"]
+    dots = np.vstack([c.get_offsets() for c in axes[0].collections])
+    on = (x >= a) & (x < b)
+    assert on.sum() == 3 and all(np.isclose(dots, q).all(axis=1).any()
+                                 for q in zip(x[on], df.output.values[on]))
