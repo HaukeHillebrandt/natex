@@ -51,7 +51,7 @@ def test_a_clean_discontinuity_is_graded_strong_and_described_in_plain_words():
     assert f.grade == "strong"
     assert {c.name for c in f.checks} == {
         "sharp", "window", "placebo cutoffs", "held-out halves", "sorting", "no single group",
-        "other variables", "clear size",
+        "other variables", "clear size", "at the cutoff itself",
     }
     assert all(c.passed in (True, None) for c in f.checks) and all(c.detail for c in f.checks)
     assert f.effect.ci[0] <= 8.0 <= f.effect.ci[1]

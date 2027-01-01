@@ -115,6 +115,7 @@ GRADES = ("strong", "moderate", "weak")
 NONE = "none"  # what is printed in place of a grade when the answer is no
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
 SEARCHED, RULE, SIZE = "clear after the search", "known rule", "clear size"
+NEAREST = "at the date itself", "at the cutoff itself"
 KEPT, FILLED = "table kept alike", "the world, not the table"
 SAME_NUMBER, SISTERS = "same number of rows", "other tables"
 CALM, ONE_GROUP, MIX, POSSIBLE = ("others stay calm", "no single group", "mix of rows",
@@ -497,7 +498,7 @@ class Told:
     @property
     def the_left(self) -> str:
         """The level on the left behind "instead of"."""
-        return f"the {'value of ' if self.left[:4] in ('less', 'more') else ''}{self.left}"
+        return f"the {self.left}"
 
 
 @dataclass(frozen=True)
@@ -545,7 +546,7 @@ def _agree(a: float, b: float, digits: int) -> tuple[float, float, int]:
 def _told_share(v: Variable, e: Effect, s: _Ends) -> Told:
     """A change of a share. A straight line may expect less than nothing, or more than everything.
     What is printed are shares that can be: both levels, their difference, and the ends of the
-    interval as changes from the level on the left."""
+    interval as changes from the level on the left. A note says so."""
 
     def held(x: float) -> float:
         return min(max(x, 0.0), s.all)
@@ -567,8 +568,8 @@ def _told_share(v: Variable, e: Effect, s: _Ends) -> Told:
     nothing, everything = s.show(0, 0), s.show(s.all, 0)
     beyond = {f"less than {nothing}": min(left, right) < -slack,
               f"more than {everything}": max(left, right) > s.all + slack}
-    shown = [f"less than {nothing}" if x < -slack else f"more than {everything}"
-             if x > s.all + slack else s.show(y, digits) for x, y in ((left, a), (right, b))]
+    shown = [nothing if x < -slack else everything if x > s.all + slack else s.show(y, digits)
+             for x, y in ((left, a), (right, b))]
     size, never = s.differ(b - a, digits), " or ".join(k for k, there in beyond.items() if there)
     if never:
         size = "" if a == b else f"at most {size}"
@@ -1129,7 +1130,8 @@ def _others(name: str, ratios: dict[str, float], what: str) -> tuple[Check, str 
 
 def grade_of(checks: list[Check], comparison: bool) -> str:
     failed = sum(c.passed is False for c in checks)
-    ran = sum(c.passed is not None for c in checks)
+    # most breaks lie where they were found: to have looked there makes no finding better
+    ran = sum(c.passed is not None for c in checks if c.name not in NEAREST)
     if any(c.passed is False and (c.decisive or c.name in EXPLAINED) or (
             c.name == FILLED and not c.passed) for c in checks):
         return "weak"
@@ -1164,14 +1166,30 @@ def examine(
     the reason. They are neither held fixed nor left out: among people with the same benefit
     nothing is left of what the benefit does.
     """
-    part = part_of(table, test)
-    found = _by_design(part, test, rng, rule, treatment)
+    def again(t: Test, window: float | None = None) -> Finding:
+        return _by_design(part_of(table, t), t, rng, rule, treatment, window)
+
+    found = again(test)
+    if test.clear and test.kind == "jump":
+        from natex.sweep.nearest import settled  # it needs the words of this module
+
+        found = settled(table, found, again)
+        test = found.test
     if test.clear and test.design in ("its", "did"):
         _same_number(table, found, rng.spawn(1)[0])
     for check in _possible(table, found) if test.clear else ():
         found.add(check)
+    from natex.sweep.beside import in_between, in_counts, in_the_table
+    from natex.sweep.lasts import gone_again
+
+    gone = gone_again(table, found) if test.clear else ""
+    if test.clear:
+        in_between(table, found)
+        in_the_table(table, found)
+    in_counts(table, found)
     found.effect = _on_a_scale(table, found)
-    found.sentence += _left_aside(table, test, rule)
+    found.sentence += _left_aside(table, found, rule) + gone
+    part = part_of(table, test)
     if test.target in part:  # rows of one launch are one event
         found.sentence += as_counted(part[test.target], table.rows_are)
     if not test.clear:  # the checks ask what else could explain a change: there is none
@@ -1182,19 +1200,20 @@ def examine(
     return found
 
 
-def _left_aside(table: ColumnTable, t: Test, rule: bool) -> str:
+def _left_aside(table: ColumnTable, f: Finding, rule: bool) -> str:
     """Which rows say nothing about a change, because something else happened to this series."""
-    r, rows, said = table[t.running], table.rows_are, ""
-    usual = [q for q in t.outside if t.cutoff < q[0] < t.end]  # between two lockdowns
+    from natex.sweep.beside import at_once, why_left_out
+
+    t = f.test
+    r, rows, said, reasons = table[t.running], table.rows_are, "", {}
     # of two stretches that are known in advance nobody has to look at the other one
-    known = t.kind == SPELL and (rule or np.isfinite(t.named))
-    for some, why in ((usual, "the level was as usual then"), (
-            [q for q in t.outside if q not in usual], "that time may have been different too"
-            if known else "what was different then ended again")):
-        if some:
-            what = "The values" if t.target in table else capitalized(rows)
-            when = " and ".join(during(r, *q, t.counts == "periods") for q in some)
-            said += f" {what} {when} are left out: {why}."
+    known = t.kind == SPELL and (rule or bool(np.isfinite(t.named)))
+    for q in why_left_out(table, f, reasons, known):
+        at_once(f, q, during(r, *q, t.counts == "periods"))
+    for why, some in reasons.items():
+        what = "The values" if t.target in table else capitalized(rows)
+        when = " and ".join(during(r, *q, t.counts == "periods") for q in some)
+        said += f" {what} {when} are left out: {why}."
     if t.between is None:
         return said
     timed = r.kind == "time" and not tells_age(r.key)
@@ -1291,7 +1310,8 @@ def measured_again(f: Finding, v: Variable | None) -> str:
 
 
 def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: bool,
-               treatment: Sequence[str]) -> Finding:
+               treatment: Sequence[str], window: float | None = None) -> Finding:
+    """``window``: how far the lines on both sides reach, if not as far as they are straight."""
     r = table[test.running]
     if test.design == "did" and (
             why := nobody_else(table, test.running, test.group, test.target)):
@@ -1323,17 +1343,17 @@ def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: b
     if test.design == "feast":
         return _feast(table, test, r, rng)
     if test.design == "within":
-        return _within(table, test, rng, rule, treatment)
+        return _within(table, test, rng, rule, treatment, window)
     if test.kind == "pile":
         return _piled(table, test, r, rng)
     if test.design in ("density", "arrivals"):
-        return _count(table, test, r)
-    return _along(table, test, r, rng, rule, treatment)
+        return _count(table, test, r, window)
+    return _along(table, test, r, rng, rule, treatment, window)
 
 
 def _along(
     table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator, rule: bool,
-    treatment: Sequence[str] = (),
+    treatment: Sequence[str] = (), window: float | None = None,
 ) -> Finding:
     """Discontinuity or kink along a measured variable or along time."""
     v = table.along(r.key, t.target, break_at=(t.cutoff, t.kind))
@@ -1349,7 +1369,7 @@ def _along(
         sx, sy = b.center, b.mean(y[ok])
     else:
         series, sx, sy = {}, x, y
-    fit = measure(x, y, c, t.kind, rng, serial=serial, unit=unit, rho=t.rho)
+    fit = measure(x, y, c, t.kind, rng, serial=serial, unit=unit, rho=t.rho, bandwidth=window)
     h = fit.bandwidth
     width = width_check(sx, sy, c, t.kind, h, **series)
     fake, pace = placebo_cutoffs(sx, sy, c, t.kind, h, **series), _pace(r, h)
@@ -1496,11 +1516,11 @@ def _others_break(table: ColumnTable, t: Test, rng: np.random.Generator) -> bool
 
 
 def _within(table: ColumnTable, t: Test, rng: np.random.Generator, rule: bool,
-            treatment: Sequence[str] = ()) -> Finding:
+            treatment: Sequence[str] = (), window: float | None = None) -> Finding:
     """A break among the rows of one group. They are a table of their own for every check, and
     the other rows tell whether it is there only."""
     part = table.within(t.group)
-    f = _along(part, replace(t, design="rd"), part[t.running], rng, rule, treatment)
+    f = _along(part, replace(t, design="rd"), part[t.running], rng, rule, treatment, window)
     f.test = t
     check, rest = only_there(table, t, rng)
     f.add(check)
@@ -1857,7 +1877,7 @@ def _in_rows(e: Effect, level: float) -> Effect:
                    right=each * e.right, ci=(each * e.ci[0], each * e.ci[1]))
 
 
-def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
+def _count(table: ColumnTable, t: Test, r: Variable, window: float | None = None) -> Finding:
     """The number of rows jumps or bends: bunching, avoidance, a wave of new entries."""
     timed = t.design == "arrivals"
     x = r.values[np.isfinite(r.values)]
@@ -1879,7 +1899,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
                         np.clip(u, 0, None)]))
     z = every[use]
     series = dict(weight=np.ones(z.size), rho=0.0 if np.isnan(t.rho) else t.rho)
-    fit = local_fit(center, z, t.cutoff, t.kind, **series)
+    fit = local_fit(center, z, t.cutoff, t.kind, bandwidth=window, **series)
     width = width_check(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     fake = placebo_cutoffs(center, z, t.cutoff, t.kind, fit.bandwidth, **series)
     checks = [
@@ -1933,9 +1953,10 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     first, last = t.between or EVERYWHERE
     known = x if keep is None else x[keep]
     sentence += what.why(all_, known.size)
-    beyond = known[(known < edges[0]) & (known >= first) | (known > edges[-1]) & (known <= last)]
-    sentence += _left_out(beyond.size, known.size, all_, f"the last {step} may not be complete"
-                          if timed else "they lie at the far ends")
+    from natex.sweep.beside import not_complete  # it needs the words of this module
+
+    sentence += not_complete(known[(known >= first) & (known <= last)], edges, known.size, all_,
+                             step if timed else None)
     assumption = (
         f"{CAUSAL} nothing else changed for {who(table[group])} at that moment." if calm
         else f"{CAUSAL} nothing else changed at that moment; there is no comparison group."

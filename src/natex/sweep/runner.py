@@ -186,6 +186,7 @@ from natex.sweep.spell_events import (
 )
 from natex.sweep.spells import SPELL, Course, pick_width
 from natex.sweep.stocks import more_than_its_usual_steps
+from natex.sweep.story import one_story
 from natex.sweep.trial import assign, perhaps_assigned
 from natex.words import all_of, any_of, capitalized
 
@@ -2099,7 +2100,7 @@ def _examine_events(
         findings += _examine_events(table, rel, back, tests, unknown, rng, workers, most, notes,
                                     asked)
         events += back
-    findings = _moved_in_time(_with_their_number(table, findings))
+    findings = one_story(table, _moved_in_time(_with_their_number(table, findings)))
     findings = under_what_was_measured(findings, _same_time)
     said = {e.given for e in events if e.given}
     axes: dict[str, set[str]] = {}

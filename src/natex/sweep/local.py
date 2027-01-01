@@ -349,6 +349,7 @@ def local_fit(
 def measure(
     x: np.ndarray, y: np.ndarray, c: float, kind: str, rng: np.random.Generator, *,
     serial: bool = False, unit: np.ndarray | None = None, rho: float = 0.0,
+    bandwidth: float | None = None,
 ) -> LocalFit:
     """Size of the break at the frozen cutoff ``c`` and its interval, as they are reported.
 
@@ -364,7 +365,7 @@ def measure(
     if serial:
         b = bin_series(x[ok], split=c)
         ybar = b.mean(y[ok])
-        fit = local_fit(b.center, ybar, c, kind, weight=b.count, rho=rho)
+        fit = local_fit(b.center, ybar, c, kind, bandwidth=bandwidth, weight=b.count, rho=rho)
         if kind == "jump" and np.isfinite(fit.estimate):  # the same window, an honest error
             u = (b.center - c) / fit.bandwidth
             m = np.abs(u) < 1
@@ -372,7 +373,7 @@ def measure(
             fit = local_fit(b.center, ybar, c, kind, bandwidth=fit.bandwidth, weight=b.count,
                             rho=own)
     else:
-        fit = local_fit(x, y, c, kind, unit=unit)
+        fit = local_fit(x, y, c, kind, bandwidth=bandwidth, unit=unit)
     if kind == "jump" or not np.isfinite(fit.estimate):
         return fit
     scan, b = row_scanner(x[ok], serial=serial, kinds=(kind,), unit=_take(unit, ok), at=c)

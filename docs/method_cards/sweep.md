@@ -3,7 +3,8 @@
 **Modules:** the package `natex.sweep`. `columns` reads a table, `designs` plans and runs the tests,
 `findings` checks and words what they find, `runner` puts it together, and `figures` and `report`
 show it. Every other file holds one design (`subset`, `exposure`, `dose`, `corners`, `spells`,
-`feasts`, `trial`, ...) or one question to a finding (`sides`, `labels`, `news`, `lots`, ...).
+`feasts`, `trial`, ...) or one question to a finding (`nearest`, `sides`, `labels`, `news`, `lots`,
+`story`, ...).
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--group COL | "COL < VALUE"] [--at COL=VALUE=LABEL | COL=FIRST..LAST=LABEL]
 [--assigned COL]`.
@@ -679,6 +680,7 @@ discoveries they would make the other designs less careful.
 |---|---|---|
 | known rule | stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap. It fails for rows that pile up at a value or around it without a rule: people round, work 40 hours, and write zero for "none" and "no change". Only a pile on one side of a value looks like people who stay below a limit. It fails as well where only the kind of rows changes along a measured variable (another maker, another cell that is filled in) and nothing says why: that is how a table is made up | `rd`, `within`, `density` |
 | clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
+| at the date itself, at the cutoff itself | the nearest values on one side lie nearer to the level of the other side, and neither another date inside the interval of the date nor lines through fewer values put that right. As many values count as it takes to tell the two levels apart. Decides alone, unless the place was known. Open for a climb: a change in several steps, told with its first and its last day and never strong (`nearest.py`) | every jump between averages in order |
 | sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect. Of a group that is judged by its units: open where a gap that grows steadily describes the data almost as well | jumps, and bends in `did` and `exposure` |
 | window | the size or sign depends on how much data around the break is used | all but `policy`, `dose` and piles |
 | placebo cutoffs, dates, groups, amounts, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well. Of other dates one in ten may change by as much, of other groups one in twenty | all |
@@ -787,6 +789,17 @@ own (five kinds), and in 96 where units keep them (twelve kinds), 88 in the wors
 years that units with much of the amount feel more.
 `held_out_effect` in `findings.json` is the size in halves of the data that were not used to find
 it.
+
+**The numbers in the sentences.** A level "just before" is the end of a line through many rows.
+For a series the averages of the three values on each side stand beside it, and elsewhere those of
+the 20 nearest rows if they lie far from the lines. Where the interval of the size includes no
+change, the two levels are left out. A share comes with its counts ("0 of 38 rows before and 8 of
+11 in the 12 months after"). Where one side has none of them, or all, the finding says what begins
+or ends there, from its first or last row on, and no jump. If no row lies near the date, or if the
+date hangs on the rows of one day, both ends are named between which the change lies. No date cuts
+through a run of rows that belong together. If a series goes back later and most of its jump is
+gone, the sentence says by when. Breaks of one series next to each other are told once (`beside.py`,
+`nearest.py`, `lasts.py`, `story.py`).
 
 **In the files.** `findings.json` has every finding with its numbers. `effect.scale` names their
 scale; `effect.levels` and `effect.percent` give them as rows, dollars or percent. `test.counts`
