@@ -73,6 +73,17 @@ def test_an_amount_alone_follows_a_rule_of_two_columns_as_well():
     assert _rules(df.drop(columns="helped"))[2] == []
 
 
+def test_what_only_the_old_in_the_north_get_is_not_how_much_the_north_is_worth():
+    """Most people in the North get it, and nobody elsewhere: it still depends on the age."""
+    df = _helped(2200)
+    df["region"] = np.random.default_rng(1).choice(["north", "south", "east"], len(df))
+    got = (df.age >= 55) & (df.region == "north")
+    df["paid"] = np.where(got, 500 + 500 * df.household, 0)
+    table, rel, (rule,) = _rules(df.drop(columns="helped"))
+    assert rule.words == (
+        "paid is more than 0 exactly where age is 55 or more and region is north")
+
+
 def test_what_is_paid_by_a_rule_of_one_column_is_no_outcome_of_it():
     df = _helped()
     got = df.age >= 60
