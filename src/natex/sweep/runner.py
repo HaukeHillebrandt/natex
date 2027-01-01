@@ -29,7 +29,7 @@ import contextlib
 import json
 import os
 import shlex
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
@@ -2232,10 +2232,18 @@ def _bending(table: ColumnTable, rel: Relations, e: Event) -> list[str]:
 
 
 def _rule_note(table: ColumnTable, rel: Relations, e: Event) -> str:
-    follow = "follows" if len(e.rule) == 1 else "follow"
-    turn = "changes its slope" if _bending(table, rel, e) else "switches"
-    return (f"{' and '.join(e.rule)} {follow} a rule in {called(table[e.lead.group])}: it {turn} at "
+    bent, one = _bending(table, rel, e), len(e.rule) == 1
+    turns = _each_turns(e.rule, bent) if 0 < len(bent) < len(e.rule) else (
+        f"{'it' if one else 'they'} " + (
+            f"change{'s its' if one else ' their'} slope" if bent else "switches" if one else "switch"))
+    return (f"{' and '.join(e.rule)} {'follows' if one else 'follow'} a rule in "
+            f"{called(table[e.lead.group])}: {turns} at "
             f"{e.lead.running} = {cut_words(table[e.lead.running], e.lead)}")
+
+
+def _each_turns(rule: Sequence[str], bent: Collection[str]) -> str:
+    """What each of two reasons does: a yes/no column switches, and an amount starts to rise."""
+    return " and ".join(f"{k} {'changes its slope' if k in bent else 'switches'}" for k in rule[:3])
 
 
 def _why_there(table: ColumnTable, rel: Relations, e: Event, pile: bool = False) -> str | None:
@@ -2251,9 +2259,8 @@ def _why_there(table: ColumnTable, rel: Relations, e: Event, pile: bool = False)
         if all(table[k].transform == "reported" for k in rule):
             return (f"the rows that report {' and '.join(table[k].source for k in rule[:3])} begin "
                     "or end exactly there")
-        if bent and not bends:  # a yes/no column, and an amount that starts to rise there
-            return " and ".join(f"{k} {'changes its slope' if k in bent else 'switches'}"
-                                for k in rule[:3]) + " exactly there"
+        if bent and not bends:
+            return f"{_each_turns(rule, bent)} exactly there"
         return " and ".join(rule[:3]) + (
             (" changes its slope" if one else " change their slope") if bends else
             (" switches" if one else " switch")) + " exactly there"
