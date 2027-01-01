@@ -1,6 +1,8 @@
 """Groups made by cutting a measured column: breaks below or above some value of it, by name and
 found blind."""
 
+import sys
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -416,6 +418,20 @@ def test_the_abrupt_edge_is_told_where_the_other_one_is_a_curve():
         "income below 20,000 it is ")
 
 
+def test_an_edge_that_cannot_be_told_says_nothing_about_the_first_one(monkeypatch):
+    """As if the others showed the more abrupt change as well: then it is no edge of a corner."""
+    cuts, seen = sys.modules["natex.sweep.cuts"], []
+    turn, alone = cuts._from_the_other_side, cuts._alone
+    monkeypatch.setattr(cuts, "_from_the_other_side",
+                        lambda *a: seen.append(turn(*a)) or seen[-1])
+    monkeypatch.setattr(cuts, "_alone", lambda table, t, rng: (
+        not any(t is s for s in seen) and alone(table, t, rng)))
+    (lead,) = _corners(_sweep(_people(seed=2), targets=["health"]))
+    assert [s.running for s in seen] == ["age"] and lead.test.running == "income"
+    assert lead.grade == "weak" and _checks(lead)["sharp"].detail.startswith(
+        "a steep but smooth curve describes the data almost as well (p = ")
+
+
 @pytest.mark.parametrize("seed", [2, 5])
 def test_a_change_that_fades_out_has_no_other_edge(seed):
     """Everybody's health jumps at 65, by less the higher the income, and not at all from some income
@@ -428,6 +444,44 @@ def test_a_change_that_fades_out_has_no_other_edge(seed):
     assert edge.detail.startswith("the change fades out along income instead of stopping at once: ")
     assert "nothing happens there. There is no exact limit of income: the change fades out along " \
         "it." in lead.sentence and "may lie anywhere" not in lead.sentence
+
+
+def _contracts(seed, n=600):
+    """Twenty people build houses, under four contracts with many benefits and few paid holidays."""
+    rng = np.random.default_rng(seed)
+    benefits = np.round(rng.gamma(4, 220, n), 2)
+    holidays, building = np.round(benefits * rng.uniform(0.3, 0.9, n), 2), rng.random(n) < 0.04
+    terms = [(1428.5, 343.3, 4), (1708.39, 0.0, 8), (2098.06, 149.99, 3), (2475.44, 0.0, 5)]
+    for i, (worth, free, people) in enumerate(terms):
+        rows = slice(i * 10, i * 10 + people)
+        benefits[rows], holidays[rows], building[rows] = worth, free, True
+    return pd.DataFrame({
+        "benefits": benefits, "holidays": holidays, "building": np.where(building, "yes", "no"),
+        "wage": np.round(rng.gamma(8, 1.2, n), 2), "age": rng.integers(18, 65, n)})
+
+
+def test_twenty_people_under_four_contracts_are_four_cases():
+    """Both edges show it, but with the same people. Other rows that confirm it do not exist."""
+    (lead,) = _corners(_sweep(_contracts(21)))
+    halves = _checks(lead)["held-out halves"]
+    assert lead.test.target == "building" and lead.test.p_value < 1e-3
+    assert lead.grade == "weak" and halves.passed is False
+    assert halves.detail == ("too few independent cases to find it in one half of the data and "
+                             "confirm it in the other")
+
+
+@pytest.mark.parametrize("seed", [1, 3])
+def test_a_corner_along_few_values_can_be_confirmed(seed):
+    """Seventeen school years cannot be split into two halves of years, but their people can."""
+    rng = np.random.default_rng(seed)
+    years, income = rng.integers(4, 21, 2000), np.round(np.exp(rng.normal(10, 0.8, 2000)))
+    df = pd.DataFrame({"schooling": years, "income": income, "weight": rng.normal(70, 10, 2000)})
+    df["health"] = 50 + 0.3 * years + 3 * np.log10(income) + rng.normal(0, 6, 2000) + 6 * (
+        (years >= 12) & (income <= 20_000))
+    (lead,) = _corners(_sweep(df))
+    assert (lead.test.running, lead.test.cutoff, lead.grade) == ("schooling", 12, "moderate")
+    halves = _checks(lead)["held-out halves"]
+    assert halves.passed and halves.detail.startswith("found in one half of the data, confirmed")
 
 
 @pytest.mark.parametrize("seed", range(3))
