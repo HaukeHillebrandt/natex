@@ -584,8 +584,13 @@ A break needs ten rows or more on both sides, and a question twenty in all. What
 people look at, though, and many series have one number a year. So where every period has one row,
 four periods between a break and the end of the table are enough, and twelve in all. Next to a break
 that is known already ten stay necessary: where that one lies is not known to the period, and what
-changes right beside it is the same change. A change within the last three periods, or the first
-three, cannot be told from a few odd ones, and to the search it looks like a bend shortly before.
+changes right beside it is the same change. That is a matter of the search only. A place that
+somebody names needs four there as well, since nobody chose it because something stands out: four
+to nine periods beside a break that the search had found, such places seemed to change in 4.9 of 100
+made-up series at the 5% level, and in 1.1 at the 1% level (2,225 questions).
+
+A change within the last three periods, or the first three, cannot be told from a few odd ones, and
+to the search it looks like a bend shortly before.
 Where a smooth curve with a jump that close to an end describes the series better than the best
 break does, nothing is told but a note that the end has to be looked at again. In made-up series
 without a break, 1,000 each of 12, 15 and 20 periods and 600 each of 30 and 60, a jump or a bend is
@@ -598,6 +603,13 @@ if each of them is clear without the other and the level was as usual in between
 shorter one lasted. Whether a change ended again is a second question, asked only where something
 clearly changes, and corrected for the number of those series. Where a change that ended describes
 a series better by far than any that lasts, it is told as one, with the p-value of the change.
+
+A long change that ended says nothing of what happened while it lasted. Americans produced more in
+an hour from 2009 to 2021 than the years before and after imply, and in the spring of 2020 five
+percent more at once. So what the first search has found well inside of such a time is asked about
+once more, among the rows of that time. In 110 made-up series that wander about like a price, with
+a step six times as large as one of their usual moves, the step was told in 96 before and in 98
+with this question, and nothing else was told more often.
 
 One month with thirty times as many entries as usual makes everything else look small, also a level
 that is four times as high from then on. So a series with such a period is asked once more what
@@ -755,7 +767,7 @@ discoveries they would make the other designs less careful.
 | year after year | the years that go the other way count for more than a third of the others, or most of the effect is gone without one year | `feast` |
 | no single day | at a feast: the size depends on a few days with very many rows. For a temporary change: most of it is gone without the day that has the most rows, although other periods have rows on several days. All sizes of a new model and all tables of one paper are one event. Decides on its own | `feast` (numbers of rows), temporary changes |
 | not only a season | next to the time around it there is no change, only the lack of what other years have at that time: a summer without the usual peak. Then four other years or more have to be known, and alike. Decides on its own | temporary changes, where a season was taken out |
-| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits). Stays open if there are too few independent rows to split; a corner that no column records fails then, because twenty people under four contracts are only four cases | `rd`, `within`, `its`, `did`, `exposure`, `trial` |
+| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits). Rows that lie where the first half has none, right beside the change, count on neither side. Decides on its own at a place that only the search has found, but not where somebody named the place or a rule explains it. Stays open if there are too few independent rows to split; a corner that no column records fails then, because twenty people under four contracts are only four cases | `rd`, `within`, `its`, `did`, `exposure`, `trial` |
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
@@ -794,8 +806,8 @@ placebo or held-out rows), none of the first two is open, and there is a compari
 *Moderate*: at most one failed. *Weak*: two failed, or one failed and the result is not clear
 after the search, or one failed at a value that nothing explains, or nothing repeated the result
 there, or one failed that decides on its own or names another explanation, or the size may be zero,
-or only the search says that something happens there and it may be luck; weak findings appear only
-in the list "Did not hold up".
+or only the search says that something happens there and it may be luck, or the other half of the
+data does not show it; weak findings appear only in the list "Did not hold up".
 
 **Just clear is not enough for a place that was only found.** The procedure above promises that at
 most one in twenty of all reported breaks is a false alarm. Those that are only just clear carry
@@ -807,6 +819,16 @@ costs 6 of the 126 planted effects that were told before, and leaves 1 of 50 qui
 such a finding, where there had been 5. Changes that ended again are not meant: their p-value
 allows for single months that lie far outside by nature, so it is never very small, and none of
 the 7 was one.
+
+**What one half of the data shows, the other half has to show.** A place that was found is the one
+of thousands that stood out most. So a break counts only if it is found in one half of the rows
+and seen in the other one, unless a person or a rule names the place: what is known to be there
+may be too small for half of the rows. Of 51 strong or moderate findings of two blind passes over
+Epoch's tables 7 had failed this check. Three of them went to independent checkers, and none was
+an effect. In 200 made-up series with a change for nine periods 198 pass it. Of 371 chance finds
+in series without any change 282 pass as well: 7 of 36 where the periods are independent of each
+other, but 192 of 229 where a series wanders about like a price. There neighbouring periods share
+their luck, and such a series cannot confirm much by itself.
 
 **Unless luck would have to strike twice.** It picks a place for every column by itself. In a table
 of deaths by age, all deaths jump at 21, and one in 40 breaks this clear is a false alarm. But
@@ -869,19 +891,27 @@ settings, 76 in the worst (shares on a curved background). Clustering on the val
 remedy where they repeat, gave intervals that missed the truth in up to half of all cases with a
 dozen values (as Kolesár and Rothe 2018 warn); these miss it in 2 to 8 of 100. They are measured on
 the data that located the break, so just above the detection limit they are too large on average.
+
 For a step in a series and for the gap between groups, how much periods hang together is taken from
-what the model of the size leaves over, corrected for bias, and a period that decides nearly alone
-gets at least the error of the others. In 3,200 made-up tables each, the intervals held the truth
-in 94 of 100 cases for a step in a series and in 91 for a step or bend of the gap; for a step where
-the gap itself was curved, in 79. Along an amount the slopes are measured in the same way. Where
-units keep their amount, what differs from one period to the next is not all: a county that lost its
-mine and never recovered leaves calm slopes before and after. So the change is also measured without
-one part of the units after the other, and the wider of the two intervals is printed. In 200
-made-up tables of each kind they held the truth in 92 of 100 cases where rows have amounts of their
-own (five kinds), and in 96 where units keep them (twelve kinds), 88 in the worst: good and bad
-years that units with much of the amount feel more.
-`held_out_effect` in `findings.json` is the size in halves of the data that were not used to find
-it.
+what the model of the size leaves over, corrected for bias, and the interval assumes one standard
+error more of it, because a short series shows too little of its own sluggishness. A period that
+decides nearly alone gets at least the error of the others, and no more than its own error says.
+`benchmarks/run_interval_coverage.py` puts known changes into 64,000 series of 16 to 120 periods,
+calm and sluggish ones, on straight and on curved courses. The intervals held the truth in 95 of
+100 cases for a step in a series, in 94 for a step of the gap and in 96 for a change that ended
+again. For a bend of the gap it is 95 where the gap drifts along a straight line, but 76 where the
+gap is curved by itself: a slow bow over 60 periods has a bend in its middle for anybody who draws
+two straight lines. Before this was measured, a clear jump in a sluggish series could get an
+interval twice as wide as it had to be, and zero lay inside.
+
+Along an amount the slopes are measured in the same way. Where units keep their amount, what
+differs from one period to the next is not all: a county that lost its mine and never recovered
+leaves calm slopes before and after. So the change is also measured without one part of the units
+after the other, and the wider of the two intervals is printed. In 200 made-up tables of each kind
+they held the truth in 92 of 100 cases where rows have amounts of their own (five kinds), and in
+96 where units keep them (twelve kinds), 88 in the worst: good and bad years that units with much
+of the amount feel more. `held_out_effect` in `findings.json` is the size in halves of the data
+that were not used to find it.
 
 **The numbers in the sentences.** A level "just before" is the end of a line through many rows.
 For a series the averages of the three values on each side stand beside it, and elsewhere those of

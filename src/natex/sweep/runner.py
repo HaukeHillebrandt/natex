@@ -72,6 +72,7 @@ from natex.sweep.again import (
     strays,
     takes_nothing,
     two_in_one,
+    well_inside,
     without_odd_ones,
     without_odd_periods,
 )
@@ -142,6 +143,7 @@ from natex.sweep.findings import (
     called,
     cut_words,
     examine,
+    has_to_repeat,
     in_step,
     kept_alike,
     known_rule,
@@ -1690,6 +1692,8 @@ def sweep(
     hits += more
     parts, more = two_in_one([t for t in hits if t.kind == SPELL], ask, opposite)
     hits, further = [p for t in hits for p in parts.get(id(t), [t])], further + more
+    inside, more = well_inside(clear, [t for t in hits if t.kind == SPELL], ask)
+    hits, further = hits + inside, further + more
 
     # the same place was asked about in the groups without the rule: what they do there is no event of
     # the rule, but counts against it
@@ -2071,7 +2075,10 @@ def _examine_events(
                          f"{result}")
         else:
             why = _why_there(table, rel, e, t.kind == "pile")
-            lucky = after_search(t, why is not None or bool(e.given or e.rule))
+            known = why is not None or bool(e.given or e.rule)
+            if not known:
+                result.checks = has_to_repeat(result.checks)
+            lucky = after_search(t, known)
             if lucky.passed is None and lucky.decisive:
                 if id(e) not in agreed:
                     agreed[id(e)] = second_column(

@@ -759,6 +759,21 @@ def test_a_stretch_that_makes_no_sense():
         _swept(df, "its", at=[("age", (30, 40), None)])
 
 
+@pytest.mark.parametrize("freq, last, until", [
+    ("MS", "2020-05-01", "2020-06-01"), ("MS", "2020-05-31", "2020-06-01"),
+    ("QS", "2020-07-01", "2020-10-01"), ("D", "2020-05-01", "2020-05-02"),
+    ("W-MON", "2020-05-04", "2020-05-11")])
+def test_the_last_date_of_a_named_stretch_belongs_to_it(freq, last, until):
+    """A table of months dates May as the first of May, and that is how people then name May."""
+    days = pd.date_range("2018-01-01", "2021-12-31", freq=freq)
+    df = pd.DataFrame({"when": days.strftime("%Y-%m-%d"),
+                       "y": np.random.default_rng(0).normal(size=days.size)})
+    v = build_table(df)["when"]
+    begin, end = named_stretch(v, "2020-04-01", last)
+    inside = days[(v.values >= begin) & (v.values < end)]
+    assert inside[-1] < pd.Timestamp(until) <= days[days > inside[-1]][0]
+
+
 def test_a_named_stretch_that_cannot_be_asked_says_why():
     late = _swept(_visits(), "its", at=[("date", ("2021-10-01", "2021-12-25"), "late")],
                   search=False)

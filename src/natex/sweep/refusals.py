@@ -16,7 +16,7 @@ from difflib import get_close_matches
 import numpy as np
 import pandas as pd
 
-from natex.sweep.breaks import FEWEST, ends_known, rows_beside, rows_of_series
+from natex.sweep.breaks import FEWEST, rows_beside, rows_of_series
 from natex.sweep.columns import ColumnTable, Variable, rows_needed
 from natex.sweep.cuts import Cut
 from natex.sweep.derived import raw
@@ -584,8 +584,7 @@ def _curve(table: ColumnTable, t: Test) -> list[str]:
                   ROWS_NEEDED.get(t.design, 20)),
             *_few(np.unique(x).size, f"different values of {r.key}", "", FEWEST),
             *_beside(r, t, *(seen := np.unique(x, return_counts=True)), table.rows_are,
-                     f"values of {r.key}", least=rows_beside(
-                         seen[1], serial, ends_known(t.between)))]
+                     f"values of {r.key}", least=rows_beside(seen[1], serial))]
 
 
 def _part(table: ColumnTable, t: Test) -> list[str]:

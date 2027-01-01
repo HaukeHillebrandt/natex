@@ -126,7 +126,7 @@ class _Seen:
 
 def _seen(c: Course, r: Variable, t: Test, x: np.ndarray | None = None) -> _Seen:
     """``x``: the times of the rows behind the course, where a period without any has no value."""
-    s = spell_size(c, rho=0.0 if np.isnan(t.rho) else t.rho)
+    s = spell_size(c, rho=0.0 if np.isnan(t.rho) else t.rho, cautious=True)
     if not np.isfinite(s.estimate):
         raise ValueError("too few periods next to the spell")
     widths = {m: spell_size(c, width=m * s.width).estimate for m in (0.5, 0.7, 1.4, 2.0)}
@@ -239,7 +239,7 @@ def _again(
 ) -> HeldOut:
     """Found in one half of the data, and there in the other half?"""
     whole = parts(x, inside, rng, unit=unit, independent=independent)
-    return found_again(whole, look, measure)
+    return found_again(x, whole, look, measure)
 
 
 def _single_day(

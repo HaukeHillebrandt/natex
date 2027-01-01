@@ -27,6 +27,7 @@ from natex.sweep.breaks import LAST, autocorrelation, bin_series, row_scanner, s
 
 WIDTHS = (0.5, 0.75, 1.0, 1.5, 2.0)
 MIN_SIDE = 10  # rows
+HALF = 0.5  # of a fitted value: where one period decides more of it, its error is not blown up
 MIN_VALUES = 5  # different values: ten people of one age do not show a trend
 
 
@@ -164,7 +165,8 @@ def leave_one_out(
         rest = np.sqrt(share * (1.0 - share) * own)
     rest = rest * np.sqrt(larger) / own
     if u is None:
-        rest = np.where(rest < 0, -1.0, 1.0) * np.maximum(np.abs(rest), alone * usual)
+        rest = np.where(rest < 0, -1.0, 1.0) * np.maximum(
+            np.abs(rest) * np.sqrt(own / np.maximum(own, HALF)), alone * usual)
     if least is not None:
         for side in sides:
             rest[side] = _at_least(rest[side], least[side], w[side])
@@ -235,15 +237,19 @@ def _ar(v: np.ndarray, rho: float) -> np.ndarray:
     return out
 
 
-def left_over(X: np.ndarray, y: np.ndarray, weight: np.ndarray) -> float:
+def left_over(X: np.ndarray, y: np.ndarray, weight: np.ndarray, cautious: bool = False) -> float:
     """Autocorrelation of what the model of a size leaves over, for the error of that size.
 
     The scan picks its value together with a curve, and what one period shares with the next
     can be taken for either. So the pick is often too low, and an interval too narrow with it.
+    A ``cautious`` value is one standard error higher than this one. An interval that is printed
+    needs it: too low a value does it more harm than one that is as much too high.
     """
     r = np.sqrt(weight / weight.mean())
     A, v = X * r[:, None], y * r
-    return autocorrelation(v - A @ np.linalg.lstsq(A, v, rcond=None)[0], X.shape[1])
+    rho = autocorrelation(v - A @ np.linalg.lstsq(A, v, rcond=None)[0], k := X.shape[1])
+    room = max(y.size - k - 2.0, 0.25 * y.size)
+    return float(min(rho + np.sqrt((1.0 - rho**2) / room), 0.97)) if cautious else rho
 
 
 def _estimate(x, y, c, kind, h, degree, unit=None, weight=None, rho=0.0):
@@ -369,7 +375,7 @@ def measure(
         if kind == "jump" and np.isfinite(fit.estimate):  # the same window, an honest error
             u = (b.center - c) / fit.bandwidth
             m = np.abs(u) < 1
-            own = left_over(_design(u[m], kind, 1)[0], ybar[m], b.count[m])
+            own = left_over(_design(u[m], kind, 1)[0], ybar[m], b.count[m], cautious=True)
             fit = local_fit(b.center, ybar, c, kind, bandwidth=fit.bandwidth, weight=b.count,
                             rho=own)
     else:
@@ -482,6 +488,17 @@ def halves(x: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator, spl
         yield ~side[block], side[block]
 
 
+def in_between(x: np.ndarray, find: np.ndarray, *ends: float) -> np.ndarray:
+    """Which rows lie just before one of the ``ends`` that the half ``find`` has found, where that
+    half has no row? It cannot know on which side of the change they are."""
+    out = np.zeros(x.size, dtype=bool)
+    for end in ends:
+        before = x[find & (x < end)]
+        if before.size:
+            out |= (x > before.max()) & (x < end)
+    return out
+
+
 def summarise_halves(results: list[tuple[float, float, float, float]]) -> HeldOut:
     """Combine (cutoff, sign found, estimate, two-sided p) from every held-out half."""
     done = [r for r in results if np.isfinite(r[3])]
@@ -513,8 +530,8 @@ def held_out_check(
         if at is not None and np.searchsorted(b.start, at) not in scan.position:
             continue
         c, sign = scan.locate(b.mean(y[find]), kind)
-        if np.isfinite(c):  # it lies between two rows of this half: who is there, is on no side
-            sure = test & ((x >= c) | (x <= x[find & (x < c)].max()))
+        if np.isfinite(c):
+            sure = test & ~in_between(x, find, c)
             f = local_fit(x[sure], y[sure], c, kind, unit=_take(unit, sure))
             results.append((c, sign, f.estimate, f.p_value))
     return summarise_halves(results)

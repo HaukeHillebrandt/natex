@@ -10,7 +10,8 @@ summarises them:
 ``moderate``  at most one check failed, or nothing failed but one of these is missing; a place that
               was only found has to be as clear as for ``strong``, or two columns that do not
               scatter together break there (:mod:`natex.sweep.agree`)
-``weak``      two or more checks failed, or one that decides on its own (``Check.decisive``), or
+``weak``      two or more checks failed, or one that decides on its own (``Check.decisive``; the
+              held-out halves do where only the search has found the place), or
               one that names another explanation (``EXPLAINED``), or the size may be zero, or one
               failed and the result could be luck among so many questions; or the answer is no
               (``Test.clear``), and the finding says how large a change could still be; or it is
@@ -126,6 +127,7 @@ SAME_NUMBER, SISTERS = "same number of rows", "other tables"
 CALM, ONE_GROUP, MIX, POSSIBLE = ("others stay calm", "no single group", "mix of rows",
                                   "possible levels")
 LISTED = "who is listed"  # see :mod:`natex.sweep.listed`
+HALVES = "held-out halves"
 USUAL = "more than its usual steps"  # see :mod:`natex.sweep.stocks`
 # What these say when they fail is another explanation: it happened to everybody, the table was
 # kept in another way, one group did it all, other kinds of rows came in, or the size cannot be.
@@ -924,6 +926,13 @@ def after_search(t: Test, known: bool = False) -> Check:
                  decisive=not known and t.design in PLACES and t.kind != SPELL)
 
 
+def has_to_repeat(checks: list[Check]) -> list[Check]:
+    """The checks of a place that only the search found. It was chosen among thousands because it
+    stood out, so one half of the data has to confirm what the other one shows. What somebody asked
+    about may be there and too small for half of the rows."""
+    return [replace(c, decisive=True) if c.name == HALVES else c for c in checks]
+
+
 def twice_at_one_place(t: Test, two: tuple[str, str, float] | None) -> Check | None:
     """The check :func:`after_search` where two columns that do not scatter together change at the
     place of ``t`` (see :mod:`natex.sweep.agree`)."""
@@ -1049,7 +1058,7 @@ def _abrupt(t: Test, fit: LocalFit, fake: Placebo, timed: bool, rule: bool = Fal
 def _held_out(share: float, k: int, effect: float) -> Check:
     hits = int(round(share * k)) if np.isfinite(share) else 0
     return _verdict(
-        "held-out halves", share, share >= 0.5,  # chance alone confirms one in twenty
+        HALVES, share, share >= 0.5,  # chance alone confirms one in twenty
         f"found in one half of the data, confirmed in the other half {hits} of {k} times",
         f"found in one half of the data, but confirmed in the other half only {hits} of {k} times",
         "too few independent observations to split the data",

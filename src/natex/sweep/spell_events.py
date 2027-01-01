@@ -17,7 +17,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import date_in, dates_to_decimal_years, decimal_year_to_date, read_value
+from natex.data.parse import (
+    MONTHLY,
+    date_in,
+    dates_to_decimal_years,
+    decimal_year_to_date,
+    read_value,
+)
 from natex.sweep.spells import SPELL
 
 if TYPE_CHECKING:
@@ -158,7 +164,8 @@ def named_stretch(v: Variable, first: object, last: object) -> tuple[float, floa
     """A stretch of time that somebody named by its first and its last day, month or year, as the
     first value of ``v`` in it and the first one after it.
 
-    "2020-03..2020-05" ends with the last day of May, and "1990..1993" with the year 1993."""
+    "2020-03..2020-05" ends with the last day of May, and "1990..1993" with the year 1993. So does
+    "2020-03-01..2020-05-01" in a table that dates its months by their first day."""
     if v.kind != "time":
         raise ValueError(f"only a time can have a stretch: {v.key} is no time, so name one cutoff")
     dated = v.transform == "date"
@@ -167,6 +174,9 @@ def named_stretch(v: Variable, first: object, last: object) -> tuple[float, floa
         raise ValueError(f"a stretch of {v.key} has to end after it begins: {first} to {last}")
     if dated:
         after = decimal_year_to_date(b) + _span(last)
+        seen = np.unique(v.values[np.isfinite(v.values)])
+        if after.day == 2 and seen.size > 1 and np.median(np.diff(seen)) >= MONTHLY:
+            after = after.replace(day=1) + pd.DateOffset(months=1)
         end = float(dates_to_decimal_years(pd.Series([after]))[0])
         return date_in(v.values, a), date_in(v.values, end)
     later = v.values[np.isfinite(v.values) & (v.values > b)]

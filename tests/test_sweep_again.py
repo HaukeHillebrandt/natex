@@ -19,6 +19,7 @@ from natex.sweep.again import (
     neighbours,
     only_ended,
     series_of,
+    well_inside,
     without_odd_ones,
 )
 from natex.sweep.breaks import row_scanner, scan_breaks
@@ -551,6 +552,10 @@ def test_next_to_a_known_break_ten_periods_are_needed():
     assert after.position[[0, -1]].tolist() == [10, 56]
     both, _ = row_scanner(x, serial=True, between=(-0.5, 60.0))
     assert both.position[[0, -1]].tolist() == [10, 50]
+    # a place fixed in advance is not chosen for what the known break leaves beside it
+    for at, tested in ((4.0, [4]), (56.0, [56]), (3.0, []), (57.0, [])):
+        fixed, _ = row_scanner(x, serial=True, at=at, between=(-0.5, 60.0))
+        assert fixed.position.tolist() == tested
 
 
 def test_a_bend_near_the_end_stays_a_bend():
@@ -611,6 +616,42 @@ def _answer(at, p, kind="jump", q=float("nan"), ci=None, target="entries", gap=N
                  cutoff=at, cutoff_ci=ci or (at - 0.1, at + 0.1), gap=gap or (at - 0.1, at),
                  gain=9.0, p_value=p, p_sharp=p, rho=0.0, df=3, n=90, n_left=45, n_right=45,
                  label=None, reason="", q_value=q, **more)
+
+
+def test_what_lies_well_inside_a_long_temporary_change_is_asked_about_once_more():
+    """People made more in an hour for twelve years. That describes seventy years better than one
+    jump does, and it says nothing of the spring in which they made five percent more at once."""
+    def long(target="entries"):
+        return replace(_answer(30, 0.03, "spell", gap=(29, 30), target=target), end=80.0,
+                       outside=((10.0, 11.0), (50.0, 51.0)))
+
+    jump, asked = _answer(70, 1e-9), []
+
+    def ask(p):
+        def answers(jobs):
+            asked.extend(jobs)
+            return [[_answer(70, p), _answer(70, 0.5, "kink")] for _ in jobs]
+        return answers
+
+    told, answers = well_inside([jump], [long()], ask(1e-6))
+    assert [(j.at, j.between, j.outside) for j in asked] == [(70, (30, 80), ((50, 51),))]
+    assert [t.p_value for t in told] == [1e-6] and answers == told
+    assert well_inside([jump], [long()], ask(0.2))[0] == []
+    # not what may be the long change itself, lies elsewhere, or belongs to another column
+    asked.clear()
+    beside = [_answer(33, 1e-9), _answer(77, 1e-9), _answer(90, 1e-9), replace(long(), cutoff=40.0)]
+    assert well_inside([*beside, jump], [long("exits")], ask(1e-6)) == ([], []) and not asked
+
+
+def test_a_jump_in_the_middle_of_a_slow_wave_is_told():
+    rng, n = np.random.default_rng(234), 160
+    wave, at = np.cumsum(rng.normal(size=n)), int(rng.integers(50, 130))
+    df = pd.DataFrame({"quarter": pd.date_range("1980-01-01", periods=n, freq="QS"),
+                       "output": (100 + 0.3 * np.arange(n) + wave + 6 * (np.arange(n) >= at)).round(3)})
+    out = sweep(df, rng=np.random.default_rng(0), designs=["its"], replicas=199)
+    (jump,), _ = told(out, 1980 + at / 4, near=0.1)
+    assert jump.headline == "A jump in output in Apr 2009" and jump.grade == "moderate"
+    assert jump.effect.ci[0] < 6 < jump.effect.ci[1]
 
 
 def test_what_was_found_before_is_one_question_when_it_is_asked_again():

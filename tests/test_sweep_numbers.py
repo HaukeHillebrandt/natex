@@ -4,14 +4,23 @@ is left without a single unit, how many assignments were larger, intervals that 
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.signal import lfilter
 
 from natex.sweep.breaks import row_scanner
 from natex.sweep.columns import build_table
 from natex.sweep.designs import Test as Question
-from natex.sweep.did import GroupSeries, adoption_effect, gap_effect, group_break, group_series
+from natex.sweep.did import (
+    GroupSeries,
+    adoption_effect,
+    gap_effect,
+    group_break,
+    group_series,
+    held_out_group,
+)
 from natex.sweep.findings import examine
 from natex.sweep.local import leave_one_out, local_fit, measure, spread
 from natex.sweep.runner import sweep
+from natex.sweep.spells import Course, found_again, spell_size
 
 
 def _firms(starts, years=12, level=3.0, noise=1.0, seed=0, effect=0.0):
@@ -480,6 +489,30 @@ def test_a_period_that_decides_alone_takes_its_noise_from_the_others():
     assert se == pytest.approx(others.std(ddof=1), rel=0.05) and dof == 38
 
 
+@pytest.mark.parametrize("rho", [0.6, 0.9])
+def test_a_period_that_decides_nearly_alone_has_an_error_of_the_right_size(rho):
+    """The period of a step makes up nine tenths of its own fitted value. What was left of it was
+    divided by the last tenth, and the largest jump of US productivity since 1947 had an interval
+    from -1.6 to 11.3. The error has to be as large as the estimates scatter, and not twice that."""
+    t, c, series = _steps(rho, 40, 0.8, 300)
+    fits = [measure(t, y, c, "jump", np.random.default_rng(0), serial=True) for y in series]
+    said = np.sqrt(np.mean([f.se**2 for f in fits]))
+    assert 0.95 < said / np.std([f.estimate for f in fits]) < 1.4
+
+
+def test_the_interval_of_a_temporary_change_knows_that_noise_lingers():
+    hit = []
+    for seed in range(300):
+        rng = np.random.default_rng([seed, 1])
+        e = lfilter([1.0], [1.0, -0.95], rng.normal(size=220))[100:]
+        t = np.arange(120.0)
+        inside = (t >= 60) & (t < 72)
+        low, high = spell_size(
+            Course(t, e + 4 * inside, np.full(120, 10.0), inside), cautious=True).ci
+        hit.append(low <= 4 <= high)
+    assert np.mean(hit) >= 0.92
+
+
 def test_the_interval_of_a_step_asks_the_data_again_how_much_periods_hang_together():
     """The scan picks the autocorrelation together with a curve, and a curve explains what is
     left of one period in the next just as well. With the value it picks, intervals of 95%
@@ -511,6 +544,31 @@ def test_a_finding_reports_the_same_size_whatever_the_scan_has_picked():
                      q_value=0.01)
         said.append(examine(build_table(d), q, np.random.default_rng(0)).effect)
     assert said[0].ci == said[1].ci and said[0].estimate == said[1].estimate
+
+
+def test_half_of_the_periods_may_know_of_a_change_one_period_too_late():
+    """They find a rise without its first quarter. In the other half that quarter was one before
+    the rise, and in a sluggish series it decides: true rises were "not confirmed"."""
+    x = np.arange(40.0)
+    late, seen = x % 2 == 1, []
+
+    def measure(rows, first, end):
+        seen.append(x[rows].tolist())
+        return spell_size(Course(x[rows], 5.0 * ((x >= 20) & (x < 31))[rows] + 0.1 * np.sin(x[rows]),
+                                 np.ones(rows.sum()), (x[rows] >= first) & (x[rows] < end)))
+
+    held = found_again(x, [(late, ~late)], lambda rows: (21.0, 31.0, 1.0), measure)
+    assert seen == [[q for q in x[~late].tolist() if q not in (20, 30)]]
+    assert held.confirmed == 1 and held.effect == pytest.approx(5, abs=0.2)
+
+
+def test_the_periods_in_between_are_on_no_side_of_a_step_of_the_gap_either():
+    t, one = np.arange(60.0), np.ones(60)
+    step = 10.0 * (t >= 29) + 0.01 * np.random.default_rng(1).normal(size=60)
+    held = held_out_group(np.r_[t, t], np.r_[step, 0 * t], np.r_[one, 0 * one], "jump",
+                          np.random.default_rng(0))
+    assert held.n_halves == 10 and held.confirmed == 1
+    assert held.effect == pytest.approx(10, abs=0.03)
 
 
 # ---------------------------------------------------------------------------------------

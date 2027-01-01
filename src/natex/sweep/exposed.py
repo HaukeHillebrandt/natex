@@ -92,6 +92,7 @@ from natex.sweep.local import (
     HeldOut,
     drop_groups,
     halves,
+    in_between,
     left_over,
     local_fit,
     placebo_cutoffs,
@@ -289,7 +290,7 @@ def _reader(s: SlopeSeries, case: _Case, own: bool = False) -> np.ndarray:
     u, step = s.center - case.c, np.diag(np.sqrt(s.spread / s.spread.mean()))
     post = (s.start >= case.c).astype(float) if case.kind == "jump" else np.clip(u, 0, None)
     X = np.c_[np.ones(u.size), u, post] if case.drift else np.c_[np.ones(u.size), post]
-    if own and (rho := left_over(X, s.slope, s.spread)) > 0:
+    if own and (rho := left_over(X, s.slope, s.spread, cautious=True)) > 0:
         step = step - rho * np.vstack([np.zeros(u.size), step[:-1]])
         step[0] *= np.sqrt(1 - rho**2)
     return np.linalg.pinv(step @ X)[-1] @ step
@@ -355,8 +356,7 @@ def held_out(case: _Case, independent: bool, rng: np.random.Generator, splits: i
         some = halves(t, None, rng, splits)
     results = []
     for find, test in some:
-        ids = [None if unit is None else unit[m] for m in (find, test)]
-        shared, there = ready_for(t[find], y[find], a[find], ids[0])
+        shared, there = ready_for(t[find], y[find], a[find], None if unit is None else unit[find])
         if shared.reason is not None:
             continue
         one = shared.slopes(y[find][there])
@@ -364,7 +364,9 @@ def held_out(case: _Case, independent: bool, rng: np.random.Generator, splits: i
         if scanner.reason is not None:
             continue
         c, sign = scanner.locate(one.slope, case.kind)
-        two = slopes_of(t[test], y[test], a[test], ids[1], split=c) if np.isfinite(c) else ""
+        sure = test & ~in_between(t, find, c)
+        two = slopes_of(t[sure], y[sure], a[sure], None if unit is None else unit[sure],
+                        split=c) if np.isfinite(c) else ""
         if not isinstance(two, str):
             e = gap_effect(two, c, case.kind, drift=case.drift)
             results.append((c, sign, e.estimate, e.p_value))
