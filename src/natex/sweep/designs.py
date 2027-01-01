@@ -389,6 +389,20 @@ def _alternatives(table: ColumnTable, least: int = 10) -> set[tuple[str, str]]:
     return {(flags[i].key, flags[j].key) for i, j in pairs if flags[i].source != flags[j].source}
 
 
+def two_traits(x: np.ndarray, y: np.ndarray) -> bool:
+    """Does nearly every value of ``y`` come with one value of ``x`` alone, but in another order?
+
+    With five rows for each person every income goes with one distance, as every age goes with one
+    age group. But a group holds several ages, and a copy keeps the order: one in other units
+    exactly, and the same price looked up by somebody else nearly.
+    """
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = np.unique(np.column_stack([x[ok], y[ok]]), axis=0).T  # sorted by x
+    if 2 * np.unique(y).size <= y.size or (np.diff(y) >= 0).all() or (np.diff(y) <= 0).all():
+        return False
+    return bool(np.corrcoef(_ranks(x), _ranks(y))[0, 1] ** 2 <= 0.98)
+
+
 def relations(table: ColumnTable) -> Relations:
     """Find rounded or rescaled copies of a variable and columns assigned by a cutoff rule."""
     rel = Relations(apart=_alternatives(table))
@@ -456,6 +470,8 @@ def relations(table: ColumnTable) -> Relations:
                     rel.rules[(a.key, b.key)] = [float(s) for s in steps]
             elif steps.size < 1.05 * levels + 1:  # 2021, 2022, ... of a date
                 rel.same.add((a.key, b.key))
+    rel.same -= {(a, b) for a, b in rel.same if table[a].kind == table[b].kind == "numeric"
+                 and two_traits(table[a].values, table[b].values)}
     _whole_classes(table, rel)
     for a, b in list(rel.rules):  # what those get who are given something is no outcome either
         if table[b].kind == "binary":

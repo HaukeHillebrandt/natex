@@ -452,17 +452,18 @@ ask every question again: a war is a jump in time, so it is a jump along the squ
 the zeros left at zero), squares, lags, changes, products with a yes/no column or a sign, marks
 for months, years or single units. They are set aside with the reason, as are pairs that are the
 same quantity, a group against the column that defines it, a policy as its own effect, and the
-date of a row as the effect of anything. Units and codes are compared with each other but are
-never an outcome: every state has one row per year, whatever happens. Two yes/no columns that are
-never both yes, though chance would make it happen often, are alternatives (a primary and a
-secondary seat belt law, one column per brand): where one begins the other ends by definition. A
-yes/no column that is called after another one and says where that is 0 (`papers0` and `papers`)
-goes with it by definition, too. In a poll in print (a row per answer, a column per group of people,
-all in percent, and nearly the same order of answers in all groups) no answer can be compared with
-another one; its columns are set aside. A
-single series (one row per month, or per year of age) has one axis, the series itself: prices that
-rise together "jump" along each other wherever one of them jumps in time. A column that no
-question is about for another reason is listed in the report together with that reason.
+date of a row as the effect of anything. In a table with several rows for each person every income
+goes with one score, but in another order: these two are no copies, and both are searched. Units
+and codes are compared with each other but are never an outcome: every state has one row per year,
+whatever happens. Two yes/no columns that are never both yes, though chance would make it happen
+often, are alternatives (a primary and a secondary seat belt law, one column per brand): where one
+begins the other ends by definition. A yes/no column that is called after another one and says
+where that is 0 (`papers0` and `papers`) goes with it by definition, too. In a poll in print (a
+row per answer, a column per group of people, all in percent, and nearly the same order of answers
+in all groups) no answer can be compared with another one; its columns are set aside. A single
+series (one row per month, or per year of age) has one axis, the series itself: prices that rise
+together "jump" along each other wherever one of them jumps in time. A column that no question is
+about for another reason is listed in the report together with that reason.
 
 **Where the cutoff is known.** Some cutoffs are known without looking at an outcome, so nothing
 has to be paid for the search. They are tested as a family of their own:
