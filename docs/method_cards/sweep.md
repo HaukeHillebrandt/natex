@@ -213,11 +213,12 @@ and otherwise for every unit: a tax goes up by a point wherever it was before. A
 taken a step serves as a comparison no more. So a step that all take together, such as a federal
 minimum wage, ends the comparison, and the sentence says after when. Both "minage rises" and the
 amount are asked about, and every outcome is told once: per unit if larger steps did more, as a
-mere switch if they did not, and in the clearer version if the data cannot tell. Once every state
-has raised its wage, the states with any other law are among them, and without them nobody is left
-to compare. So another law is told as well if it shows while the wage of a state stays as it is. If
-it shows nothing then, the report only names it next to the finding, and where both always came
-together it says that these data cannot tell the two apart.
+mere switch if they did not, and in the clearer version if the data cannot tell. A yes/no column
+that says whether a state has left its first amount is that switch too, and goes by its own name.
+Once every state has raised its wage, the states with any other law are among them, and without
+them nobody is left to compare. So another law is told as well if it shows while the wage of a
+state stays as it is. If it shows nothing then, the report only names it next to the finding, and
+where both always came together it says that these data cannot tell the two apart.
 
 Two laws that the same states passed some years apart would each have a part of the other one's
 effect in its number. So if a fifth of the states with one of them got the other one as well, both

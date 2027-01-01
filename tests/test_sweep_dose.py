@@ -486,6 +486,29 @@ def test_a_column_is_told_once_in_the_version_that_says_more():
     assert switch.found[0].sentence.startswith("Minage rises in ")
 
 
+@pytest.mark.parametrize("per_dollar, once, told", [
+    (0.0, -3.0, ("policy", "law")), (-2.0, 0.0, ("dose", "minwage"))])
+@pytest.mark.parametrize("fine", [True, False])
+def test_a_law_next_to_its_amount_is_told_once_in_the_version_that_says_more(per_dollar, once, told,
+                                                                           fine):
+    """Every raise costs three jobs, however large it is. It was told per dollar, and the column
+    that says when the law came was only named beside it. Nor is it "once minwage rises" then."""
+    d = _wages(effect=per_dollar)
+    d["law"] = (d["minwage"] > d.groupby("state")["minwage"].transform("first")).astype(int)
+    d["jobs"] += once * d["law"]
+    r = _sweep(_fine(d) if fine else d, designs=["dose", "policy"])
+    assert [(f.test.design, f.test.group) for f in r.found] == [told]
+    assert r.found[0].effect.estimate == pytest.approx(per_dollar + once, abs=0.7) or not once
+
+
+def test_two_rare_switches_are_not_one_because_most_rows_are_off_in_both():
+    from natex.sweep.amounts import _same_switch
+    one, other = np.zeros((2, 1000))
+    one[:20], other[30:50] = 1, 1
+    assert (one == other).mean() > 0.95 and not _same_switch(one, other)
+    assert _same_switch(one, np.where(np.arange(1000) < 3, np.nan, np.roll(one, 1)))
+
+
 def test_the_answer_of_no_is_told_once_too():
     r = _sweep(_ages(), designs=["dose", "policy"], fdr=1)
     assert len(r.tests) == 2 and len(r.findings) == 1 and not r.found

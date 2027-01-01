@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from textwrap import fill
 
 import numpy as np
+import pandas as pd
 
 from natex.data.parse import name_parts
 from natex.report.raincloud import rain_offsets, raincloud
@@ -77,11 +78,20 @@ def told_once(table: ColumnTable, events: Iterable, said: Iterable = ()) -> list
 
     Per unit of the amount if larger steps did more, as a mere switch if they did not. If nobody
     can tell, the version with the lower p-value counts, and the amount if both are as clear.
-    Nothing is told that events in ``said`` tell already.
+    Nothing is told that events in ``said`` tell already. A yes/no column of its own that says
+    whether a unit has left its first amount is that switch as well, and goes by its own name.
     """
+    events, said = list(events), list(said)
+    laws = {e.lead.group: e.lead for e in (*events, *said) if e.lead.design == "policy"}
+    moved = {e.lead.group: _has_moved(table, e.lead) for e in (*events, *said)
+             if e.lead.design == "dose"}
+    twin = {law: table[amount].source for law, t in laws.items() for amount, on in moved.items()
+            if _same_switch(table[law].values, on)}
+
     def column(e) -> tuple[str, str] | None:
         t = e.lead
-        return (t.running, table[t.group].source) if t.design in ("dose", "policy") else None
+        return (t.running, twin.get(t.group, table[t.group].source)) if t.design in (
+            "dose", "policy") else None
 
     known = {(column(e), t.target) for e in said if column(e) for t in e.members}
     out, homes = [], {}
@@ -93,7 +103,7 @@ def told_once(table: ColumnTable, events: Iterable, said: Iterable = ()) -> list
                 continue
             home = homes.setdefault(mine, e)
             if home is not e:
-                home.members = _one_version(home.members + e.members)
+                home.members = _one_version(table, home.members + e.members)
                 home.given = home.given or e.given
                 home.lead = min(home.members, key=lambda t: t.p_value)
                 continue
@@ -102,8 +112,28 @@ def told_once(table: ColumnTable, events: Iterable, said: Iterable = ()) -> list
     return out
 
 
-def _one_version(tests: list[Test]) -> list[Test]:
-    """For every outcome what the amount did, or what the switch did."""
+def _has_moved(table: ColumnTable, t: Test) -> np.ndarray:
+    """Whether a unit has another amount than at first, row by row; NaN where nobody knows."""
+    d = pd.DataFrame({"u": table.units[t.unit], "t": table[t.running].values,
+                      "x": table[t.group].values})
+    d = d[d["u"] >= 0].sort_values("t", kind="stable")
+    first = d.groupby("u")["x"].transform("first")
+    on = np.full(table.n, np.nan)
+    on[d.index] = np.where(d["x"].notna(), ~np.isclose(d["x"], first), np.nan)
+    return on
+
+
+def _same_switch(x: np.ndarray, on: np.ndarray) -> bool:
+    """Are two switches on in the same rows, give or take one in ten? Most rows are off in both."""
+    known = np.isfinite(x) & np.isfinite(on)
+    a, b = x[known] == 1, on[known] == 1
+    return bool(a.any() and (a & b).sum() >= 0.9 * (a | b).sum())
+
+
+def _one_version(table: ColumnTable, tests: list[Test]) -> list[Test]:
+    """For every outcome what the amount did, or what the switch did. A column of the table comes
+    before one that was made of the amount."""
+    tests = sorted(tests, key=lambda t: table[t.group].source == t.group)
     dose, switch = ({t.target: t for t in tests if t.design == d} for d in ("dose", "policy"))
     for target in dose.keys() & switch.keys():
         a, b = dose[target], switch[target]
