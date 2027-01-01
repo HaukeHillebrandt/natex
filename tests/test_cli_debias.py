@@ -149,7 +149,7 @@ def test_a_column_can_be_left_out(tmp_path):
 @pytest.mark.parametrize("options", [[], SCAN])
 def test_rows_that_chose_their_side_leave_no_answer(options, tmp_path):
     """Before: 18 of 18 places used, and nothing said. The places of a scan hold too few rows to
-    show it, so all rows are counted along the column that its borders run across."""
+    show it, so all rows are counted along the column in which the treatment changes."""
     said, found = debias(rule(moved=0.8), tmp_path, *options)
     assert "may have chosen their side" in said
     assert "no corrected effect: " in said and found["average"]["effect"] is None
