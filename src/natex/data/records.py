@@ -19,6 +19,8 @@ import re
 import numpy as np
 import pandas as pd
 
+from natex.data.parse import parse_numbers
+
 NOTE, PRECISION = "note", "precision"
 _NOBODY_KNOWS = re.compile(
     r"unknown|unclear|unspecified|undisclosed|unreported|unrecorded|unavailable|undetermined"
@@ -101,8 +103,13 @@ def _says_how_sure(s: pd.Series) -> bool:
 
 def _averages_one(s: pd.Series) -> bool:
     """The weights of the people in a poll do, and those of parcels do not."""
-    x = pd.to_numeric(s.dropna(), errors="coerce")
+    x = s if pd.api.types.is_numeric_dtype(s) else parse_numbers(s, comma=True)  # 1,023 is near 1
+    x = pd.Series(x, dtype=float).dropna()
     return bool(x.nunique() > 1 and x.min() >= 0 and abs(x.mean() - 1) <= 0.005)
+
+
+def _in_words(s: pd.Series) -> bool:
+    return bool(s.dropna().astype(str).str.contains(r"\d").mean() < 0.5)
 
 
 def _kind(p: str, every: set[str], values: pd.Series) -> tuple[str, str] | None:
@@ -127,7 +134,8 @@ def _kind(p: str, every: set[str], values: pd.Series) -> tuple[str, str] | None:
     if p in _SPREAD - {"var"} or last in _SPREAD and beside(head) or (
             p.endswith(_SPREADS) and beside(" ".join(p.split()[:-2]))):
         return PRECISION, "it says how much a number scatters"
-    if _WEIGHTS.search(p) or _WEIGHT.fullmatch(p) and _averages_one(values):
+    open_or_closed = p == "weights" and _in_words(values)  # the weights of a language model
+    if _WEIGHTS.search(p) and not open_or_closed or _WEIGHT.fullmatch(p) and _averages_one(values):
         return PRECISION, "it says how much a row counts"
     if (far := _FAR_OUT.search(p)) is not None:
         side = "low" if far[1] in ("2 5", "5") else "high"

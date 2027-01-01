@@ -48,6 +48,8 @@ def test_a_weight_with_the_average_one_says_how_much_a_row_counts(name):
     assert _kinds("age", name, age=[20, 30] * 100, **{name: w / w.mean()}) == {name: PRECISION}
     with_a_gap = [*(w / w.mean()).round(3)[1:], None]
     assert _kinds("age", name, age=[20, 30] * 100, **{name: with_a_gap}) == {name: PRECISION}
+    german = [f"{x:.3f}".replace(".", ",") for x in w / w.mean()]
+    assert _kinds("age", name, age=[20, 30] * 100, **{name: german}) == {name: PRECISION}
     for other in (w, 3.3 * w / w.mean(), [1.0] * 200, w - w.mean(), ["1 kg", "2 kg"] * 100):
         assert _kinds("age", name, age=[20, 30] * 100, **{name: other}) == {}
 
@@ -56,6 +58,8 @@ def test_a_weight_of_something_is_no_survey_weight():
     w = [0.5, 1.5]
     for name in ("birth weight", "weight (kg)", "weight of the parcel", "body_weight", "wt_loss"):
         assert _kinds("age", name, **{name: w}) == {}
+    assert _kinds("model", "Weights", Weights=["Open weights", "Closed weights"]) == {}
+    assert _kinds("age", "Weights", Weights=["812", "1,204"]) == {"Weights": PRECISION}
 
 
 def test_the_length_of_the_interview_is_a_note():
