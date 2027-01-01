@@ -163,6 +163,14 @@ def test_one_row_per_month_with_the_month_in_a_column_of_its_own():
     assert {q.kind: q.p_value > 0.5 for q in found} == {"jump": True, "kink": True, "spell": True}
 
 
+def test_no_period_has_enough_rows_to_be_judged_by_itself():
+    y = np.array([3.3, 3.8, 0.3, -1.3, 0.9, 0.4, -0.5, 0.6, 0.4, 0.3, 0, 0.5, -0.7, -0.2, -0.5, 0.6,
+                  0])
+    few = Noise("averages", np.full(17, 0.01), np.full(17, 3.0))
+    t = _scanner(17).scan(y, np.random.default_rng(0), noise=few)
+    assert t.p_value == 1 and 4 <= t.cutoff < t.end <= 13  # where one can begin and end
+
+
 def test_ends_that_were_fixed_before():
     rng = np.random.default_rng(5)
     y = rng.normal(size=60) + 2.2 * _during(60, 25, 5)
