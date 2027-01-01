@@ -35,7 +35,7 @@ sim-1 replication. Backtests from phases 2–3 must stay green (`-m backtest` wi
      plus **buffered predictive stacking** as the default (audit §3: refit hyperparameters within
      spatially buffered folds, optimize the mixture weight — not softmax-PLP); mixture posterior
      with the correct covariance and **one model label per posterior draw** (audit 8).
-2. **Scaled sim-1 benchmark** (spec §8): corrected latent-index DGP with GP-sampled CATE and bias
+2. **Scaled sim-1 benchmark** (spec §8): DGP of simulation 1 with GP-sampled CATE and bias
    surfaces (`data/synthetic_dee.py`), harness `benchmarks/run_dee_sim.py`, CI-small seeded slice
    asserting **MSE(debiased) < MSE(raw CF)** on the truth grid.
 3. `natex debias` CLI, `docs/method_cards/dee.md`, `docs/status/phase-4.md`, README roadmap tick.
@@ -49,7 +49,7 @@ VKNN as the simple default** — method-card note only).
 
 | # | Correction | Where implemented |
 |---|---|---|
-| 7 | Theorem 1 / Lemmas 1–2: Lemma 1 misses cross terms; Lemma 2 repaired via sphere geometry E[q²] ≤ 2ρ²; implication needs the **√2 factor** and holds only along fixed-shape scaling | `dee/vknn.py::experiment_radius` diagnostic + method-card statement of the corrected bound; DEEResult.diagnostics carries per-experiment radii; natex never uses the printed (uncorrected) bound |
+| 7 | Theorem 1 / Lemmas 1–2: the reason for the buffer in cross-validation, no bound on the error of an effect; Lemma 1 is right; Lemma 2 repaired via sphere geometry E[q²] ≤ 2ρ²; implication needs the **√2 factor** and holds only along fixed-shape scaling | `dee/vknn.py::experiment_radius` diagnostic + method-card statement of the corrected bound; DEEResult.diagnostics carries per-experiment radii; natex never uses the printed (uncorrected) bound |
 | 8 | Mixture intervals: draw the model label **once per posterior draw**; mixture covariance `wΣ_a + (1−w)Σ_b + w(1−w)(μ_a−μ_b)(μ_a−μ_b)ᵀ` | `dee/bma.py::MixturePosterior` (analytic cov + label-per-draw sampling) |
 | 9 | Same-data forest + local-IV correlation: **cross-fit** the observational estimator vs the discovery/IV stage; never treat classical SE² as known independent GP noise | `dee/observational.py::experiment_crossfit_cate` (leave-experiment-out folds); SE² are HC1 (not classical, fixing DEE repo risk 7) and enter through the stage-1 chi-square measurement model (`dee/noise.py`), documented as estimated, not known |
 | 10 | First-stage relevance checked after repair | reuse `EffectEstimate.first_stage_t / weak_instrument`; weak experiments are kept but their large SE² automatically downweights them in the heteroskedastic GP (documented) |
@@ -60,7 +60,7 @@ VKNN as the simple default** — method-card note only).
 | repo risks 1–3 | global-`df` bug → all inputs explicit; first center installed before threshold check → checked like every other; random rnorm Gram–Schmidt basis → deterministic direct projection `c − ((c−x₀)·n̂)n̂` | `dee/vknn.py` |
 | repo risk 4 | step-4 silent truncation on row mismatch → VKNN index sets computed **once** and passed by object, never recomputed downstream | `dee/debias.py` consumes `VKNNResult` verbatim |
 | repo risk 8 | unseeded 1-MC BLOOCV / grf / rnorm draws → one `numpy.random.Generator` through every stochastic call; the paper's "random dist" 1-MC strategy is **not** reimplemented (superseded by deterministic buffered stacking; method-card note) | all of `dee/` |
-| typos | bias **sign-convention drift** across paper appendices (Codex #30): natex pins `bias_u = cate_obs_u − τ̂_u`, `debiased(x) = cate_obs(x) − bias_gp(x)`, with a regression test; M vs M′, weighted-BLOOCV missing mixture weights — method card | `dee/debias.py`, method card |
+| typos | opposite bias signs in the main text and Appendix D of the paper (Codex #30): natex pins `bias_u = cate_obs_u − τ̂_u`, `debiased(x) = cate_obs(x) − bias_gp(x)`, with a regression test; upper limit of the weighted-BLOOCV sum (M − 1 for M′ − 1) — method card | `dee/debias.py`, method card |
 
 Also inherited: +1-rank Monte Carlo p-values where p-values appear; NaN never 0.0 on failure;
 discovery (scan + VKNN + balance filter) never reads `y`; no bare except.
@@ -190,9 +190,11 @@ Algorithm (paper Alg 1 with both audit-mandated code fixes):
 4. `projected_center` by direct orthogonal projection (repo risk 3 fix — no random basis, no
    RNG): `centroid − ((centroid − Z_std[center]) @ n̂) n̂`.
 5. `select_m_prime` = `int(np.sum(llrs > np.quantile(null_max_llrs, level)))` over the
-   scan result's per-center max LLRs (strictly greater; the paper's rural-roads M′ rule).
-6. `experiment_radius` = `max ||Z_std[members] − projected_center||₂` (Theorem-1 diagnostic;
-   the corrected bound E[q²] ≤ 2ρ² with the √2 factor is *stated in the method card*, task 10).
+   scan result's per-center max LLRs (strictly greater; the paper's rule for its road data, where
+   the number is called M).
+6. `experiment_radius` = `max ||Z_std[members] − projected_center||₂` (the size of a place, not
+   the ρ of Theorem 1; the corrected bound E[q²] ≤ 2ρ² with the √2 factor is
+   *stated in the method card*, task 10).
 
 **Tests (`tests/test_vknn.py`), written first:**
 
@@ -239,8 +241,8 @@ def balance_filter(dataset: Dataset, result: VKNNResult, alpha: float = 0.05) ->
 
 `experiment_effects` relies on the duck-typing contract (QuasiExperiment has
 members/group1/center_index/normal); no re-implementation. `balance_filter` reuses
-`validate.placebo.placebo_tests` per experiment (Holm within experiment — stricter than the
-paper's Bonferroni-across-covariates; documented in the method card). Filtering only reads
+`validate.placebo.placebo_tests` per experiment (Holm within experiment — as a filter it drops
+the same ones as the paper's Bonferroni-across-covariates). Filtering only reads
 covariates, never `y`.
 
 **Tests:**
@@ -526,8 +528,9 @@ def make_dee_synthetic(
 ) -> tuple[Dataset, DEETruth]
 ```
 
-Corrected reconstruction of the paper's simulation 1 (deviations documented in the docstring and
-method card — the paper's exact complier-shift calibration is repo code, not printed math):
+Reconstruction of the paper's simulation 1 (deviations documented in the docstring and
+method card — the paper prints group shifts that give the exact bias for its own group shares,
+0.1/0.4/0.4/0.1; the formula here does so for any shares):
 
 - X ~ U[0,1]² ; nested corner instruments `Z_j = 1{x₀ ≥ b_j and x₁ ≥ b_j}` (two square-corner
   RDs, as in the repo's step 1).
@@ -542,7 +545,7 @@ method card — the paper's exact complier-shift calibration is repo code, not p
   `a_r = 1 / (q1_r + q0_r)` and `c_i = β(X_i)·(a_r·1[G_i=3] − a_r·1[G_i=0])`. Then
   `E[c | D=1, X] − E[c | D=0, X] = β(X)` exactly, so the conditional-on-observables contrast is
   `τ(X) + β(X)` by construction — the sampled bias surface IS the observational bias (the
-  paper's design goal, achieved in closed form instead of the repo's calibration code).
+  paper's design goal, here for any type_probs).
 - `y = X @ g + τ(X)·D + c + noise_sd·ε`, g ~ N(0, I₂) from rng.
 - Dataset: treatment="D", outcome="y", forcing=["x0","x1"], covariates=["x0","x1"].
 
