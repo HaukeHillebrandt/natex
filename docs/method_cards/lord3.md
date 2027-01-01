@@ -106,9 +106,10 @@ centres, sizes and directions. Different are:
   puts a neighbourhood around every row, with one plane for each neighbour.
 
 This misses moderate jumps that the paper's recipe signals. But with a straight background the
-paper's recipe takes nearly every smooth hump for a cutoff. In 12 tables of 1,000 rows each, a jump
-from 35 to 65% across an oblique line was found at the right place in 1 by natex and in 3 by the
-paper's scan (k = 200). A smooth hump without a jump was called a cutoff in 1 and in 12.
+paper's recipe takes every smooth hump for a cutoff. In 60 tables of 1,000 rows each, a jump from
+35 to 65% across an oblique line was found at the right place in 7 by natex and in 27 by the
+paper's scan (k = 200), one from 25 to 75% in 46 by natex. A smooth hump without a jump was called a
+cutoff in 2 and in 60.
 
 Cutoffs of single variables belong to the background, so a second variable cannot find them again.
 Tried are all pairs of up to ten running variables and all variables together. With more than ten,
