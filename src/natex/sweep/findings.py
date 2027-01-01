@@ -1054,7 +1054,10 @@ def measured_again(f: Finding, v: Variable | None) -> str:
         own += f" {step}" if step != per or f"{own} {per}" == told else ""
     else:
         v = None if "counts" in f.evidence else v  # numbers of rows are no column of the table
-        own, told = _amount(v, f.effect, own), _amount(v, f.effect, told)
+        share, told = _ends(v), _told(v, f.effect).size.removeprefix("at most ")
+        digits = len(told.split(" ")[0].partition(".")[2])  # as many as in the sentence
+        own = _amount(v, f.effect, own) if share is None else share.differ(share.times * own, digits)
+        own = own if told else ""  # nobody can say how large it is
     how = "with two straight lines close by" if by_a_curve(f.test) else "closer to the point"
     return "" if own == told else (
         f"All are measured {how}. This one is then {own} and not {told}.")
