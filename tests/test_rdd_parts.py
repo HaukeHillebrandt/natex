@@ -133,6 +133,16 @@ def test_a_sorted_file_does_not_consist_of_a_few_people(order):
             assert units_of(one[["score", "treated"]], "score") is None
 
 
+@pytest.mark.filterwarnings("error")
+def test_odd_columns_are_searched_for_units_without_a_warning():
+    rng = np.random.default_rng(3)
+    first, tiny = np.r_[1.0, np.zeros(59)], 1e-20 * rng.random(30)[np.repeat(np.arange(30), 2)]
+    df = pd.DataFrame({"score": rng.normal(size=60), "tiny": tiny, "treated": first,
+                       "person": np.repeat([f"p{i}" for i in range(30)], 2)})
+    assert units_of(df[["score", "treated"]], "score") is None
+    assert np.unique(units_of(df.assign(treated=tiny > 5e-21), "tiny")).size == 30
+
+
 def test_people_who_lost_their_ids_are_still_found():
     rng = np.random.default_rng(2)
     for years in (3, 5, 20):

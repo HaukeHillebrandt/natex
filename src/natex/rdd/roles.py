@@ -158,8 +158,9 @@ def _blocks(t: np.ndarray, x: np.ndarray) -> np.ndarray | None:
         return None
     place, b = stats.rankdata(x[ok]) / ok.sum(), t[ok]  # from 0 to 1, whatever the units of x
     own = place - np.polyval(np.polyfit(b, place, 1), b)
-    if not np.min([np.corrcoef(v[1:], v[:-1])[0, 1] for v in (own, b) if np.ptp(v) > 0]) >= STEADY:
-        return None
+    with np.errstate(divide="ignore", invalid="ignore"):  # NaN for a column that never changes
+        if not all(np.corrcoef(v[1:], v[:-1])[0, 1] >= STEADY for v in (own, b)):
+            return None
     step = np.diff(place)
     new = (np.diff(b) != 0) | (np.abs(step) > 1 / 8)
     size, width = _stretches(place, new)
@@ -185,8 +186,9 @@ def evenly_spaced(values: np.ndarray) -> bool:
     sums or the logarithms of such sums? Those repeat among strangers."""
     bases = (np.e, 10.0) if np.abs(values).max(initial=0) < 300 else ()
     gaps = [np.diff(v) for v in (values, *(base**values for base in bases))]
-    return values.size < 2 or any(
-        np.mean(np.abs(g / np.median(g) - 1) < 0.05) >= 0.5 for g in gaps)
+    with np.errstate(divide="ignore", invalid="ignore"):  # powers of tiny numbers are all 1
+        return values.size < 2 or any(
+            np.mean(np.abs(g / np.median(g) - 1) < 0.05) >= 0.5 for g in gaps)
 
 
 def groupings(
@@ -276,7 +278,7 @@ def _irregular(ids: np.ndarray, t: np.ndarray) -> bool:
 def _groups_values(ids: np.ndarray, x: np.ndarray) -> bool:
     """Do the groups merely cut ``x`` into separate stretches? Every value of ``x`` then
     belongs to one group; clinics that were founded in the same year are no such groups. Nor
-    are people with a finely measured score each: that belongs to one group because it is hers."""
+    are people who each have a finely measured score of their own."""
     ok = np.isfinite(x) & (ids >= 0)
     ids, x = ids[ok], x[ok]
     order = np.lexsort((ids, x))
