@@ -10,19 +10,25 @@ the user says that the columns are states: they could as well be prices and wage
 from __future__ import annotations
 
 import re
+from collections.abc import Collection, Iterable
 from itertools import combinations
 
 import numpy as np
 import pandas as pd
 
+from natex.data.cells import find_cells
 from natex.data.parse import (
+    _AMOUNT,
+    _KIND,
     _MONTH,
     _NAMED_PERIODS,
+    _THING,
     blanks_missing,
     decimal_year_to_date,
     first_days,
     is_calendar_counter,
     is_code,
+    name_words,
     parse_dates,
     parse_numbers,
     tells_age,
@@ -38,6 +44,18 @@ _PER_YEAR = {"month": 12, "quarter": 4, "week": 53}
 # What stands beside the months and is computed from them: Annual, Year total, J-D, DJF, HALF1
 _SUMMARY = re.compile(r"(?i:(?:(?:annual|ann|total|mean|avg|ave|average|sum|year|ytd)\W*)+"
                       r"|(?:half|h|q|quarter)\W*[1-4])|[JFMASOND]-[JFMASOND]")
+# Names of numbers that could be anything, and of columns that say what they are, for sure or perhaps
+_ANY_NUMBER = {"value", "values", "val", "data", "figure", "amount", "result", "reading", "estimate",
+               "measurement"}
+_QUANTITY = {"indicator", "indicators", "indic", "measure", "measures", "measurement", "metric",
+             "metrics", "statistic", "statistics", "stat", "kpi", "parameter", "quantity"}
+_UNIT = {"unit", "units", "uom"}
+_PERHAPS = {"series", "variable", "variables", "item", "element", "concept", "characteristic",
+            "attribute", "key", "field", "property"}
+_ONE_QUANTITY = (_THING | _KIND | _AMOUNT | {"sex", "gender", "class", "geo", "area", "location",
+                                             "place", "nation", "territory", "economy"}) - {
+    "category", "cat", "type", "kind"} - _UNIT
+MOST_QUANTITIES = 60  # columns that one column of numbers is taken apart into
 
 
 def _measure(before: str, after: str, said: str) -> str:
@@ -249,6 +267,122 @@ def longer(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
     return out[order], note
 
 
+def _unlike(x: np.ndarray, kind: np.ndarray) -> bool:
+    """Are the numbers of each kind so different that they can hardly be one quantity?
+
+    Sales of cars and of pens differ in size, but both grow with the size of a town. Rich countries
+    have fifty times the income of poor ones and not fifty times their life expectancy. So one of
+    two kinds has to be three times as large and to spread four times as far, in a third of all
+    pairs: among 50 firms some always differ that much.
+    """
+    size = [np.quantile(np.log(np.abs(y)), (0.05, 0.25, 0.75, 0.95)) for k in range(kind.max() + 1)
+            if (y := x[(kind == k) & (np.abs(x) > 0)]).size >= 5]
+    if len(size) < 2:
+        return False
+    low, lower, upper, high = np.array(size).T
+    spread = np.log(np.maximum(upper - lower, 0.001))
+    i, j = np.triu_indices(low.size, 1)
+    far = np.maximum(low[i] - high[j], low[j] - high[i]) >= np.log(3)
+    return bool(np.mean(far & (np.abs(spread[i] - spread[j]) >= np.log(4))) >= 1 / 3)
+
+
+def _told_by(group: np.ndarray, x: np.ndarray) -> bool:
+    """Is ``x`` the same in all rows of a group?"""
+    first = np.unique(group, return_index=True)[1]
+    return np.array_equal(x[first][group], x, equal_nan=True)
+
+
+def _joint(ids: list[np.ndarray]) -> np.ndarray:
+    """One number for every combination that occurs, in the order of the rows."""
+    return pd.factorize(pd.MultiIndex.from_arrays(ids))[0]
+
+
+def by_quantity(
+    df: pd.DataFrame, named: Iterable[str] = (), ignore: Collection[str] = ()
+) -> tuple[pd.DataFrame, str | None]:
+    """One column for each quantity, where one column holds the numbers of all and another one says
+    what they are, as in downloads from the World Bank, Eurostat or the WHO; and a note about it.
+
+    One number for every region, product or age is the normal case, and one outcome. Quantities are
+    told by the name of their column (indicator, measure), or if that says little by their units or
+    by the numbers themselves (:func:`_unlike`). ``named``: what somebody asks about; it stays.
+    """
+    said = {c: name_words(str(c)) for c in df.columns if c not in ignore}
+    plain = [c for c, words in said.items()
+             if words & _ANY_NUMBER and words <= _ANY_NUMBER | {"obs", "observation", "numeric"}]
+    sure = [c for c, words in said.items() if words & _QUANTITY and not words & _UNIT]
+    if len(plain) != 1 and not sure:
+        return df, None
+    ids, numbers, clocks, size = {}, {}, [], {}
+    for c in said:
+        ids[c], level = pd.factorize(df[c], use_na_sentinel=False)
+        level = blanks_missing(pd.Series(level))  # what is written again and again is read once
+        if level.size < 2:
+            del ids[c]
+            continue
+        size[c] = (-level.size, len(str(level[0])))
+        dated = pd.api.types.is_datetime64_any_dtype(level) or parse_dates(level) is not None
+        x = None if dated else level.to_numpy(dtype=float, na_value=np.nan) \
+            if pd.api.types.is_numeric_dtype(level) else parse_numbers(level)
+        x = None if x is None else x[ids[c]]
+        if dated or x is not None and is_calendar_counter(str(c), x):
+            clocks.append(c)
+        elif x is not None and not is_code(str(c), x):
+            numbers[c] = x
+            if c in plain or np.any(x[np.isfinite(x)] % 1):
+                del ids[c]  # a length names nothing
+
+    def rank(c: object) -> int:
+        """Names of rows that are needed least come first: what may be measured, codes, units."""
+        if c in numbers or said[c] & {"code", "codes", "id"}:
+            return 0
+        if said[c] & _UNIT:
+            return 1
+        return 3 if c in clocks else 4 if c in sure or said[c] & _PERHAPS else 2
+
+    cells = find_cells({c: ids[c] for c in sorted(ids, key=lambda c: (rank(c), size[c]))})
+    who = [c for c in cells if c not in clocks]
+    rows = _joint([ids[c] for c in who]) if len(who) < len(cells) else None
+    left = [c for c in numbers if c not in cells and (  # a number for each row before is a name
+        c in plain or rows is None or not _told_by(rows, numbers[c]))]
+    value = plain[0] if len(plain) == 1 else left[0] if len(left) == 1 else None
+    if value not in numbers or not cells:
+        return df, None
+
+    def a_quantity(c: object) -> bool:
+        if c in numbers or c in sure:
+            return c in sure and c not in numbers
+        if value not in plain or said[c] & _ONE_QUANTITY or len(who) < 2 and not said[c] & _PERHAPS:
+            return False
+        return _unlike(numbers[value], ids[c]) or any(
+            _told_by(ids[c], ids[u]) for u in ids if said[u] & _UNIT and u != c)
+
+    what = [c for c in who if a_quantity(c)]
+    what += [c for c in who if what and c not in what and said[c] & _UNIT]
+    keys = [c for c in cells if c not in what]
+    if not what or not keys:
+        return df, None
+    kind, row = _joint([ids[c] for c in what]), _joint([ids[c] for c in keys])
+    names = [", ".join(str(df[c].iloc[i]).strip() for c in what)
+             for i in np.unique(kind, return_index=True)[1]]
+    stay = [c for c in said if c != value and c not in what and (
+        c in ids and _told_by(row, ids[c]) or c in numbers and _told_by(row, numbers[c]))]
+    column = _listed(list(map(str, what)))
+    if len(names) > MOST_QUANTITIES or len(set(names)) < len(names) or not {*left} <= {
+            value, *stay} or np.unique(row * len(names) + kind).size < len(df) or any(
+            str(n).startswith(str(c)) for n in named for c in (value, *what)):
+        return df, (f"{value} holds another quantity for each {column}, and what happens to one of "
+                    "them is hard to see among the others: a table with one column for each would "
+                    "show it")
+    cell = np.full((row.max() + 1, len(names)), np.nan)
+    cell[row, kind] = numbers[value]
+    out = df[stay].iloc[np.unique(row, return_index=True)[1]].reset_index(drop=True)
+    note = (f"{value} held another quantity for each {column}, so the table was read with one column "
+            f"for each: {_listed(names) if len(names) < 7 else ', '.join(names[:5]) + ', ...'}")
+    names = [f"{name} ({value})" if name in out else name for name in names]
+    return pd.concat([out, pd.DataFrame(cell, columns=names)], axis=1), note
+
+
 def _is_time(df: pd.DataFrame, c) -> bool:
     if pd.api.types.is_datetime64_any_dtype(df[c]):
         return True
@@ -274,4 +408,4 @@ def stacked(df: pd.DataFrame, unit: str) -> pd.DataFrame:
     return out.dropna(subset="value").reset_index(drop=True)
 
 
-__all__ = ["longer", "stacked"]
+__all__ = ["by_quantity", "longer", "stacked"]

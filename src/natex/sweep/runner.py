@@ -39,7 +39,7 @@ import pandas as pd
 
 from natex.data.parse import date_in, plain_columns, read_value
 from natex.data.records import nobody_knows
-from natex.data.shape import longer, stacked
+from natex.data.shape import by_quantity, longer, stacked
 from natex.jsonutil import jsonable
 from natex.sweep.again import (
     AGAIN,
@@ -975,11 +975,17 @@ def sweep(
     and ``rules`` (columns that follow a cutoff rule).
     """
     rng = np.random.default_rng(0) if rng is None else rng
-    turned = None
+    turned: list[str | None] = []
     if not isinstance(df, ColumnTable):
         df = plain_columns(df)
         before = set(df.columns)
-        df, turned = longer(df) if units is None else (stacked(df, units), None)
+        if units is not None:
+            df = stacked(df, units)
+        else:
+            df, by_date = longer(df)
+            df, by_kind = by_quantity(df, [*(running or ()), *(targets or ()), *(groups or ()),
+                                           *assigned, *(a[0] for a in at or ())], ignore)
+            turned = [by_date, by_kind]
         ignore = [c for c in ignore if c in df or c not in before]  # the yearly mean has gone by now
     workers = max(1, min(int(workers), os.cpu_count() or 1))
     table = df if isinstance(df, ColumnTable) else build_table(
@@ -1006,7 +1012,7 @@ def sweep(
     jobs = plan(table, running=running, fitting=running is not None, **limits) if search else []
     asked = [replace(j, named=True) for j in plan(table, at=known, fitting=True, **limits)] \
         if known else []
-    notes = [*([turned] if turned else []), *lots, *table.notes]
+    notes = [*filter(None, turned), *lots, *table.notes]
     if not assigned:
         notes += [f"if {c} was assigned, by lot or by an experimenter, say so with --assigned "
                   f"{shlex.quote(c)}: its effect on every other column is then measured directly"

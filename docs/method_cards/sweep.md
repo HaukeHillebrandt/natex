@@ -36,8 +36,11 @@ brand number, become categories. A comma means the same in every column: next to
 sugar content of 2,000 is two grams, not two thousand. A table with one column per year, month,
 week or day (1990, 2012-01, Jan-12, 2018W01, 1/22/20), or with the columns `Year, Jan, ..., Dec`,
 is turned into one row per year, month, week or day first, and a note says so; with `--units state`
-so is a table with one column per state. Columns that cannot be used (free text, constants, row
-numbers) are listed with the reason. `designs.plan` then writes down every question:
+so is a table with one column per state. Where one column holds the numbers and another says what
+they are (`indicator`, `value`, as the World Bank, Eurostat and the WHO hand them out), every
+indicator gets a column of its own, which a note says too; one number for each region or product
+stays one outcome. Columns that cannot be used (free text, constants, row numbers) are listed with
+the reason. `designs.plan` then writes down every question:
 
 | Design | Question | Compared with |
 |---|---|---|

@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.data.shape import longer, stacked
+from natex.data.shape import by_quantity, longer, stacked
 from natex.sweep.runner import sweep
 
 
@@ -277,3 +277,102 @@ def test_a_column_that_is_ignored_may_be_gone_already():
     assert table.series == "Year + month"
     with pytest.raises(ValueError, match="not in the table"):
         sweep(wide, ignore=["Anual"], search=False)
+
+
+def _indicators(key="indicator", value="value", years=20, n=12, effect=0.0, seed=8):
+    """GDP, life expectancy and schooling of some countries in one column, as the World Bank hands
+    them out. Life expectancy may fall in the East from 2004 on; schooling starts in 1998."""
+    rng = np.random.default_rng(seed)
+    year, rows = np.arange(1995, 1995 + years), []
+    for i in range(n):
+        side = "West" if i % 3 else "East"
+        data = {"GDP per capita": np.exp(rng.normal(9, 0.8) + np.cumsum(rng.normal(0.02, 0.025, years))),
+                "Life expectancy": rng.normal(70, 4) + np.cumsum(rng.normal(0.15, 0.1, years))
+                + rng.normal(0, 0.2, years) - effect * (side == "East") * (year >= 2004),
+                "School enrolment": np.clip(rng.normal(80, 6) + rng.normal(0, 1, years), 0, 100)}
+        rows += [(f"Country {i:02d}", side, k, y, round(float(v), 2)) for k, x in data.items()
+                 for y, v in zip(year, x, strict=True) if k != "School enrolment" or y >= 1998]
+    return pd.DataFrame(rows, columns=["country", "region", key, "year", value])
+
+
+@pytest.mark.parametrize("key, value", [
+    ("indicator", "value"), ("Indicator Name", "OBS_VALUE"), ("measure", "percent"),
+    ("series", "Value"), ("variable", "value"), ("Item", "Data_Value"), ("type", "value"),
+    ("what", "numericValue")])
+def test_one_column_for_all_quantities_becomes_one_for_each(key, value):
+    long = _indicators(key, value)
+    df, note = by_quantity(long.sample(frac=1, random_state=1, ignore_index=True))
+    names = ["GDP per capita", "Life expectancy", "School enrolment"]
+    assert set(df.columns) == {"country", "region", "year", *names} and len(df) == 240
+    assert df["School enrolment"].notna().sum() == 12 * 17  # and the years before 1998 stay
+    for name in names:
+        want = long[long[key] == name].set_index(["country", "year"])[value]
+        got = df.set_index(["country", "year"])[name].dropna()
+        pd.testing.assert_series_equal(got.sort_index(), want.sort_index(), check_names=False)
+    assert note.startswith(f"{value} held another quantity for each {key}, so the table was read")
+    assert all(name in note for name in names)
+
+
+def test_what_goes_with_a_quantity_goes_with_it():
+    """Codes and units of an indicator are dropped with it, and so are remarks about one number."""
+    long = _indicators("Series Name").assign(**{
+        "Series Code": lambda d: d["Series Name"].map({"GDP per capita": "NY.GDP", "Life expectancy":
+                                                       "SP.DYN", "School enrolment": "SE.SEC"}),
+        "unit": lambda d: d["Series Name"].map({"GDP per capita": "US$", "Life expectancy": "years",
+                                                "School enrolment": "%"}),
+        "iso": lambda d: "C" + d["country"].str[-2:], "source": "World Bank",
+        "flag": np.where(np.random.default_rng(0).random(12 * 57) < 0.1, "p", None)})
+    df, _ = by_quantity(long)
+    assert set(df.columns) == {"country", "region", "year", "iso", "GDP per capita",
+                               "Life expectancy", "School enrolment"} and len(df) == 240
+
+
+def test_years_in_columns_and_indicators_in_rows():
+    long = _indicators("Series Name", effect=3)
+    wide = long.pivot(index=["country", "region", "Series Name"], columns="year", values="value")
+    wide.columns = [f"{y} [YR{y}]" for y in wide.columns]
+    df, _ = by_quantity(longer(wide.reset_index())[0])
+    assert set(df.columns) == {"country", "region", "year", "GDP per capita", "Life expectancy",
+                               "School enrolment"} and len(df) == 240
+
+
+def test_regions_products_and_ages_stay_one_outcome():
+    """One number for each region or product is the normal case, however much they differ in size."""
+    rng = np.random.default_rng(3)
+    level = {"bread": 9.0, "cars": 3.0, "pens": 6.0}
+    for key, value in (("product", "value"), ("item", "price"), ("age_group", "value"),
+                       ("state", "value"), ("category", "sales"), ("sex", "value"),
+                       ("sector", "amount"), ("type", "value"), ("disease", "value")):
+        rows = [(f"town {c}", k, y, np.exp(m + size + rng.normal(0, 0.1)))
+                for c, size in enumerate(rng.normal(0, 0.7, 12)) for k, m in level.items()
+                for y in range(2000, 2015)]
+        df = pd.DataFrame(rows, columns=["place", key, "year", value])
+        same, note = by_quantity(df)
+        assert same is df and note is None, key
+    alike = pd.DataFrame([(k, y, rng.normal(100, 9)) for k in ("food", "rent", "fuel", "beer")
+                          for y in range(1990, 2020)], columns=["item", "year", "value"])
+    units = pd.DataFrame([(f"unit {u}", int(u < 4), t, rng.normal(10 ** (u % 3), 0.1))
+                          for u in range(9) for t in range(20)],
+                         columns=["unit", "treated", "time", "value"])
+    people = pd.DataFrame({"measure": rng.choice(["a", "b"], 300), "value": rng.normal(size=300)})
+    for df in (alike, units, people, _world(), _indicators().drop(columns="indicator")):
+        same, note = by_quantity(df)
+        assert same is df and note is None
+
+
+def test_quantities_that_cannot_be_told_apart_are_mentioned():
+    long = _indicators()
+    two = long.assign(people=np.random.default_rng(0).lognormal(9, 1, len(long)).round(1))
+    same, note = by_quantity(two)
+    assert same is two and "value" in note and "indicator" in note
+    same, note = by_quantity(long, named=["value"])  # whoever names the column wants it as it is
+    assert same is long and "value" in note
+
+
+def test_a_break_in_one_of_several_indicators_is_found():
+    """A fall of life expectancy by 3 years was lost among the numbers for GDP."""
+    out = sweep(_indicators(effect=3), replicas=199)
+    lead = out.findings[0]
+    assert lead.test.target == "Life expectancy" and lead.test.group == "region = East"
+    assert lead.grade in ("moderate", "strong") and lead.test.cutoff == 2004
+    assert sum("one column for each" in n for n in out.notes) == 1
