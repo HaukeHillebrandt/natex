@@ -3,10 +3,17 @@
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.signal import lfilter
 
-from natex.sweep.breaks import refine_jump, refined, row_scanner
+from natex.sweep.breaks import (
+    carried_on,
+    no_surer_than_bins,
+    refine_jump,
+    refined,
+    row_scanner,
+)
 from natex.sweep.columns import build_table
-from natex.sweep.designs import Job, run_job
+from natex.sweep.designs import ROWS, Job, run_job
 
 
 def test_who_differs_from_whom_on_one_day_does_not_blur_the_date():
@@ -27,6 +34,58 @@ def test_where_every_value_is_a_bin_the_scan_has_tried_them_all():
     t = scanner.scan(b.mean(y), rng, replicas=99, rows=y, kinds=("jump",))["jump"]
     assert t.p_value <= 0.01 and np.array_equal(b.start, b.end)
     assert refined(t, x, y, b.start, b.end) is t
+
+
+def test_a_small_jump_can_lie_far_from_the_place_that_describes_it_best():
+    """The rows were asked about three bins on either side and no more, whatever the bins had said.
+    So the 95% interval of a jump of 0.6 standard deviations held its place in 54 of 80 tables."""
+    rng, held = np.random.default_rng(1), 0
+    for _ in range(80):
+        x = rng.uniform(0, 100, 600)
+        y = 0.6 * (x >= 57.3) + rng.normal(size=x.size)
+        scanner, b = row_scanner(x, kinds=("jump",))
+        t = scanner.scan(b.mean(y), rng, replicas=19, rows=y)["jump"]
+        low, high = refined(t, x, y, b.start, b.end).cutoff_ci
+        held += low < 57.3 <= high
+    assert held >= 74
+
+
+def test_a_series_that_carries_on_is_less_sure_of_the_day():
+    """Every day takes after the day before, so that twenty days say less than twenty numbers. The
+    days were taken for independent, and 24 of 40 intervals of a jump held its day."""
+    rng, day, held = np.random.default_rng(1), np.arange(900.0), 0
+    for _ in range(40):
+        y = lfilter([1], [1, -0.6], rng.normal(size=day.size)) + 2 * (day >= 520)
+        scanner, b = row_scanner(day, serial=True, kinds=("jump",))
+        t = scanner.scan(b.mean(y), rng, replicas=19, rows=y)["jump"]
+        low, high = refined(t, day, y, b.start, b.end).cutoff_ci
+        held += low < 520 <= high
+    assert held >= 36
+
+
+def test_where_more_rows_begin_is_no_surer_than_the_bins_say():
+    """From 57.3 on there are 1.4 times as many rows. The exact place was sought beside the best
+    one only, and 31 of 40 intervals held the true one."""
+    rng, held = np.random.default_rng(0), 0
+    for _ in range(40):
+        low = rng.random(3000) < 57.3 / (57.3 + 42.7 * 1.4)
+        x = np.where(low, rng.uniform(0, 57.3, low.size), rng.uniform(57.3, 100, low.size))
+        t = next(t for t in run_job(build_table(pd.DataFrame({"x": x})), Job(
+            "density", "x", (ROWS,), only=("jump",)), rng, replicas=19) if t.kind == "jump")
+        held += t.cutoff_ci[0] < 57.3 <= t.cutoff_ci[1]
+    assert held >= 35
+
+
+def test_what_the_bins_doubt_the_rows_do_not_settle():
+    """Half of the models come from firms, and the other half moves from month to month by chance.
+    Seen from the firms alone the date was sure to a few weeks, and wrong."""
+    edges = np.arange(0.0, 100, 5)
+    assert no_surer_than_bins((31, 33), (29, 35), edges) == (31, 33)
+    assert no_surer_than_bins((31, 33), (19, 55), edges) == (19, 55)
+    assert no_surer_than_bins((11, 62), (19, 55), edges) == (11, 62)
+    left = np.random.default_rng(0).normal(size=4000)
+    assert carried_on(left, 3) == pytest.approx(1, abs=0.1)
+    assert carried_on(lfilter([1], [1, -0.6], left), 3) == pytest.approx(4, abs=0.5)
 
 
 def _shops(rng, days, sales):

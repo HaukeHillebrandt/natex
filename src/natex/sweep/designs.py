@@ -54,6 +54,7 @@ from natex.sweep.breaks import (
     Bins,
     BreakScanner,
     BreakTest,
+    no_surer_than_bins,
     refined,
     row_scanner,
     rows_of_series,
@@ -1286,12 +1287,14 @@ def _to_the_days(t: BreakTest, x: np.ndarray, edges: np.ndarray, season: np.ndar
     return replace(moved, n_left=t.n_left, n_right=t.n_right)
 
 
-def _refine_density(t: BreakTest, x: np.ndarray, width: float) -> BreakTest:
+def _refine_density(t: BreakTest, x: np.ndarray, edges: np.ndarray) -> BreakTest:
     """Move a jump in the density from the bin edge to the exact place between two values.
 
     Likelihood of a constant rate of rows on either side, for every gap between
-    neighbouring values within a bin and a half of the edge.
+    neighbouring values within a bin and a half of the edge. Where the bins are less sure than
+    that, they are right (``no_surer_than_bins``).
     """
+    width = float(edges[1] - edges[0])
     lo, hi = t.cutoff - 2.5 * width, t.cutoff + 2.5 * width
     xs = np.sort(x[(x >= lo) & (x < hi)])
     values = np.unique(xs)
@@ -1313,8 +1316,8 @@ def _refine_density(t: BreakTest, x: np.ndarray, width: float) -> BreakTest:
         return t
     inside = np.flatnonzero(2 * (ll[best] - ll) <= LR_CRIT_95)
     gap = (float(before[best]), float(after[best]))
-    return replace(t, cutoff=gap[1], gap=gap,
-                   cutoff_ci=(float(before[inside[0]]), float(after[inside[-1]])))
+    return replace(t, cutoff=gap[1], gap=gap, cutoff_ci=no_surer_than_bins(
+        (float(before[inside[0]]), float(after[inside[-1]])), t.cutoff_ci, edges[:-1]))
 
 
 def _known(x: float) -> float:
@@ -1704,7 +1707,7 @@ def count_tests(
                                               noise=counted(c.size, what.lot))
         if not timed and job.at is None and tests["jump"].p_value <= REFINE_BELOW:
             tests["jump"] = tests["jump"].each(
-                lambda t: _refine_density(t, x, float(edges[1] - edges[0])))
+                lambda t: _refine_density(t, x, edges))
         for t in tests.values():
             if weeks and unit is None and t.p_value <= REFINE_BELOW:
                 t = _to_the_days(t, x if g is None else x[g], edges, season, use)

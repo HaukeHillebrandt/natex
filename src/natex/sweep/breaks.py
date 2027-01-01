@@ -966,10 +966,24 @@ class BreakScanner:
         )
 
 
+def carried_on(left: np.ndarray, fitted: int) -> float:
+    """How many times as much the average of neighbours scatters as if every value came on its
+    own: days that take after the day before are fewer measurements than they seem. ``left``: what
+    a model with ``fitted`` numbers leaves of the values, in their order."""
+    total = float(left @ left)
+    if total <= 0 or left.size < 3:
+        return 1.0
+    r = float(left[1:] @ left[:-1]) / total + fitted / left.size  # the fit takes that much away
+    r = min(max(r, 0.0), 0.95)
+    return (1 + r) / (1 - r)
+
+
 def refine_jump(
-    x: np.ndarray, y: np.ndarray, c: float, lo: float, hi: float, *, min_rows: int = 3
+    x: np.ndarray, y: np.ndarray, c: float, lo: float, hi: float, *,
+    within: tuple[float, float] = (-np.inf, np.inf), min_rows: int = 3,
 ) -> tuple[float, tuple[float, float], tuple[float, float]]:
-    """Exact position of a jump that the bins only locate to within [lo, hi].
+    """Exact position of a jump that the bins only locate to within [lo, hi]. ``within``: where
+    the best place is taken from, while all of [lo, hi] can belong to the interval.
 
     Least squares over every gap between neighbouring values, after removing the local slope.
     Rows that share a value count through their average: who differs from whom on one day (shops
@@ -984,40 +998,70 @@ def refine_jump(
     w = np.bincount(index).astype(float)
     mean = np.bincount(index, y[near]) / np.maximum(w, 1)
 
-    def line(c: float) -> tuple[float, float]:
-        """Slope of the values around a jump at ``c``, and what is left of their squares."""
+    def line(c: float) -> tuple[float, np.ndarray]:
+        """Slope of the values around a jump at ``c``, and what is left of them."""
         X = np.c_[np.ones(at.size), at - c, at >= c] * np.sqrt(w)[:, None]
         b = np.linalg.lstsq(X, mean * np.sqrt(w), rcond=None)[0]
-        return float(b[1]), float(((mean * np.sqrt(w) - X @ b) ** 2).sum())
+        return float(b[1]), mean * np.sqrt(w) - X @ b
 
     here = (at >= lo) & (at <= hi)
     v, rows = at[here], np.cumsum(w[here])
     k = np.arange(1, v.size)
     k = k[(rows[k - 1] >= min_rows) & (rows[-1] - rows[k - 1] >= min_rows)] if k.size else k
-    if k.size == 0 or v.size <= 2 * min_rows:  # no more values than bins
+    if k.size == 0 or v.size <= 2 * min_rows:
         return nan, (nan, nan), (nan, nan)
     enough = at.size > 10
     r = mean[here] - (line(c)[0] * (v - c) if enough else 0.0)
     r = r - np.average(r, weights=w[here])
     left = np.cumsum(w[here] * r)[k - 1]
     gain = left**2 * rows[-1] / (rows[k - 1] * (rows[-1] - rows[k - 1]))  # squares between sides
-    best = int(gain.argmax())
-    s2 = line(float(v[k[best]]))[1] / (at.size - 3) if enough else (
-        float(w[here] @ r**2) - float(gain[best])) / (v.size - 2)
+    among = (v[k] >= within[0]) & (v[k] <= within[1])
+    best = int(np.where(among, gain, -1.0).argmax())
+    if enough:
+        rest = line(float(v[k[best]]))[1]
+        s2 = float(rest @ rest) / (at.size - 3) * carried_on(rest, 3)
+    else:
+        s2 = (float(w[here] @ r**2) - float(gain[best])) / (v.size - 2)
     inside = np.flatnonzero(gain[best] - gain <= LR_CRIT_95 * max(s2, 1e-300))
     return (float(v[k[best]]), (float(v[k[best] - 1]), float(v[k[best]])),
             (float(v[k[inside[0]] - 1]), float(v[k[inside[-1]]])))
 
 
+def bin_of(start: np.ndarray, x: float) -> int:
+    """The number of the bin that ``x`` lies in."""
+    return int(np.searchsorted(start, x, "right")) - 1
+
+
+def no_surer_than_bins(
+    ci: tuple[float, float], bins: tuple[float, float], start: np.ndarray
+) -> tuple[float, float]:
+    """The interval ``ci`` of a place that rows give, held against the one of the ``bins``.
+
+    Rows tell where in a bin it is. But the bins know of doubt that the rows do not show: a series
+    that carries on, a curve behind it, the scatter of a comparison group. So where the bins go
+    more than one of them further, they are right."""
+    return (bins[0] if bin_of(start, ci[0]) > bin_of(start, bins[0]) + 1 else ci[0],
+            bins[1] if bin_of(start, ci[1]) < bin_of(start, bins[1]) - 1 else ci[1])
+
+
 def refined(t: BreakTest, x: np.ndarray, y: np.ndarray, start: np.ndarray, end: np.ndarray,
             bins: int = 3) -> BreakTest:
-    """``t`` with its cutoff moved from the bin edge to the exact row boundary."""
-    j = int(np.searchsorted(start, t.cutoff))
-    lo, hi = start[max(j - bins, 0)], end[min(j + bins, end.size) - 1]
-    c, gap, ci = refine_jump(x, y, t.cutoff, float(lo), float(hi))
+    """``t`` with its cutoff moved from the bin edge to the exact row boundary.
+
+    That is sought in the next ``bins`` on either side. But a small break can lie far from the
+    place that describes it best, so the interval may hold every place that the bins allow."""
+    early, j, late = (bin_of(start, c) for c in (t.cutoff_ci[0], t.cutoff, t.cutoff_ci[1]))
+    near = max(j - bins, 0), min(j + bins, end.size)
+    first, last = max(min(near[0], early - bins), 0), min(max(near[1], late + bins), end.size)
+    ok = np.isfinite(x) & np.isfinite(y)
+    lo, hi = float(start[first]), float(end[last - 1])
+    if np.unique(x[ok & (x >= lo) & (x <= hi)]).size <= last - first:
+        return t  # no more values than bins: each of them was tried already
+    c, gap, ci = refine_jump(x, y, t.cutoff, lo, hi, within=(
+        float(start[near[0]]), float(end[near[1] - 1])))
     if not np.isfinite(c):
         return t
-    ok = np.isfinite(x) & np.isfinite(y)
+    ci = no_surer_than_bins(ci, t.cutoff_ci, start)
     left = t.n_left + int((x[ok] < c).sum()) - int((x[ok] < t.cutoff).sum())
     return replace(t, cutoff=c, gap=gap, cutoff_ci=(min(ci[0], gap[0]), max(ci[1], gap[1])),
                    n_left=left, n_right=t.n - left)

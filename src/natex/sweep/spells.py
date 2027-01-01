@@ -55,6 +55,8 @@ from natex.sweep.breaks import (
     _Inside,
     _lag,
     autocorrelation,
+    carried_on,
+    no_surer_than_bins,
     tail_p_value,
     untestable,
 )
@@ -1054,14 +1056,18 @@ def exact_ends(t: BreakTest, x: np.ndarray, y: np.ndarray, b: Bins | GroupSeries
     some = np.append(starts[(starts > 0) & (starts < j)], i)
     seen = gains(some, j)
     # the average of every value, as in ``refine_jump``: shops with levels of their own are no doubt
-    around = float((np.diff(total) ** 2 / np.diff(n)).sum())
-    s2 = max((around - float(seen[-1])) / max(values.size - 3, 1), 1e-300)
+    w, mean, on = np.diff(n), np.diff(total) / np.diff(n), (k >= i) & (k < j)
+    level = [np.average(mean[m], weights=w[m]) if m.any() else 0.0 for m in (~on, on)]
+    rest = np.sqrt(w) * (mean - np.where(on, level[1], level[0]))
+    s2 = max(float(rest @ rest) / max(values.size - 3, 1) * carried_on(rest, 2), 1e-300)
     alike = some[(seen[-1] - seen) / s2 <= LR_CRIT_95]
     inside = int(((x >= values[i]) & (x < values[j])).sum())
+    gap = float(values[i - 1]), float(values[i])
+    ci = no_surer_than_bins((float(values[alike.min() - 1]), float(values[alike.max()])),
+                            t.cutoff_ci, b.start)
     return replace(
-        t, cutoff=float(values[i]), end=float(values[j]),
-        gap=(float(values[i - 1]), float(values[i])),
-        cutoff_ci=(float(values[alike.min() - 1]), float(values[alike.max()])),
+        t, cutoff=float(values[i]), end=float(values[j]), gap=gap,
+        cutoff_ci=(min(ci[0], gap[0]), max(ci[1], gap[1])),
         n_left=t.n - inside, n_right=inside)
 
 
