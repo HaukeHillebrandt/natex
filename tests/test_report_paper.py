@@ -12,6 +12,7 @@ import json
 import re
 import shutil
 import sys
+from importlib import resources
 
 import numpy as np
 import pandas as pd
@@ -75,6 +76,11 @@ def test_the_paper_says_what_the_scans_read_of_the_outcome():
     also = _outcome_note(best, [best, config("pay", "aid", ["age"]), config("x", "y", ["pay"])])
     assert "In 2 other configurations of the same run pay was itself scanned" in also
     assert "itself scanned" not in _outcome_note(None, [])
+    # Without a declared outcome the search may have read it, and both drafts called it blind.
+    for draft in ("paper.md.j2", "paper.tex.j2"):
+        text = (resources.files("natex.report") / "templates" / draft).read_text(encoding="utf-8")
+        assert "outcome-blind" not in text
+        assert "An outcome that nobody declared is searched like any other column." in text
 
 
 def test_fmt_helper():
