@@ -185,7 +185,7 @@ def test_a_stretch_of_time_can_be_named_on_the_command_line(tmp_path):
     text = (tmp_path / "o" / "report.md").read_text(encoding="utf-8")
     assert "That is the time named in advance: first lockdown." in text
     f = json.loads((tmp_path / "o" / "s" / "findings.json").read_text(encoding="utf-8"))
-    assert f["findings"][0]["test"]["end"] == pytest.approx(2020.4153, abs=1e-3)
+    assert f["findings"][0]["test"]["end"] == "2020-06-01"
 
 
 def test_an_outcome_can_be_named_so_that_fewer_questions_are_asked(tmp_path):

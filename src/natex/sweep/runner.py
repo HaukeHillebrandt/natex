@@ -32,12 +32,13 @@ import shlex
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import date_in, plain_columns, read_value
+from natex.data.parse import date_in, decimal_year_to_date, plain_columns, read_value
 from natex.data.records import nobody_knows
 from natex.data.shape import longer, stacked
 from natex.jsonutil import jsonable
@@ -81,6 +82,7 @@ from natex.sweep.cuts import (
 )
 from natex.sweep.edges import cutoffs_of, other_edge, rule_words
 from natex.sweep.designs import (
+    COLUMNS,
     KINDS_OF_ROWS,
     LEVEL,
     MOST_GROUPS,
@@ -93,6 +95,7 @@ from natex.sweep.designs import (
     benjamini_hochberg,
     failed_tests,
     groupings,
+    natural,
     natural_points,
     part_of,
     plan,
@@ -106,6 +109,7 @@ from natex.sweep.findings import (
     CURVED,
     FILLED_IN,
     GRADES,
+    NONE,
     RULE,
     SETTLED,
     Finding,
@@ -207,15 +211,23 @@ class SweepResult:
         return [n for n in self.notes if n.startswith((INSTEAD, NO_ANSWER, NOTHING))]
 
     def save(self, folder: str | Path) -> Path:
-        """Write ``tests.csv`` and ``findings.json``."""
+        """Write ``tests.csv`` and ``findings.json``. Places are in the units of the table there,
+        and the numbers that were scanned stand beside them."""
         out = Path(folder)
         out.mkdir(parents=True, exist_ok=True)
-        self.tests.to_csv(out / "tests.csv", index=False)
+        tests = self.tests.copy() if len(self.tests) else pd.DataFrame(columns=[*COLUMNS, "stage"])
+        scanned = [_scanned(self.table, t) for t in tests.to_dict("records")]
+        for k in PLACES:
+            tests[k] = [_in_units(self.table, r, x) for r, x in zip(tests["running"], tests[k])]
+        for k in ("scale", "cutoff", "end"):
+            tests[f"scanned_{k}"] = [s[k] for s in scanned]
+        tests.to_csv(out / "tests.csv", index=False)
         data = {
             "name": self.name, "about": self.about, "rows": self.table.n,
             "tests": int(len(self.tests)), "notes": self.notes,
             "skipped_columns": self.table.skipped,
-            "rules": [{"running": r, "column": c, "cutoffs": v}
+            "rules": [{"running": r, "column": c, "cutoffs": _in_units(self.table, r, v),
+                       "scanned": {"scale": _scale(self.table, r), "cutoffs": v}}
                       for (r, c), v in self.rules.items()],
             "findings": [self.describe(f) for f in self.findings],
         }
@@ -223,14 +235,48 @@ class SweepResult:
                                                       ensure_ascii=False))
         return out
 
-    @staticmethod
-    def describe(f: Finding) -> dict:
+    def describe(self, f: Finding) -> dict:
+        t = f.test.row()
+        places = {k: _in_units(self.table, f.test.running, t[k]) for k in PLACES}
         return {
-            "headline": f.headline, "clear": f.test.clear, "grade": f.grade,
+            "headline": f.headline, "clear": f.test.clear,
+            "grade": f.grade if f.test.clear else NONE,
             "sentence": f.sentence,
-            "assumption": f.assumption, "also": f.also, "test": f.test.row(),
-            "effect": asdict(f.effect), "checks": [asdict(c) for c in f.checks],
+            "assumption": f.assumption, "also": f.also,
+            "test": {**t, **places, "scanned": _scanned(self.table, t)},
+            "effect": asdict(f.effect), "held_out_effect": f.evidence.get("held_out_effect"),
+            "checks": [asdict(c) for c in f.checks],
         }
+
+
+# what a test says about places along its axis
+PLACES = ("cutoff", "cutoff_ci", "gap", "named", "between", "outside", "end")
+
+
+@lru_cache(10_000)
+def _day(x: float) -> str:
+    return decimal_year_to_date(x).date().isoformat()
+
+
+def _in_units(table: ColumnTable, running: str, x):
+    """A place on the scale that is scanned, or several of them, as the table has it: 20,000 and
+    not 4.3, the day and not 2015.4959."""
+    how = table[running].transform if running in table else None
+    if how not in ("date", "log10") or x is None:
+        return x
+    if isinstance(x, (tuple, list)):
+        return type(x)(_in_units(table, running, q) for q in x)
+    return natural(table[running], x) if how == "log10" else _day(x) if np.isfinite(x) else x
+
+
+def _scale(table: ColumnTable, running: str) -> str:
+    """What the scanned numbers along this column are."""
+    how = table[running].transform if running in table else None
+    return {"date": "decimal years", "log10": f"log10 of {running}"}.get(how, "as in the table")
+
+
+def _scanned(table: ColumnTable, t: dict) -> dict:
+    return {"scale": _scale(table, t["running"]), **{k: t[k] for k in PLACES}}
 
 
 # ---------------------------------------------------------------------------------------

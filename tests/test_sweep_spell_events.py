@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.data.parse import dates_to_decimal_years
+from natex.data.parse import dates_to_decimal_years, read_value
 from natex.sweep.again import (
     CLEARER,
     best_story,
@@ -117,7 +117,9 @@ def test_a_change_that_lasts_next_to_one_that_ended():
     assert last.test.outside == ((brief.test.cutoff, brief.test.end),)
     assert last.sentence.endswith("The values from 2020-03-15 to 2020-05-30 are left out: what was "
                                   "different then ended again.")
-    assert out.describe(last)["test"]["outside"] == last.test.outside
+    told = out.describe(last)["test"]
+    assert told["outside"] == (("2020-03-15", "2020-06-01"),)  # up to the first day after it
+    assert told["scanned"]["outside"] == last.test.outside
 
 
 def test_a_change_that_ended_does_not_hide_one_that_lasts():
@@ -511,7 +513,9 @@ def test_the_end_is_in_the_files(everywhere, tmp_path):
     asked = rows[(rows.kind == "spell") & rows.p_value.notna()]
     assert len(asked) and (asked.end > asked.cutoff).all()
     told = json.loads((tmp_path / "findings.json").read_text())["findings"]
-    assert told[0]["test"]["end"] == pytest.approx(everywhere.findings[0].test.end)
+    first = everywhere.findings[0].test
+    assert told[0]["test"]["scanned"]["end"] == pytest.approx(first.end)
+    assert read_value(told[0]["test"]["end"], date=True) == pytest.approx(first.end, abs=1e-6)
 
 
 def test_the_result_does_not_depend_on_the_number_of_workers():

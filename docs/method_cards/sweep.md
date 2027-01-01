@@ -511,7 +511,31 @@ it.
 **In the files.** `findings.json` has every finding with its numbers. `effect.scale` names their
 scale; `effect.levels` and `effect.percent` give them as rows, dollars or percent. `test.counts`
 says what `n` counts, `test.rows` how many rows were used, and `test.named` which place was named.
-`tests.csv` has one line per question. A question that somebody named and that cannot be tested is
+Places (`cutoff`, `cutoff_ci`, `gap`, `named`, `between`, `outside`, `end`) are in the units of the
+table, dates as 2015-07-01. The numbers that were scanned stand under `test.scanned`, with their
+`scale`: decimal years, or `log10 of income`. An answer of no has the grade `none`.
+
+`tests.csv` has one line per question, also if it has no answer:
+
+| Columns | What they say |
+|---|---|
+| `design`, `running`, `target`, `kind` | what was asked: a `jump`, a `kink`, a `spell` that ends again or a `pile` of rows in `target` along `running` |
+| `group`, `unit` | the group, policy or amount it was asked about, and the column of the units that are compared |
+| `cutoff`, `end` | the first value behind the break, and the first one after a spell |
+| `cutoff_ci`, `gap` | the range in which the break may lie; the last value before it and the first one after it |
+| `named`, `label` | the place that was known in advance, and what it is called |
+| `gain`, `p_value` | how much better the break fits than a smooth curve (BIC points), and its p-value after the search for the place |
+| `q_value`, `level` | the p-value corrected for the number of questions, and up to where it is a yes |
+| `p_sharp` | the p-value against the most flexible smooth curve: is the change abrupt? |
+| `rho`, `df` | how alike neighbours are, and how flexible the smooth curve is (0 flat, 1 straight) |
+| `n`, `n_left`, `n_right`, `counts`, `rows` | the size of the test and of its two sides, what these three count, and the rows behind them |
+| `within`, `moved`, `without` | units are only compared at the same value of this column; those that changed together; those that changed at another time |
+| `between`, `outside` | the stretch that was looked at, and stretches inside it that were left out, if the series breaks there as well |
+| `reason` | why there is no answer |
+| `stage` | who chose the place: a `rule` in the table, somebody (`known`), a `natural` one such as zero, the `search`, a second look beside a break (`further`), or another column (`linked`) |
+| `scanned_scale`, `scanned_cutoff`, `scanned_end` | the scale that was scanned, and the places on it |
+
+A question that somebody named and that cannot be tested is
 listed in the report under "no answer", with every condition that fails and what the table has. A
 design that does not fit the axis is replaced ("asked as its instead of rd") or explained. A table in
 which nothing could be tested is reported as that, with the reason, and not as one without a break.

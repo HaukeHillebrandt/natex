@@ -33,6 +33,7 @@ for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
+from natex.sweep.designs import natural  # noqa: E402
 from natex.sweep.findings import Finding  # noqa: E402
 from natex.sweep.runner import SweepResult, sweep  # noqa: E402
 
@@ -366,8 +367,7 @@ PLACES = [*sorted(WORLDS.keys() - set(LATER)), *LATER]
 
 
 def _cutoff(out: SweepResult, f: Finding) -> float:
-    log = out.table[f.test.running].transform == "log10"
-    return 10**f.test.cutoff if log else f.test.cutoff
+    return natural(out.table[f.test.running], f.test.cutoff)
 
 
 def one_table(task: tuple[str, int, int]) -> dict:
