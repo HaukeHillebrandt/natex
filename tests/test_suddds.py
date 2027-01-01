@@ -482,7 +482,8 @@ def test_a_treatment_that_never_changes_is_no_discovery(policy, degree):
 
 
 def test_without_a_column_that_describes_a_group_there_is_no_discovery():
-    df = pd.DataFrame({"time": np.tile(np.arange(10.0), 20), "theta": np.random.default_rng(0).normal(size=200)})
+    df = pd.DataFrame({"time": np.tile(np.arange(10.0), 20),
+                       "theta": np.random.default_rng(0).normal(size=200)})
     spec = DatasetSpec(treatment="theta", outcome=None, forcing=[], covariates=[], time="time")
     res = scan(Dataset(df, spec))
     assert res.discoveries == [] and res.complete
