@@ -389,6 +389,9 @@ def panel_randomization_test(
         if (alone is not None or steps.any()) and (
                 _monte_carlo_p(observed, lambda: largest(still), Q)[0] <= alpha):
             p, note = float("nan"), _FEW_CHANGED if alone is None else _ONE_CHANGED
+            if panel.unit_name is None:  # rows are followed by what describes them
+                note = note.replace("units", "combinations of values")
+                note = note.replace("unit", "combination of values")
     return PanelRandomizationReport(
         p_value=p,
         observed_max_llr=observed,
