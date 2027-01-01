@@ -223,7 +223,8 @@ def corner_slack(x: np.ndarray, y: np.ndarray, at: float, *, exact: bool = False
     _, lines, wide = found
     off = [(abs((a1 - a2) / (b2 - b1) - at), wide / abs(b2 - b1))
            for (_, _, a1, b1), (_, _, a2, b2) in zip(lines, lines[1:]) if b1 != b2]
-    return min(off, default=(0.0, 0.0))[1]
+    far, slack = min(off, default=(0.0, 0.0))
+    return slack if far <= slack else 0.0  # two level lines do not cross there: it is a step
 
 
 def amount_of(x: np.ndarray, y: np.ndarray) -> bool:
