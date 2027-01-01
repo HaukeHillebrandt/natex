@@ -366,7 +366,8 @@ def _freed(
     held = None if held is None else held.among(ok, z, unit)
     if held is None:
         return t, ()
-    rest = t - held.say(t, _surface(z[ok], [8] * z.shape[1], 2, np.zeros((int(ok.sum()), 0))), ok)
+    smooth = _surface(z[ok], [8] * z.shape[1], 2, np.zeros((int(ok.sum()), 0)))
+    rest = t - held.say(t, smooth, ok, unit=unit)
     # the treatment in other words is not older than itself: the checks of the place will tell
     return (t, ()) if rest[ok].var() <= 1e-6 * t[ok].var() else (rest, held.names)
 

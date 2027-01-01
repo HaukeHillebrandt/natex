@@ -189,7 +189,8 @@ def outcome_jump(
         near = np.isfinite(y) & (np.abs(u) < 1)
         held = held.among(near, x[:, None], unit)
     if held is not None and split is None:
-        both = held.say(np.c_[y, t], _design(u[near], "jump", 1)[0], near, 1.0 - np.abs(u[near]))
+        both = held.say(
+            np.c_[y, t], _design(u[near], "jump", 1)[0], near, 1.0 - np.abs(u[near]), unit)
         better = local_fit(x, y - both[:, 0], c, "jump", unit=unit)
         if better.reason is None and np.isfinite(better.robust_p):
             part, fit, constant = both[:, 0], better, held.names

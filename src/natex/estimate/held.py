@@ -56,14 +56,29 @@ class Held:
                     tuple(name for name, u in zip(self.source, use, strict=True) if u))
 
     def say(
-        self, Y: np.ndarray, X: np.ndarray, rows: np.ndarray, weight: np.ndarray | float = 1.0
+        self, Y: np.ndarray, X: np.ndarray, rows: np.ndarray, weight: np.ndarray | float = 1.0,
+        unit: np.ndarray | None = None,
     ) -> np.ndarray:
         """What these columns say about ``Y`` beside ``X``, which has one row for each of
-        ``rows``. The slopes come from ``rows``, the answer is for the whole table."""
-        root = np.sqrt(weight * np.ones(rows.sum()))
-        both = np.c_[X, self.values[rows]] * root[:, None]
-        slopes = np.linalg.lstsq(both, (Y[rows].T * root).T, rcond=1e-9)[0]
-        return self.values @ slopes[X.shape[1]:]
+        ``rows``. The slopes come from ``rows``, the answer is for the whole table.
+
+        Each of ``rows`` (or units) is told by the others alone. Slopes follow the deviations of
+        the rows that they are fitted to and have an error of their own: with them, what is left
+        would scatter too little, and the error of a jump would look smaller than it is.
+        """
+        root, k = np.sqrt(weight * np.ones(rows.sum())), X.shape[1]
+        both = np.c_[X, self.values[rows]]
+        slopes = np.linalg.lstsq((both.T * root).T, (Y[rows].T * root).T, rcond=1e-9)[0]
+        said, rest = self.values @ slopes[k:], Y[rows] - both @ slopes
+        q, r = np.linalg.qr((both.T * root).T)
+        new = np.abs(np.diag(r))[k:] > 1e-9 * np.abs(np.diag(r)).max()  # beside those before
+        own = (q[:, k:][:, new] ** 2).sum(axis=1)  # weight of a row in what is said about it
+        if unit is not None:
+            ids = np.unique(unit[rows], return_inverse=True)[1]
+            own = np.bincount(ids, own)[ids]
+        own = np.minimum(own, 0.5)
+        said[rows] -= (rest.T * own / (1.0 - own)).T
+        return said
 
 
 def as_numbers(columns: pd.DataFrame) -> Held:

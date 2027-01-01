@@ -294,6 +294,27 @@ def test_columns_fixed_before_the_treatment_narrow_the_interval():
     assert inside >= 25 and np.median(narrower) < 0.45 and moved[1] > moved[0] + 5
 
 
+@pytest.mark.parametrize("n_units", [None, 90])
+def test_the_error_of_an_effect_includes_that_of_the_columns_held_constant(n_units):
+    """Eight slopes follow the 90 rows, or units, that they are fitted to: what is left scatters
+    less than it should. The squared error of an effect came out 17% too small."""
+    seen = []
+    for seed in range(150):
+        rng = np.random.default_rng(seed)
+        unit = np.arange(90) if n_units is None else np.repeat(np.arange(n_units), 3)
+        x, W, own = rng.uniform(-1, 1, 90), rng.normal(size=(90, 8)), rng.normal(size=90)
+        rows, X = np.ones(unit.size, dtype=bool), np.c_[np.ones(90), x]
+        label = None if n_units is None else unit
+        held = as_numbers(pd.DataFrame(W[unit])).among(rows, x[unit, None], label)
+        y = (x + W.sum(axis=1) + own)[unit]
+        rest = y - held.say(y, X[unit], rows, unit=label)
+        left = rest - X[unit] @ np.linalg.lstsq(X[unit], rest, rcond=None)[0]
+        both = np.c_[X, W]
+        true = np.linalg.inv(both.T @ both)[1, 1]  # with an own deviation of variance one
+        seen.append((left**2).mean() * 90 / 88 * np.linalg.inv(X.T @ X)[1, 1] / true)
+    assert np.mean(seen) == pytest.approx(1.0, abs=0.05)
+
+
 @pytest.mark.parametrize("groups", [[-1, 70, 101], [-1, 20, 40, 70, 101]])
 def test_an_age_group_does_not_take_the_jump_at_an_age_limit_away(groups):
     """It is only another name for the age, and changes exactly where the rule starts. Held
