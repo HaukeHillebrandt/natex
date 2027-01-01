@@ -188,4 +188,5 @@ def test_a_rising_amount_is_told_once_whether_or_not_a_column_says_who_gets_it(s
         assert f.test.kind == "kink"
         low, high = f.effect.per_unit.interval
         assert f.effect.per_unit.of == "stipend" and low < 0.004 < high
-    assert "treated" in told["both"].test.label and "stipend" in told["both"].test.label
+    assert ("That is exactly where treated switches and stipend changes its slope."
+            in told["both"].sentence)

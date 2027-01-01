@@ -2246,11 +2246,14 @@ def _why_there(table: ColumnTable, rel: Relations, e: Event, pile: bool = False)
     # that a cell is filled in from here on explains a jump of an amount, but attracts nobody
     rule = [k for k in e.rule if not (pile and table[k].transform == "reported")]
     if rule:
-        bends = len(_bending(table, rel, e)) == len(e.rule)
-        one = len(rule) == 1
+        bent = _bending(table, rel, e)
+        bends, one = len(bent) == len(e.rule), len(rule) == 1
         if all(table[k].transform == "reported" for k in rule):
             return (f"the rows that report {' and '.join(table[k].source for k in rule[:3])} begin "
                     "or end exactly there")
+        if bent and not bends:  # a yes/no column, and an amount that starts to rise there
+            return " and ".join(f"{k} {'changes its slope' if k in bent else 'switches'}"
+                                for k in rule[:3]) + " exactly there"
         return " and ".join(rule[:3]) + (
             (" changes its slope" if one else " change their slope") if bends else
             (" switches" if one else " switch")) + " exactly there"
