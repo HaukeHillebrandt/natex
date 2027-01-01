@@ -101,19 +101,20 @@ def test_good_and_bad_years_of_all_hide_who_moved():
     assert f.effect.estimate == pytest.approx(5.0, abs=1.2)
 
 
-def _recounted(share: float, seed: int = 0) -> pd.DataFrame:
+def _recounted(share: float, seed: int = 0, own: float = 5.0) -> pd.DataFrame:
     """Many states are counted in another way from 1985 on, and S00 changes most."""
     rng = np.random.default_rng(seed)
     y = 50 + rng.normal(0, 0.5, (30, 30)) + rng.normal(0, 2, 30)[:, None]
     after = np.arange(30) >= 15
     moved = rng.permutation(np.arange(1, 30))[:round(share * 29)]
     y[moved] += (rng.choice([-1, 1], moved.size) * rng.uniform(1.5, 3.5, moved.size))[:, None] * after
-    y[0] -= 5 * after
+    y[0] -= own * after
     return _long(y)
 
 
-def test_a_date_at_which_many_others_jump_up_and_down_is_no_news_of_one():
-    f = _examined(_recounted(0.5))
+@pytest.mark.parametrize("own", [5.0, 12.0])  # by more than all others, or by far more
+def test_a_date_at_which_many_others_jump_up_and_down_is_no_news_of_one(own):
+    f = _examined(_recounted(0.5, own=own))
     calm = _check(f, "others stay calm")
     assert calm.passed is False and calm.decisive and f.grade == "weak"
     assert "of 29 other groups jump at that moment as well, some up and some down" in calm.detail

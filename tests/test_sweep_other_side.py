@@ -11,7 +11,7 @@ import pytest
 
 from natex.sweep.columns import build_table
 from natex.sweep.designs import Job, run_job
-from natex.sweep.runner import Event, _told_by, _without_shadows, sweep
+from natex.sweep.runner import Event, _told_by, sweep
 
 GRADES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
 
@@ -53,23 +53,17 @@ def test_a_break_at_the_same_place_is_still_one():
                     np.random.default_rng(0))
 
 
-def test_close_to_the_limit_it_does_not_hang_on_luck():
-    """The last of a hundred random series decided whether a break was told or dropped."""
-    rng = np.random.default_rng(5)
-    df = pd.DataFrame([(2000 + y, f"T{i}", rng.normal(0, 1) + 9 * (i == 0 and y >= 10)
-                        + 1.35 * (i == 1 and y >= 10)) for i in range(8) for y in range(20)],
-                      columns=["year", "town", "score"])
-    table = build_table(df)
-
-    def ask(i: int, s: int):
-        job = Job("did", "year", ("score",), group=f"town = T{i}", at=2010.0)
-        t = next(t for t in run_job(table, job, np.random.default_rng(s), replicas=199)
-                 if t.kind == "jump")
-        return replace(t, q_value=0.001)
-
-    kept = [len(_without_shadows(table, [Event(a, [a]), Event(b, [b])], np.random.default_rng(s))[0])
-            for s in range(12) for a, b in [(ask(0, 0), replace(ask(1, 0), cutoff_ci=(2010., 2010.)))]]
-    assert len(set(kept)) == 1, kept
+def test_close_to_the_limit_more_random_series_decide(monkeypatch):
+    """With a hundred of them p = 0.05 is 0.03 in one run and 0.07 in the next."""
+    runner = importlib.import_module("natex.sweep.runner")
+    table = build_table(_towns().drop(columns="part"))
+    job = Job("did", "year", ("rate",), group="town = T00", at=1995.0)
+    t = run_job(table, job, np.random.default_rng(0), replicas=99)[0]
+    for few, many, gone in ((0.06, 0.04, False), (0.04, 0.06, True), (0.4, 0.04, True)):
+        monkeypatch.setattr(runner, "_ask_at", lambda table, t, rng, replicas=199, **_: replace(
+            t, p_value=few if replicas < 200 else many))
+        assert runner._gone_without(table, replace(t, group="town = T01"), t,
+                                    np.random.default_rng(0)) == gone
 
 
 def _towns(seed: int = 1) -> pd.DataFrame:

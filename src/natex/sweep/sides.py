@@ -26,8 +26,8 @@ MOVED = 0.05  # p-value up to which a side breaks when it is looked at alone
 CALM = 0.25  # the others do nothing if they change by less than this share of the gap,
 SURELY = 0.5  # and certainly by less than that
 MANY = 0.2  # of the other groups have their largest jump at this date
-RESTLESS = 0.01  # p-value of so many at one date
-LARGE = 0.25  # jumps of other groups count from this share of the gap on
+RESTLESS = 0.001  # p-value of so many at one date
+LARGE = 0.1  # jumps of other groups count from this share of the gap on
 FEWEST = 8  # dates to compare with
 
 
