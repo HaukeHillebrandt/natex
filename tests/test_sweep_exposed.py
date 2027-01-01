@@ -16,6 +16,7 @@ from natex.sweep.exposed import (
     _Case,
     _in_thirds,
     _reader,
+    _told_step,
     dose_of,
     examine_exposure,
     side_by_side,
@@ -23,6 +24,7 @@ from natex.sweep.exposed import (
     told_once,
 )
 from natex.sweep.exposure import slopes_of
+from natex.sweep.findings import Effect
 from natex.sweep.runner import sweep
 
 
@@ -179,6 +181,18 @@ def test_a_share_in_points_and_an_amount_in_logs(rng):
                     r"strike that is [\d.]+ points higher than before \(95% interval \+[\d.]+ to "
                     r"\+[\d.]+ points\): [+−][\d.]+ points instead of", f.sentence), f.sentence
     assert "in percent, too" not in checks(f)
+
+
+@pytest.mark.parametrize("before, after, kind, words", [
+    (0.994, 2.09, "jump", ("0.99x", "2.1x")), (0.994, 1.19, "jump", ("−0.6%", "+19%")),
+    (1.05, 2.4, "kink", ("1.1x per year", "2.4x per year"))])
+def test_two_slopes_are_told_in_the_same_form(rng, before, after, kind, words):
+    price = build_table(pd.DataFrame({"price": 10 ** rng.normal(3, 1, 300),
+                                      "other": rng.normal(size=300)}))["price"]
+    left, right = np.log10(before), np.log10(after)
+    e = Effect(right - left, 0.01, (right - left - 0.02, right - left + 0.02), left, right)
+    told = _told_step(price, e, kind, "per year")
+    assert (told.left, told.right) == words
 
 
 def test_a_bend_is_told_by_what_a_step_adds_every_year(rng):

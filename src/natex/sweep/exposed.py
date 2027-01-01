@@ -785,10 +785,18 @@ def _size_of(v: Variable, d: float) -> str:
         " less", " lower")
 
 
+def _two_slopes(v: Variable, a: float, b: float) -> tuple[str, str]:
+    """Both in the same form: −0.6% and +19%, or 0.99x and 2.1x."""
+    base = logs_of(v)
+    if base is not None and max(base**a, base**b) >= 2:
+        return tuple(_factors(base**a, base**b))
+    return _slopes(v, a, b)
+
+
 def _told_step(v: Variable, e: Effect, kind: str, per: str) -> Told:
     """A change of a slope in words, for one step of the amount."""
     if kind == "kink":
-        left, right = _slopes(v, e.left, e.right)
+        left, right = _two_slopes(v, e.left, e.right)
         low, high = (_steepness(v, e.left + q) for q in e.ci)
         return Told(f"{left} {per}", f"{right} {per}", f"{right} instead of {left} {per}", low,
                     f"{high} {per}", f"{low} to {high}", of="second slope", note=log_note(v).strip())
@@ -800,7 +808,7 @@ def _told_step(v: Variable, e: Effect, kind: str, per: str) -> Told:
     else:
         interval = " to ".join(map(format_number, e.ci))
     known = np.isfinite(e.left)
-    left, right = _slopes(v, e.left, e.right) if known else ("", "")
+    left, right = _two_slopes(v, e.left, e.right) if known else ("", "")
     return Told(left, right, _more(v, e.estimate), *(_more(v, q) for q in e.ci),
                 interval if np.isfinite(e.ci).all() else "not known", note=log_note(v).strip())
 
