@@ -57,7 +57,7 @@ def _others(r, group):
     (_people().assign(asked=pd.date_range("2015-01-01", periods=400)), "region = North")])
 def test_every_question_is_about_the_group_that_was_named(df, group):
     r = sweep(df, groups=[group], **ASK)
-    group = r.only["groups"][0] if group in r.table else next(v.key for v in r.table.combined)
+    group = group if group in r.table else next(v.key for v in r.table.combined)
     others = _others(r, group)
     assert r.asked and not len(others), others[["design", "running", "target", "group"]]
     assert len(_others(sweep(df, **ASK), group))  # there is more to ask

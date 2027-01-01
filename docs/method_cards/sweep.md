@@ -24,8 +24,8 @@ paying that price honestly. Whoever knows the outcome can name it with `--outcom
 questions about it are asked then, so the price falls by a factor of ten or more, and a
 smaller effect becomes visible. All other columns are still tested at the place that is found.
 Whoever names a group or a treatment with `--group` gets only questions about it: whether it
-changes itself, what happens in its rows and not in the others, and, if all rows get it from some
-value or date on, what changes there.
+changes itself, what happens in its rows (if the others do the same, it is told as a break of all
+rows), and, if all rows get it from some value or date on, what changes there.
 
 ## What is asked
 
