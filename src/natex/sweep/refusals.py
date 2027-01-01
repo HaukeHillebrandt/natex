@@ -32,7 +32,7 @@ from natex.sweep.designs import (
     count_edges,
     failed_tests,
 )
-from natex.sweep.did import DID_BINS, MIN_GROUP, group_series
+from natex.sweep.did import DID_BINS, MIN_GROUP, SHARED, group_series, rows_beside
 from natex.sweep.dose import KINDS_ONLY, only_kinds, unit_of
 from natex.sweep.exposure import amounts, missing, no_amount, tied
 from natex.sweep.feasts import FEASTS
@@ -421,24 +421,24 @@ def _group(table: ColumnTable, t: Test) -> list[str]:
     x, on = r.values[ok], g.values[ok] == 1
     periods, at = np.unique(x, return_inverse=True)
     crowded = periods.size > DID_BINS  # several dates are one period then, with three rows each
+    panel = table.periods(r.key)
     out = []
     for n, what, more in ((on.sum(), rows, f"with {g.key}"), ((~on).sum(), f"other {rows}", "")):
-        out += _few(int(n), what, more, 30 if crowded else MIN_GROUP)
+        out += _few(int(n), what, more, 30 if crowded else SHARED if panel else MIN_GROUP)
     own, rest = (np.bincount(at[side], minlength=periods.size) for side in (on, ~on))
     small = np.minimum(own, rest)
     whose = f"{rows} with {g.key}" if (own <= rest).all() else f"other {rows}" if (
         rest <= own).all() else f"{rows} of the smaller side"
     series = group_series(x, y[ok], g.values[ok], split=None if not np.isfinite(t.named) else (
-        t.named, t.end) if t.kind == SPELL else t.named)
+        t.named, t.end) if t.kind == SPELL else t.named, panel=panel)
     if series is not None:
         periods, small = series.start, np.minimum(series.n_treated, series.n_control)
     elif crowded:
         small = own if own.sum() <= rest.sum() else rest
     periods, small = periods[small > 0], small[small > 0]
     if series is None and not crowded:
-        out += _few(periods.size, "periods", f"with {rows} of both sides", 10)
-    return out + _beside(r, t, periods, small, whose, "periods",
-                         least=int(np.clip(0.08 * small.sum(), 6, 25)))
+        out += _few(periods.size, "periods", f"with {rows} of both sides", SHARED)
+    return out + _beside(r, t, periods, small, whose, "periods", least=rows_beside(small))
 
 
 def _amount(table: ColumnTable, t: Test) -> list[str]:

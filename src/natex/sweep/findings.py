@@ -59,6 +59,7 @@ from natex.sweep.designs import (
     without_season,
 )
 from natex.sweep.did import (
+    BESIDE,
     AdoptionEffect,
     GroupSeries,
     adoption_effect,
@@ -1449,7 +1450,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     """One group leaves the path of all others."""
     v, g = table.along(r.key, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
     x, y, flag, c, panel = r.values, v.values, g.values, t.cutoff, table.periods(r.key)
-    s = group_series(x, y, flag, split=borders(t, c), panel=panel)
+    s = group_series(x, y, flag, split=borders(t, c), panel=panel, shared=2 * BESIDE)
     if s is None:
         raise ValueError("too few rows of the group or of the others next to the break")
     drift = t.df > 0

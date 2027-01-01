@@ -199,6 +199,20 @@ def test_too_small_groups_are_refused_with_a_reason():
     assert np.isnan(out.tests["jump"].p_value) and out.tests["jump"].reason
 
 
+def test_one_row_per_period_is_enough_for_a_unit_of_a_panel():
+    """Twelve years of one town are twelve rows: as many periods as anybody else has."""
+    t, unit = (a.ravel().astype(float) for a in np.meshgrid(np.arange(12), np.arange(15)))
+    y = unit + np.random.default_rng(1).normal(0, 1, t.size) + 8 * ((unit == 4) & (t >= 8))
+    ask = dict(kinds=("jump",), replicas=199)
+    found = group_break(t, y, unit == 4, np.random.default_rng(0), panel=True, **ask).tests["jump"]
+    assert found.p_value < 0.01 and found.cutoff == 8  # four years are left from there on
+    loose = group_break(t, y, unit == 4, np.random.default_rng(0), **ask).tests["jump"]
+    assert np.isnan(loose.p_value) and "fewer than 16 rows" in loose.reason
+    short = group_break(t, np.where(t < 9, y, np.nan), unit == 4, np.random.default_rng(0),
+                        panel=True, **ask).tests["jump"]
+    assert np.isnan(short.p_value) and "fewer than 10 periods in common" in short.reason
+
+
 def test_textbook_did_is_found_from_the_policy_column():
     df = _panel()
     r = adoption_effect(df["unit"], df["year"], df["policy"], df["y"], np.random.default_rng(0))

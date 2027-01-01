@@ -43,7 +43,7 @@ reason. `designs.plan` then writes down every question:
 | `rd` | Does y jump or bend at some value of a measured variable x? | rows on the other side of the value |
 | `within` | Does y jump or bend at some value of a measured variable x in one of the groups of a column (one region, the insured or the uninsured)? | rows of the same group on the other side of the value, then all other rows at the same value |
 | `its` | Does y jump or bend at some date? | the time before |
-| `did` | Does the gap between one group and all others jump or bend at some date? | all other groups |
+| `did` | Does the gap between one group and all others jump or bend at some date? A single unit with one row per period needs ten periods, four of them on either side of the date. | all other groups |
 | `subset` | Do some of the units (states, firms, products) change together at some date, while the others do not? Nobody has to say which. | the units that did not |
 | `exposure` | Does y depend more, or less, on an amount from some date on: pay on the share of low wages in a county, the price of a flat on its size? | rows or units with less of the amount |
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while? Three periods are enough. | units that never switch or switch later |
@@ -379,7 +379,9 @@ not enough: its null data have the one break and a smooth curve. Only if both ar
 breaks told. Then `again` looks on both sides of every break for further ones, until nothing new
 turns up, with false alarms kept at 5% as in every other family. Each break is measured with the
 rows between its two neighbours and nothing else, and the report says so: what lies beyond the
-next break would be measured against the wrong level. A place that a rule or a person fixed in
+next break would be measured against the wrong level. If a group is then where it was before, as
+far as the data can tell, it has changed for a while only: its two breaks are told as one temporary
+change, however long it lasted. A place that a rule or a person fixed in
 advance is asked about once more among the same rows. Three steps up in a row, evenly spaced, look
 like a straight line and are not found.
 
