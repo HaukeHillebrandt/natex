@@ -267,6 +267,10 @@ def pool(
     t = numbers(frame, treatment)
     usable = [d for d in designs if d.treatment == treatment and d.status in USABLE]
     cuts, not_used = _together(usable or designs[:1], t)
+    blind = frame.drop(columns=outcomes)
+    if len(cuts) > 1:
+        cuts, coarse = _at_one_level(cuts, blind, unit, t, rng)
+        not_used |= coarse
     axes = {_key(d): _axis(d) for d in cuts}
     first = axes[_key(cuts[0])]
 
@@ -276,8 +280,8 @@ def pool(
                 if c not in {treatment, unit, *outcomes, *ignored}
                 and (c in running or not _names_rows(frame[c]))
                 and in_other_words(frame[c], frame[treatment], treatment) is None]
-    same = units(groupings(ColumnTable(len(frame), [], {}, []), frame.drop(columns=outcomes), t,
-                           unit), t, [a.values for a in axes.values()])
+    same = units(groupings(ColumnTable(len(frame), [], {}, []), blind, t, unit), t,
+                 [a.values for a in axes.values()])
     by_rule = {c: _short(d) for d in cuts for c in _by_rule(
         d, frame[[c for c in recorded if c not in running]])}
     some = slice(None, None, 1 + len(frame) // MOST_ROWS)  # enough to recognize a formula
@@ -303,8 +307,7 @@ def pool(
     known &= np.all([np.isfinite(a.values) for a in space], axis=0)
     rows = np.flatnonzero(known)
     for axis in axes.values():  # the same people may repeat along one axis and not along another
-        rows = rows[one_row_each(frame.iloc[rows].drop(columns=outcomes), unit, t[rows],
-                                 axis.values[rows], rng)]
+        rows = rows[one_row_each(blind.iloc[rows], unit, t[rows], axis.values[rows], rng)]
     if rows.size > MOST_ROWS:
         rows = np.sort(rng.choice(rows, MOST_ROWS, replace=False))
 
@@ -421,6 +424,26 @@ def _together(designs: list[Design], t: np.ndarray) -> tuple[list[Design], dict[
         else:
             not_used[d.where] = why
     return used, not_used
+
+
+def _at_one_level(
+    cuts: list[Design], frame: pd.DataFrame, unit: str | None, t: np.ndarray,
+    rng: np.random.Generator,
+) -> tuple[list[Design], dict[str, str]]:
+    """The cutoffs at which about as many rows count as at the best of them, and why not the
+    others. At a cutoff in the size of a school its pupils are one observation; every row is used
+    once, so a cutoff in their own scores would be left with one pupil per school."""
+    axes = [_axis(d).values for d in cuts]
+    rows = np.flatnonzero(np.isfinite(t) & np.all([np.isfinite(x) for x in axes], axis=0))
+    count = [one_row_each(frame.iloc[rows], unit, t[rows], x[rows], rng).size for x in axes]
+    kept, not_used = [], {}
+    for d, n in zip(cuts, count, strict=True):
+        if n >= (1 - MOST_GAPS) * max(count):
+            kept.append(d)
+        else:
+            not_used[d.where] = (f"rows with the same {listed(d.running)} are one observation "
+                                 f"there, so only {n:,} of {rows.size:,} would count")
+    return kept, not_used
 
 
 def _level(t: np.ndarray, x: np.ndarray) -> np.ndarray:

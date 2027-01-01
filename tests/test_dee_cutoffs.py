@@ -29,15 +29,19 @@ def table(n=2000):
                          "income": grant + u + rng.normal(size=n)})
 
 
-def pooled(frame, cutoff=0.2, interval=(0.2, 0.2), also=(), others=("score", "distance")):
-    """The pool of one cutoff in the score, as the search hands it over."""
-    x = frame["score"].to_numpy(dtype=float)
-    design = SimpleNamespace(
-        treatment="grant", running=["score"], where=f"score = {cutoff:g}", status="credible",
+def found(frame, column="score", cutoff=0.2, interval=None, also=()):
+    """A usable cutoff, as the search hands it over."""
+    x = frame[column].to_numpy(dtype=float)
+    return SimpleNamespace(
+        treatment="grant", running=[column], where=f"{column} = {cutoff:g}", status="credible",
         yes_no=True, also_changes=[{"column": c} for c in also], outcomes=[],
-        boundary=SimpleNamespace(position=x, cutoff=cutoff, interval=interval,
-                                 running=(Variable("score", "score", "numeric", x),)))
-    return pool(frame, [design], others=others, outcomes=["income"], rng=np.random.default_rng(0))
+        boundary=SimpleNamespace(position=x, cutoff=cutoff, interval=interval or (cutoff, cutoff),
+                                 running=(Variable(column, column, "numeric", x),)))
+
+
+def pooled(frame, *designs, others=("score", "distance")):
+    return pool(frame, list(designs) or [found(frame)], others=others, outcomes=["income"],
+                rng=np.random.default_rng(0))
 
 
 def test_a_column_may_have_the_name_of_the_position():
@@ -48,9 +52,9 @@ def test_a_column_may_have_the_name_of_the_position():
     assert np.array_equal(p.data.Z, frame[p.axes].to_numpy())
 
 
-@pytest.mark.parametrize("found", [
+@pytest.mark.parametrize("where", [
     {}, {"cutoff": 0.19, "interval": (0.17, 0.23)}, {"cutoff": 0.21, "interval": (0.18, 0.22)}])
-def test_what_only_states_the_rule_is_not_compared(found):
+def test_what_only_states_the_rule_is_not_compared(where):
     """Before: 8 of 8 places left out because "eligible jumps, too". The search finds the cutoff
     of a rule with exceptions a few rows off."""
     frame = table()
@@ -60,7 +64,8 @@ def test_what_only_states_the_rule_is_not_compared(found):
     frame["grade"] = np.select([score >= 1, score >= 0.2, score >= -0.6], ["A", "B", "C"], "D")
     frame["log score"] = np.log(score + 9).round(6)
     frame["trait"] = 0.9 * score + 0.1 * np.random.default_rng(4).normal(size=len(score))
-    p = pooled(frame, also=["eligible", "told", "grade"], others=["score", "log score"], **found)
+    p = pooled(frame, found(frame, also=["eligible", "told", "grade"], **where),
+               others=["score", "log score"])
     assert p.by_rule == {"eligible": p.where, "told": p.where, "grade": p.where}
     assert p.recorded == ["score", "distance", "trait"] == p.alike and p.moved == []
     assert p.also == [(p.where, [])]
@@ -88,3 +93,21 @@ def test_a_trait_of_a_person_does_not_follow_from_a_score_that_hardly_moves():
     frame["score"] += np.random.default_rng(6).normal(size=3000) * 1e-4
     p = pooled(frame)
     assert "sex" in p.recorded and p.data.n == 600
+
+
+@pytest.mark.parametrize("best", ["score", "size"])
+def test_a_cutoff_between_schools_does_not_cost_the_pupils(best):
+    """All pupils of a school lie at one size, so they are one observation there. With both
+    cutoffs 140 of 6,000 rows were left, and no place had a clear jump."""
+    frame, rng = table(6000), np.random.default_rng(7)
+    sizes = np.exp(rng.normal(6, 0.5, 150)).round()
+    frame["size"] = sizes[rng.integers(0, 150, len(frame))]
+    designs = [found(frame), found(frame, "size", 400)]
+    p = pooled(frame, *designs[::1 if best == "score" else -1], others=["score", "size"])
+    assert [d.where for d in p.designs] == ["score = 0.2"] and p.data.n == 6000
+    assert p.axes == ["score", "size"] and p.places("grant").n_places >= 3
+    left = len(np.unique(frame["size"]))
+    assert p.not_used == {"size = 400": "rows with the same size are one observation there, so only "
+                                        f"{left} of 6,000 would count"}
+    both = pooled(frame, *designs[1:], others=["score", "size"])
+    assert both.data.n == left  # alone it is used, with what it has

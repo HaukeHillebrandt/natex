@@ -592,6 +592,9 @@ def test_a_cutoff_that_few_rows_report_is_not_used():
     r, _ = _run(df, given, treatment="grant", outcomes=["income"])
     assert r.diagnostics["cutoffs"] == ["score = 1"]
     assert r.diagnostics["not_used"] == {"age = 0": "33% of the rows do not report age"}
+    # the page shows the caveats; before, the reason was in the file alone
+    assert ("The cutoff age = 0 is not used: 33% of the rows do not report age."
+            in r.diagnostics["caveats"])
 
 
 def test_a_treatment_with_many_values_is_left_alone():

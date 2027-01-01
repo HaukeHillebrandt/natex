@@ -138,6 +138,8 @@ def run_dee(
     diagnostics |= {"treatment": treatment, "cutoffs": [d.where for d in p.designs],
                     "not_used": p.not_used, "places_along": divided[0], "alike_in": p.alike,
                     "left_out": p.moved, "only_tell_the_side": p.by_rule}
+    diagnostics["caveats"] += [f"The cutoff {at} is not used: {why}."
+                               for at, why in p.not_used.items()]
     share, why = p.comparable(fam_rng)
     key_numbers["share_comparable"] = share
     if why is not None:
