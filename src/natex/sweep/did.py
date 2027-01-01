@@ -819,6 +819,19 @@ class AdoptionEffect:
     # and goes: start, first period without it again (inf: none), and in how many units
     repeated: int = 0  # units in which it applies more than once
     level: float = float("nan")  # the average outcome while it is in force
+    start: tuple[float, float] = (float("nan"), float("nan"))  # the effect in the first period in
+    # force, and its error
+    later: tuple[float, float] = (float("nan"), float("nan"))  # the same for all later ones
+    levels: tuple[float, float] = (float("nan"), float("nan"))  # the average outcome in these two
+    differ_p: float = float("nan")  # the p-value of the difference between the two effects, among
+    # the units that were seen in both
+
+    @property
+    def fades(self) -> bool:
+        """Is there an effect in the first period, and clearly less than half of it later on?"""
+        first, later = self.start[0], self.later[0]
+        return bool(self.differ_p <= 0.05 and later * np.sign(first) < 0.5 * abs(first)
+                    and first * self.estimate > 0)
 
 
 def _no_adoption(reason: str) -> AdoptionEffect:
@@ -1155,6 +1168,26 @@ def adoption_effect(
             m = part & (since == e) & np.isfinite(gap)
             effect[m] = np.average(gap[m], weights=weight[m])
 
+    def first_and_later(since: np.ndarray, seen: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The first period after a start, and those after it. Where the period before is missing
+        nobody knows whether it is the first one."""
+        sure = np.zeros(seen.shape, dtype=bool)
+        sure[..., 1:] = seen[..., :-1]
+        return (since == 0) & sure, since > 0
+
+    def by_age(gap: np.ndarray, live: np.ndarray, since: np.ndarray, seen: np.ndarray
+               ) -> np.ndarray:
+        """The effect in the first period in force, that in all later ones, and by how much the
+        two differ among units that were seen in both."""
+        ok = np.isfinite(gap) & live
+        filled = np.where(ok, gap, 0.0)
+        cells = [weight * (ok & m) for m in first_and_later(since, seen)]
+        both = np.all([c.any(axis=-1) for c in cells], axis=0)[..., None]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            start, later, same, after = ((filled * c).sum(axis=(-2, -1)) / c.sum(axis=(-2, -1))
+                                         for c in (*cells, *(c * both for c in cells)))
+        return np.stack([start, later, same - after])
+
     # Hand the whole adoption histories to other units that were there at the right time
     own = np.flatnonzero(treated)
     enter, last = seen.argmax(axis=1), periods.size - 1 - seen[:, ::-1].argmax(axis=1)
@@ -1176,6 +1209,7 @@ def adoption_effect(
     none = np.zeros((1, periods.size), dtype=bool)  # the last line: a unit without a history
     no_comparison, in_force, started = (np.r_[x, none] for x in (spared, live, later))
     enters, leaves, clock = np.append(enter, 0), np.append(last, periods.size), np.r_[k, index[None]]
+    age = np.r_[since, index[None]]
 
     def parts(given: np.ndarray):
         """Some lines of ``given`` at a time, with the cells of every unit that are no comparison,
@@ -1193,13 +1227,14 @@ def adoption_effect(
         return a[np.isfinite(a)]
 
     def chance(given: np.ndarray) -> list[np.ndarray]:
-        """The same without its effect, and slopes before it: an effect is no drift of others."""
+        """The same without its effect, slopes before it (an effect is no drift of others), and how
+        much of the effect there is in the first period and later."""
         fits, clean = [], Y - effect
         for g, apart, on, use in parts(given):
-            c, usual, rest = change(clean, apart, on, use)
-            rest = before(clean, rest, started[g], use)
-            fits.append(np.stack([c, drift(rest, clock[g], started[g], on, use)[0]])
-                        * as_restless(usual))
+            c, usual, gap = change(clean, apart, on, use)
+            rest = before(clean, gap, started[g], use)
+            fits.append(np.stack([c, drift(rest, clock[g], started[g], on, use)[0],
+                                  *by_age(gap, on, age[g], use)]) * as_restless(usual))
         return [x[np.isfinite(x)] for x in np.concatenate(fits, axis=1)]
 
     def rank(others: np.ndarray, own: float) -> float:
@@ -1217,10 +1252,14 @@ def adoption_effect(
     placebo = changes(given) if len(given) else np.zeros(0)
     if placebo.size < 9:
         return _no_adoption("too few units to re-assign the policy")
-    noise, slopes = chance(given)
+    noise, slopes, *ages = chance(given)
     se, p = float(np.sqrt(np.mean(noise**2))), p_value(placebo)
     pre_p = rank(slopes, slope) if np.isfinite(slope) and slopes.size >= 9 else float("nan")
     left = most - permutations if ways is None else len(ways) - permutations
+    *parts_of_it, less = by_age(gap, live, since, seen)
+    start, afterwards = ((float(x), float(np.sqrt(np.mean(a**2))) if a.size >= 9 else float("nan"))
+                         for x, a in zip(parts_of_it, ages, strict=False))
+    differ_p = rank(ages[2], less) if np.isfinite(less) and ages[2].size >= 9 else float("nan")
     close, drifts = (left > 0 and x < MATTERS for x in (p, pre_p))
     if close or drifts:
         given = ways[permutations:] if ways is not None else _exchanged(could, own, left, rng)
@@ -1285,4 +1324,7 @@ def adoption_effect(
         stretches=_stretches(live[treated], periods) if often else np.zeros((0, 3)),
         repeated=int(back[~drop].sum()) if often else 0,
         level=float(np.average(Y[live & seen], weights=weight[live & seen])),
+        start=start, later=afterwards, differ_p=differ_p,
+        levels=tuple(float(np.average(Y[m], weights=weight[m])) if m.any() else float("nan")
+                     for m in (live & seen & m for m in first_and_later(since, seen))),
     )

@@ -345,6 +345,23 @@ def test_a_pile_is_told_in_rows_and_compared_with_other_places():
         assert {c.name: c.passed for c in f.checks}["placebo places"] is True
 
 
+def test_one_maker_who_lists_a_machine_in_many_sizes_is_no_pile():
+    """Of 143 chillers 34 were hardly wider than 2.2 m, but 24 of these rows were two machines in
+    many sizes. If many makers build one of that width it is a pile, whoever they are."""
+    rng = np.random.default_rng(0)
+    width = np.r_[rng.lognormal(np.log(2.4), 0.3, 400).round(2), np.full(40, 2.0)]
+    usual = rng.integers(0, 80, 400)
+    for more, passed in ((np.full(40, 7), False), (np.arange(40), True), (None, None)):
+        maker = rng.integers(0, 4, 440) if more is None else np.r_[usual, more]
+        df = pd.DataFrame({"width": width, "maker": [f"Maker {i}" for i in maker],
+                           "power": rng.normal(size=440)})
+        out = sweep(df, rng=np.random.default_rng(0), replicas=199, designs=["density"])
+        f = next(f for f in out.findings if f.test.kind == "pile")
+        votes = [c.passed for c in f.checks if c.name == "no single group"]
+        assert votes == ([] if passed is None else [passed])  # of 110 rows each nobody asks
+        assert f.headline == "Rows pile up at width = 2"
+
+
 def test_rows_can_be_called_by_their_name():
     rng = np.random.default_rng(5)
     x = rng.uniform(0, 10, 3000)

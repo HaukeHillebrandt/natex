@@ -125,6 +125,8 @@ class Variable:
     members: tuple[str, ...] = ()  # the units or categories that were put together to this group
     without: tuple[str, ...] = ()  # those that are neither in it nor compared with it
     levelled: bool = False  # the usual level of every unit is taken out, see ``_follow``
+    rows: int = 0  # that stand behind the values, where those of one event count for less
+    once: str | None = None  # 1 in the first of the periods that this yes/no column marks
 
     @property
     def n(self) -> int:
@@ -496,14 +498,19 @@ class ColumnTable:
 
     def blank(self, key: str, rows: np.ndarray) -> ColumnTable:
         """The same table with variable ``key`` missing in ``rows``."""
+        return self.with_values(key, np.where(rows, np.nan, self[key].values))
+
+    def with_values(self, key: str, values: np.ndarray, **more: object) -> ColumnTable:
+        """The same table with other ``values`` of variable ``key``."""
         old = self[key]
-        new = replace(old, values=np.where(rows, np.nan, old.values))
+        new = replace(old, values=values, **more)
 
         def swap(some: list[Variable]) -> list[Variable]:
             return [new if v is old else v for v in some] if any(v is old for v in some) else some
 
         return replace(self, variables=swap(self.variables), combined=swap(self.combined),
-                       whole=None if self.whole is None else self.whole.blank(key, rows),
+                       whole=None if self.whole is None else self.whole.with_values(
+                           key, values, **more),
                        _along={}, _cycles={})  # both are read off the axis
 
     def between(self, key: str, first: float, last: float) -> ColumnTable:
@@ -1501,6 +1508,8 @@ def _set_copies_aside(table: ColumnTable, keep) -> None:
     for name, opposite in found.opposites.items():
         by_key[opposite].aliases.append(name)
         by_key[opposite].pairs.update({k: pair[::-1] for k, pair in by_key[name].pairs.items()})
+    for name, since in found.once.items():
+        by_key[name].once = since
     table.products = found.products
     gone = {*found.reasons, *found.opposites}
     # earlier values and changes are missing at the start: that says nothing about anybody

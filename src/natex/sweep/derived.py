@@ -33,6 +33,8 @@ class Copies:
     base: dict[str, str] = field(default_factory=dict)  # variable -> the one it was computed from
     original: dict[str, str] = field(default_factory=dict)  # copy on another scale -> original
     opposites: dict[str, str] = field(default_factory=dict)  # yes/no column -> its opposite
+    once: dict[str, str] = field(default_factory=dict)  # 1 in the first of the periods that
+    # another yes/no column marks -> that one
     products: dict[str, tuple[str, str]] = field(default_factory=dict)  # product -> factors
 
 
@@ -401,9 +403,30 @@ def _unit_marks(flags, ids: np.ndarray) -> dict[str, np.ndarray]:
     return out
 
 
-def _switch_marks(flags, numbers, order: np.ndarray, group: np.ndarray) -> dict[str, str]:
+def _first_periods(flags, order: np.ndarray, group: np.ndarray) -> dict[str, str]:
+    """``grant`` is 1 in the year of a grant, and ``cgrant`` says whether there has been one so far.
+    Neither repeats the other: the grant may matter in its year only. The name of the first is the
+    shorter one; else it is a mark for the change of the other. A few rows may be missing."""
+    out, same = {}, np.r_[False, group[1:] == group[:-1]]
+    here = {v.key: v.values[order] for v in flags}
+    for b in flags:
+        change = np.where(same, here[b.key] - np.r_[np.nan, here[b.key][:-1]], np.nan)
+        begins = change == 1
+        if begins.sum() < 3 or np.nanmin(change) < 0:
+            continue
+        for c in flags:
+            z = here[c.key]
+            known = np.isfinite(z) & np.isfinite(change)
+            if c is not b and _base_first(c, b) and not (z[known] > begins[known]).any() and (
+                    np.mean(z[begins] == 1) >= 0.8):
+                out[c.key] = b.key
+    return out
+
+
+def _switch_marks(flags, numbers, order: np.ndarray, group: np.ndarray, own: Collection[str]
+                  ) -> dict[str, str]:
     """Yes/no columns that repeat another one with a delay, or only mark where it changes: 1 in
-    the period in which a policy starts, and -1 where it ends."""
+    the period in which a policy starts, and -1 where it ends. Those in ``own`` repeat nothing."""
     out = {}
     signs = [v for v in numbers if v.kind == "numeric" and v.transform == "identity"
              and set(np.unique(v.values[np.isfinite(v.values)])) == {-1.0, 0.0, 1.0}]
@@ -414,7 +437,7 @@ def _switch_marks(flags, numbers, order: np.ndarray, group: np.ndarray) -> dict[
     here = {v.key: v.values[order] for v in (*flags, *signs)}
     for c in (*flags, *signs):
         for b in flags:
-            if b is c or {b.key, c.key} & set(out):
+            if b is c or {b.key, c.key} & set(out) or c.key in own:
                 continue
             x = here[b.key]
             change = x - before(x)
@@ -541,7 +564,8 @@ def find_copies(
         for key, on in _unit_marks(flags, group).items():
             level = "" if names is None else f" = {names[on][0]}"
             drop(next(v for v in flags if v.key == key), f"a mark for {unit}{level}")
-        for key, words in _switch_marks(flags, numbers, order, who).items():
+        out.once = _first_periods(flags, order, who)
+        for key, words in _switch_marks(flags, numbers, order, who, out.once).items():
             drop(next(v for v in variables if v.key == key), words)
     flags = [v for v in flags if v.key not in out.reasons]
     out.opposites = {k: o for k, o in _opposites(flags).items() if k not in keep}

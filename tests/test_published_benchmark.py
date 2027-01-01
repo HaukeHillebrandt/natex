@@ -65,3 +65,15 @@ def test_an_effect_is_found_blind_and_with_a_hint(bench, tmp_path, monkeypatch):
     # the wrong sign is another effect
     monkeypatch.setattr(bench, "PUBLISHED", (bench.Published("senate", "x", "y", bench._is("rd", "vote", sign=-1)),))
     assert "not found" in bench.summary(pd.DataFrame(bench.report(tmp_path / "pkg" / "senate.csv", seed=0)))
+
+
+def test_a_size_that_is_not_the_published_one_is_said(bench, monkeypatch):
+    """20.8 hours of training with an interval from 15.8 to 25.9 are not the 34 of the paper."""
+    for size, said in ((34, ", but 34 was published"), (21, "")):
+        monkeypatch.setattr(bench, "PUBLISHED", (bench.Published(
+            "jobtraining", "34 hours", "nobody", None, size={"hrsemp": size}),))
+        out = pd.DataFrame([{
+            "package": "p", "table": "jobtraining", "named": "", "questions": 1, "grade": "strong",
+            "published": 0, "seen": "lead", "target": "hrsemp", "effect": 20.8, "low": 15.8,
+            "high": 25.9, "unit": ""}])
+        assert f"strong: hrsemp 20.8 [15.8, 25.9]{said} |" in bench.summary(out)

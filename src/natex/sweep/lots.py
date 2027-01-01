@@ -13,15 +13,30 @@ numbers of rows per period scatter more than those of single rows (the index of 
 So where rows come in lots, days are counted and not rows: every day with new rows once, as long
 as there are few enough of them that two events seldom share one. Where the days are crowded, it
 stays with the rows, but their numbers are taken for as uncertain as they are.
+
+For averages and shares the values themselves tell more. Sixteen rows of one launch all name the
+same lab, but their scores may differ as much as those of other rows do. So where rows come in
+lots, those with one date are compared with each other and with those of the dates next to it. If
+they differ by a share r less, n of them are worth n / (1 + (n - 1) r) independent ones (Kish
+1965): all of them for r = 0, and a single one for r = 1. ``by_event`` keeps as many rows of every
+date as they are worth, with the average of all. From then on every row that is left counts like
+any other: in the averages, in their errors, and where a question needs a least number of them on
+both sides.
+
+A pile of rows at one value may come from a single maker who lists one machine in many sizes.
+``one_vote`` counts every value once for each maker.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 
-from natex.sweep.columns import Variable
+from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.derived import raw
 from natex.sweep.feasts import day_numbers
 
 APART = 3  # days between rows that may still belong to one event: a launch takes a few days
@@ -32,6 +47,9 @@ LEAST = 20  # rows
 FROM = 1.25  # below that it is chance
 CROWDED = 1 / 3  # share of the days of a period that have rows: beyond, two events often share one
 SINGLE = 0.8  # days per row from which on there is nothing to gain from counting days
+NEXT = 4  # dates before one, and as many after it, whose rows are compared with its own
+SOME = 5  # makers, or other names, that a pile has to come from
+SURE = 2.0  # standard errors by which rows of one date have to be more alike than others
 
 
 @dataclass(frozen=True)
@@ -73,6 +91,18 @@ def arrivals(r: Variable, x: np.ndarray, edges: np.ndarray) -> Arrivals:
     return Arrivals(x[first], rows_per_event(r, x[first], edges), True)
 
 
+def by_the_day(r: Variable, keep: np.ndarray | None = None) -> Arrivals:
+    """The same where the days themselves matter and nobody counts per month or year: for all
+    rows, or for those to ``keep``."""
+    x = r.values[np.isfinite(r.values) & (True if keep is None else keep)]
+    return arrivals(r, x, _months(x)) if x.size else Arrivals(x)
+
+
+def _months(x: np.ndarray) -> np.ndarray:
+    """The ends of all months from the first to the last of the dates ``x``."""
+    return np.floor(x.min()) + np.arange(12 * int(np.ceil(np.ptp(x)) + 1) + 1) / 12
+
+
 def rows_per_event(r: Variable, x: np.ndarray, edges: np.ndarray) -> float:
     """How many rows one event adds to those at the times ``x`` of ``r``, counted between the
     ``edges``. 1 where the days do not tell: in a table of months all rows of one share their day.
@@ -112,4 +142,126 @@ def rows_per_event(r: Variable, x: np.ndarray, edges: np.ndarray) -> float:
     return float(each) if each >= FROM else 1.0
 
 
-__all__ = ["Arrivals", "arrivals", "rows_per_event"]
+def alike(day: np.ndarray, part: np.ndarray, lot: np.ndarray, y: np.ndarray) -> tuple[float, float]:
+    """By which share the values ``y`` of one lot differ less than those of lots next to each other
+    (at most 1), and how many standard errors that is.
+
+    ``lot`` numbers the lot of every row. The lots are in the order of time within each ``part``:
+    a group, or a unit, is compared with itself. Between a lot before and one after it a straight
+    line is drawn, so that a trend makes no lots."""
+    n = np.bincount(lot).astype(float)
+    y = y - y.mean()
+    mean = np.bincount(lot, y) / n
+    spread = np.bincount(lot, (y - mean[lot]) ** 2) / n
+    place = np.arange(n.size)
+    apart, seen = np.zeros(n.size), np.zeros(n.size)
+    for k in range(1, NEXT + 1):
+        a, b = np.maximum(place - k, 0), np.minimum(place + k, n.size - 1)
+        before, after = (place - a == k) & (part[a] == part), (b - place == k) & (part[b] == part)
+        w = np.where(before, np.where(after, (day[b] - day) / np.maximum(day[b] - day[a], 1), 1), 0)
+        u = np.where(after, 1 - w, 0.0)
+        some = before | after
+        apart += some * ((mean - w * mean[a] - u * mean[b]) ** 2 + spread + w**2 * spread[a]
+                         + u**2 * spread[b]) / (1 + w**2 + u**2)
+        seen += some
+    more = (n - 1) * (seen > 0)
+    due = float((more * apart / np.maximum(seen, 1)).sum())
+    if not due > 1e-12 * float(y @ y):
+        return 0.0, 0.0
+    tails = float(np.mean(y**4) / np.mean(y**2) ** 2) - 3
+    error = np.sqrt(max(float((2 * more + tails * more**2 / n).sum()), 1e-12)) / more.sum()
+    less = 1 - float((n * spread)[seen > 0].sum()) / due
+    return min(less, 1.0), less / float(error)
+
+
+def as_events(day: np.ndarray, part: np.ndarray, y: np.ndarray, plain: np.ndarray | None = None
+              ) -> np.ndarray:
+    """``y`` with as many rows of every ``day`` as they are worth, and the others missing. Those
+    that stay are spread over the values of that day and have the average of all of them. The
+    same array where rows of one day are no more alike than others, or nobody can tell.
+
+    ``part``: a number for what every row is compared in, such as a group; NaN for no part.
+    ``plain``: the values without their season, which makes the rows of one day alike as well."""
+    rows = np.flatnonzero(np.isfinite(day) & np.isfinite(y) & np.isfinite(part))
+    if rows.size < LEAST:
+        return y
+    rows = rows[np.lexsort((y[rows], day[rows], part[rows]))]
+    first = np.r_[True, (np.diff(day[rows]) != 0) | (np.diff(part[rows]) != 0)]
+    lot, start = np.cumsum(first) - 1, np.flatnonzero(first)
+    n = np.bincount(lot)
+    if n.max() == 1:
+        return y
+    less, errors = alike(day[rows][start], part[rows][start], lot,
+                         (y if plain is None else plain)[rows])
+    if errors < SURE:
+        return y
+    worth = np.maximum(np.round(n / (1 + (n - 1) * less)), 1).astype(int)
+    of = np.repeat(np.arange(n.size), worth)
+    rank = np.arange(of.size) - (np.cumsum(worth) - worth)[of]
+    stay = rows[start[of] + ((rank + 0.5) * n[of] / worth[of]).astype(int)]
+    shift = (np.bincount(lot, y[rows]) / n - np.bincount(of, y[stay]) / worth)[of]
+    out = np.full(y.size, np.nan)
+    out[stay] = y[stay] + np.where(worth[of] < n[of], shift, 0.0)
+    return out
+
+
+def as_counted(v: Variable, rows: str) -> str:
+    """A sentence for the reader of an average in which ``rows`` count for less than one each."""
+    return "" if not v.rows else (
+        f" One event often brings several {rows} on one day, and those are much alike here, so "
+        f"the {v.rows:,} {rows} with a value count as {v.n:,}.")
+
+
+def by_event(table: ColumnTable, running: str, targets: Iterable[str], group: str | None = None,
+             unit: str | None = None) -> ColumnTable:
+    """The table with the ``targets`` as their rows count along the dates ``running``: of rows with
+    one date that are more alike than others only as many as they are worth. Those of a ``group``
+    and of the others are two events, and so are those of two levels of ``unit``.
+
+    Only where rows come in lots, and where a row is something that happened: no cell of a panel,
+    no step of a series."""
+    r = table[running]
+    if r.transform != "date" or table.panel or table.series or table.cells:
+        return table
+    x = r.values[np.isfinite(r.values)]
+    if x.size < LEAST or rows_per_event(r, x, _months(x)) == 1:
+        return table
+    day, part = day_numbers(r.values), np.zeros(table.n)
+    if group is not None:
+        part = table[group].values
+    elif unit is not None:
+        codes = pd.factorize(table.labels(unit))[0]
+        part = np.where(codes < 0, np.nan, codes)
+    for v in [table[key] for key in targets if key in table]:
+        plain = table.along(running, v.key, group).values
+        if not v.rows and (y := as_events(day, part, v.values, plain)) is not v.values:
+            table = table.with_values(v.key, y, rows=v.n)
+    return table
+
+
+def one_vote(table: ColumnTable, r: Variable, place: tuple[float, float], usual: float
+             ) -> tuple[float, str, int] | None:
+    """A maker lists fourteen sizes of one machine, and all of them have the same width. How much of
+    a pile of rows at ``place``, where ``usual`` ones were expected, is left if every value counts
+    once for each maker? Also the column, and how many makers there are.
+
+    That is asked of columns that say whose rows these are: few rows have the same name there. Of
+    the firms of one sector many have 49 workers, and each of them counts."""
+    x, found = raw(r), []
+    for k, names in table.categories.items() if table.repeated(r.key) is None else ():
+        d = pd.DataFrame({"x": x, "name": names})[np.isfinite(x)]
+        known = d.dropna()
+        who = known["name"].nunique()
+        if k == r.source or who < SOME or len(known) > 10 * who:
+            continue
+        once = known.drop_duplicates()
+        there, each = (q["x"].between(*place) for q in (known, once))
+        few, fewer = usual * len(known) / len(d), (~each).sum() / max((~there).sum(), 1)
+        if there.sum() > few and fewer > 0:
+            left = (each.sum() - few * fewer) / ((there.sum() - few) * fewer)
+            found.append((float(left), k, once.loc[each, "name"].nunique()))
+    return min(found, default=None)
+
+
+__all__ = ["Arrivals", "alike", "arrivals", "as_counted", "as_events", "by_event", "by_the_day",
+           "one_vote", "rows_per_event"]

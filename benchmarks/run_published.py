@@ -68,6 +68,7 @@ class Published:
     source: str
     seen: Callable[[Finding], str | None]  # "lead", "also", or None
     given: dict = field(default_factory=dict)  # what one would name in a second run
+    size: dict[str, float] = field(default_factory=dict)  # the published one, per outcome
 
 
 def _is(design: str, target: str, *, near: tuple[float, float] | None = None, sign: int = 0,
@@ -95,17 +96,19 @@ def _is(design: str, target: str, *, near: tuple[float, float] | None = None, si
 PUBLISHED = (
     Published("rdrobust_RDsenate", "A party that just wins a Senate seat gets 7.4 points more "
               "in the next election", "Cattaneo, Frandsen and Titiunik 2015",
-              _is("rd", "vote", near=(-1, 1), sign=1)),
+              _is("rd", "vote", near=(-1, 1), sign=1), size={"vote": 7.4}),
     Published("drinking", "7.7 more deaths per 100,000 from the legal drinking age on, 4.5 of "
               "them in car accidents", "Carpenter and Dobkin 2009",
               _is("rd", "mva|all|external", near=(20.9, 21.1), sign=1),
-              {"at": [("agecell", 21, "the legal drinking age")]}),
+              {"at": [("agecell", 21, "the legal drinking age")]}, {"all": 7.7, "mva": 4.5}),
     Published("injury", "High earners stay away from work 21% longer after Kentucky raised "
               "their benefits", "Meyer, Viscusi and Durbin 1995",
-              _is("waves", "durat", sign=1, group="highearn"), {"targets": ["durat"]}),
+              _is("waves", "durat", sign=1, group="highearn"), {"targets": ["durat"]},
+              {"durat": 21}),
     Published("jobtraining", "A training grant adds about 34 hours of training per employee in "
               "its year", "Holzer, Block, Cheatham and Knott 1993",
-              _is("policy", "hrsemp|tothrs|totrain", sign=1, group="grant")),
+              _is("policy", "hrsemp|tothrs|totrain", sign=1, group="grant"),
+              size={"hrsemp": 34}),
     Published("driving", "More people die on the roads where the speed limit rises to 70 mph or "
               "more", "Farmer, Retting and Lund 1999",
               _is("policy", "totfat|totfatrte|totfatpvm|nghtfat|wkndfat", sign=1, group="sl7")),
@@ -119,7 +122,7 @@ PUBLISHED = (
               "Richardson and Troost 2009",
               _is("its|did", "bio8", near=(1930.8, 1931.1), sign=-1)),
     Published("ezunem", "Enterprise zones cut unemployment claims by 17%", "Papke 1994",
-              _is("policy", "uclms", sign=-1, group="ez")),
+              _is("policy", "uclms", sign=-1, group="ez"), size={"uclms": -17}),
     Published("kielmc", "Houses near a new garbage incinerator lose value", "Kiel and McClain "
               "1995", _is("waves", "price|rprice|lprice", sign=-1, group="nearinc"),
               {"targets": ["rprice"]}),
@@ -135,7 +138,7 @@ PUBLISHED = (
               _is("rd", "Support", near=(-0.002, 0.002))),
     Published("jtrain2", "Job training drawn by lot raises earnings in 1978 by 1,794 dollars",
               "LaLonde 1986; Dehejia and Wahba 1999", _is("trial", "re78", sign=1),
-              {"assigned": ["train"], "targets": ["re78"]}),
+              {"assigned": ["train"], "targets": ["re78"]}, {"re78": 1794}),
     Published("black_politicians", "Legislators answer a letter less often if its sender, by lot, "
               "lives outside their district", "Broockman 2013",
               _is("trial", "responded", sign=-1),
@@ -233,7 +236,10 @@ def summary(out: pd.DataFrame) -> str:
                 continue
             best = hit.iloc[0]
             size, low, high = (tick_text(float(f"{best[k]:.3g}")) for k in ("effect", "low", "high"))
-            cells.append(f"{best.grade}: {best.target} {size}{best.unit} [{low}, {high}]"
+            true = p.size.get(best.target) if best.seen == "lead" else None
+            other = "" if true is None or best.low <= true <= best.high else (
+                f", but {true:g}{best.unit} was published")
+            cells.append(f"{best.grade}: {best.target} {size}{best.unit} [{low}, {high}]{other}"
                          if best.seen == "lead" else f"{best.grade}, next to another outcome")
         lines.append(f"| {p.effect} | {cells[0]} | {cells[1]} | {p.source} |")
     blind = out[out["named"].eq("")]

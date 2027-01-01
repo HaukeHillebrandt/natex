@@ -181,14 +181,29 @@ lists of launches in which nobody had a special month, 7 had a strong or moderat
 every row counted, and none has one now; a month with eight times as many launches as usual is found
 in 25 of 40 lists.
 
+**Averages of rows that come in lots.** Sixteen settings of one model all name the same lab, but
+their scores may differ as much as those of other rows do. So where rows come in lots, those with
+one date are compared with each other and with those of the dates next to it, a trend and the season
+aside. If they differ by a share r less, n of them count as n / (1 + (n − 1) r) rows (Kish 1965):
+all of them for r = 0, a single one for r = 1. That holds for the averages and shares of a series,
+of a group against the others, of units that change together, of two periods with dates and around
+feasts, and also where a question needs a least number of rows on both sides. The report says how
+many rows are left. Rows that arrive one by one all count. In a real table of 141 test results from
+47 release dates the dates were shuffled 20 times, and all rows of one date kept together: when every
+row counted, 3 of these tables had a strong or moderate finding about an average or a share, and none
+has one now.
+
 **Feasts.** What happens at Christmas may be the winter. Easter, Ramadan, Diwali and the Chinese
 New Year follow the moon, so the same day of the year comes with the feast and without it, and
 nobody chose the date. In every table with days in it that is a natural experiment which repeats
 itself every year. The days of the feast (whole weeks, so weekdays count alike) are compared with
 those beside them, and this difference with the one on the same days of other years. The p-value
 comes from moving the calendar: its dates change places between the years and all of them are
-shifted. Rows that come in lots count as few events. natex computes the dates itself, for the
-years from 1900 to 2100. A group is asked about only if it has enough rows for 20 of them to fall
+shifted. Where rows come in lots every day with new rows counts once, as above. Few rows allow no
+large factors: what the same days of other years say is pulled towards an even spread, and no more
+rows are expected on the days of a feast than the fullest stretch of that year held. If there are
+only three feasts, at least five have to be expected at each. natex computes the dates itself, for
+the years from 1900 to 2100. A group is asked about only if it has enough rows for 20 of them to fall
 into the weeks around the feast. In 2,000 made-up tables each of three kinds without an effect
 p ≤ .05 comes up in 5.1% to 5.3% and p ≤ .01 in 0.8% to 1.1% (same script).
 
@@ -225,7 +240,12 @@ end is a check of its own ("gone afterwards"). If it comes back, as a second loc
 effect is the average over all its stretches. Every period without it is then a comparison, which
 is right only if the effect ends with the rule, and the check is called "back after each end". A
 column that comes and goes at dates of its own in every unit (employed, at war, a party in office)
-is no rule unless somebody names it with `groups`, and a note says so. On 6,000 made-up panels without an
+is no rule unless somebody names it with `groups`, and a note says so. An effect may also end by
+itself: a grant buys training in its own year. So the first period in force is compared with the
+later ones. If they clearly differ the text gives both numbers, and if less than half is left the
+finding is about the first period ("lasts"). Where one column marks the year of a grant and another
+one all years since then, both are asked about, and the one that describes the outcome better is
+told. On 6,000 made-up panels without an
 effect 3.3% of the p-values are at most .05 and 0.4% at most .01
 (`benchmarks/run_test_calibration.py`). An outcome that never moves by itself where no policy is
 in force cannot show an effect either: executions per head are zero wherever nobody is executed,
@@ -296,7 +316,10 @@ to it, and the p-value counts all values tried. A hump of the distribution looks
 pile, so without a named limit only piles of up to a fifth of a standard deviation count. Where
 one value holds most of the extra rows it is compared with the other values that are as round:
 people round their pay to thousands everywhere. Where more than half of all rows lie at a value,
-that is where the table is, and no pile. And nobody counts rows along a rank. In nine kinds of columns without a pile, 0 to 8
+that is where the table is, and no pile. And nobody counts rows along a rank. A maker may list one
+machine in fourteen sizes, all of them as wide. So if a column says whose rows these are, with ten
+rows per name or fewer, every value counts once for each name: at least half of the pile has to be
+left then, with five names or more ("no single group"). In nine kinds of columns without a pile, 0 to 8
 of 100 had p ≤ .05 and 0 to 3 had p ≤ .01. When 30% of those who would earn up to 12% more
 than a limit of 40,000 stay just below it, p ≤ .05 in 99 of 100 columns with 3,000 rows and in
 32 of 100 with 800 rows; when they report exactly 40,000, in 100 and in 66. The test itself is
@@ -664,7 +687,7 @@ discoveries they would make the other designs less careful.
 | only there | at the same cutoff the other rows move the same way by half as much or more, or the two changes do not differ clearly | `within` |
 | in most groups | in fewer than two thirds of the groups the change goes the same way, or in one of them it clearly goes the other way | cutoffs that every group has for itself |
 | the other edge | where the second condition ends, the change does not turn back. Stays open if too few rows show it, or if a corner that no column records fades out there instead of stopping | rules with two conditions, corners |
-| same days without it | these days are unusual in years without the feast too, by more than half of the effect | `feast` |
+| same days without it | these days are unusual in years without the feast too: by more than half of the effect, or for numbers of rows by more than 1.4 times | `feast` |
 | year after year | the years that go the other way count for more than a third of the others, or most of the effect is gone without one year | `feast` |
 | no single day | at a feast: the size depends on a few days with very many rows. For a temporary change: most of it is gone without the day that has the most rows, although other periods have rows on several days. All sizes of a new model and all tables of one paper are one event. Decides on its own | `feast` (numbers of rows), temporary changes |
 | not only a season | next to the time around it there is no change, only the lack of what other years have at that time: a summer without the usual peak. Then four other years or more have to be known, and alike. Decides on its own | temporary changes, where a season was taken out |
@@ -672,7 +695,7 @@ discoveries they would make the other designs less careful.
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
-| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. If the group has a quarter of the rows or less, the change is the story of that group, and the page only counts it. It stays open where the group is so large that chance can do as much without it. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial` |
+| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. If the group has a quarter of the rows or less, the change is the story of that group, and the page only counts it. It stays open where the group is so large that chance can do as much without it. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most). For a pile: most of it is gone if every value counts once for each name | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial`, piles |
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
 | who is listed | the outcome never varies within a name of another column (a maker has one country, a report one number of examples), so what changes is who is listed. Asked where at least six names are seen again and hold two thirds of the rows, and 95% of these rows have the usual value of their name. If every name has one date, each of them counts once and the break has to be clear again (p ≤ 0.01) | jumps and bends in `its`, `did`, without a panel |
 | more than its usual steps | a whole number that stays the same most of the time (open adverts, staff) has made steps of this size elsewhere: what counts there are its moves, not the days. It passes where one step is 6.3 times as large as every other one, or where the moves within 30 steps in a row add up to more than the same moves do in 999 random orders. A change of four or less is never enough | jumps in a single series in `its`, or of some units of a panel in `did` |
@@ -691,6 +714,7 @@ discoveries they would make the other designs less careful.
 | the more, the more | among the units that changed an amount, those that went further did not change more: it may count that it changed, and not how far. Only an amount can show this. Open where all went about as far, or where the units are too few to tell | `dose` |
 | back when it goes back | where the amount went the other way the outcome did not. Open where hardly any unit went the other way | `dose` |
 | gone afterwards | half of the change or more is still there after the rule has ended, or once the amount is back where it was. For an amount it stays open where the units that went back cannot tell | `policy`, rules that end, `dose` |
+| lasts | the effect is there in the first period, and less than half of it in the later ones. Open if no unit was seen for more than one period | `policy` |
 | back after each end | the same for a rule that applies more than once: after its ends, half of the change or more is still there, compared with the time before its first start. Open if no unit was seen at both times | `policy`, rules that come and go |
 | other tables | where several tables are searched at once, every strong or moderate finding is asked again at its place in the others that have the same columns and the same group. It fails if it is missing, or goes the other way, in as many tables as show it. Missing means: no answer of yes among at least as many rows, and the size found here outside of the interval. Decides on its own. A table that shares most of its rows with this one cannot confirm anything, but a longer copy in which the change is gone counts. In Python: `natex.sweep.sisters.ask_again(results, rng)` | all but `subset`, `corner`, `trial`, `feast` |
 

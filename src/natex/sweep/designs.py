@@ -81,7 +81,7 @@ from natex.sweep.did import (
 from natex.sweep.dose import DoseEffect, dose_effect, unit_of
 from natex.sweep.exposure import exposure_break, exposures, held, outcome_of
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
-from natex.sweep.lots import LEAST, Arrivals, arrivals
+from natex.sweep.lots import LEAST, Arrivals, arrivals, by_event, by_the_day
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.since import clearer, parted, since_then
 from natex.sweep.spells import SPELL, Scanners, by_counting, counted, exact_ends, in_series
@@ -566,7 +566,7 @@ def _policy(table: ColumnTable, t: Variable, column: Variable, named: bool = Fal
 
     A temporary policy switches twice, and a lockdown may come back. What tells it from an
     attribute is the calendar: it starts and ends in the same periods wherever it applies, or
-    somebody has named it.
+    somebody has named it, or another column says from then on that it has been in force.
     """
     ok = np.isfinite(t.values) & np.isfinite(column.values)
     when, period = np.unique(t.values[ok], return_inverse=True)
@@ -602,7 +602,8 @@ def _policy(table: ColumnTable, t: Variable, column: Variable, named: bool = Fal
             (ups if suspended else downs) <= 1)
         if np.mean(once[moved]) >= 0.8:
             twice = once & (ups + downs == 2)
-            known = named or _same_dates(seen, on != suspended, when.size, twice)
+            known = named or column.once is not None or _same_dates(
+                seen, on != suspended, when.size, twice)
         else:  # more than once, or it ends in some units and starts in others
             suspended &= always > never
             others = always if suspended else never
@@ -1288,13 +1289,20 @@ def part_of(table: ColumnTable, t: Job | Test) -> ColumnTable:
     aside period by period (see ``periods_of``)."""
     if t.design in ("density", "arrivals"):
         return table
+    targets = t.targets if isinstance(t, Job) else (t.target,)
     if t.between is not None:
         table = table.between(t.running, *t.between)
     if t.outside:
         x = table[t.running].values
         gone = np.any([(x >= a) & (x < b) for a, b in t.outside], axis=0)
-        for key in t.targets if isinstance(t, Job) else (t.target,):
+        for key in targets:
             table = table.blank(key, gone)
+    along = [t.running] if t.design in ("its", "did", "subset", "feast") else [] if (
+        t.design != "waves" or table.pairs is not None) else [
+        v.key for v in table.of_kind("time") if v.transform == "date"][:1]
+    for key in along:  # rows of one launch are one event
+        table = by_event(table, key, targets, None if t.design == "subset" else t.group,
+                         t.unit if t.design == "subset" else None)
     return table
 
 
@@ -1782,11 +1790,12 @@ def _feast_tests(table, job, rng, replicas) -> list[Test]:
         values, keep = rows_at(table, key, job.group)
         use = np.isfinite(day) & (True if keep is None else keep) & (
             True if values is None else np.isfinite(values))
+        once = values is None and by_the_day(r, keep).days  # rows come in lots
         m = unanswered(when) if isinstance(when, str) else around(
-            day, when, values=values, keep=keep)
+            day, when, values=values, keep=keep, once=once)
         if m.p_value <= REFINE_BELOW and replicas < MORE_CALENDARS:
             more = more or calendars(feast, day, rng, MORE_CALENDARS)
-            m = around(day, more, values=values, keep=keep)
+            m = around(day, more, values=values, keep=keep, once=once)
         last = nan if m.reason else float(r.values[day >= when.first + when.on[0, -1]].min())
         out.append(Test("feast", r.key, key, "jump", job.group, None, last, (last, last),
                         (last, last), nan, m.p_value, m.p_value, nan, 0, sum(m.n), *m.n,
