@@ -955,7 +955,7 @@ Fixture: `ds = load_or_skip("prop99")`; `windows=(5.0, 8.0, 10.0)`; `bins=4`; `r
 profiled single-Δ derivation with C̃/B̃, Bernoulli variant), Algorithms 6–9 with each audit
 repair called out (items 5, 11–19, 24 + the Eq 6.18/6.19/6.20/6.21/6.24–6.28 typos), all
 hyperparameters and defaults (W grid, restarts, bins, n_rho, exhaustive_max_values, min_side)
-with the spec-§10 note that the thesis reports none of them, deviations (state-level covariate
+with the spec-§10 note that the thesis reports only the bins, deviations (state-level covariate
 aggregation for Prop 99; composition/anticipation replacing McCrary-in-time; outcome-only
 synthetic control; Poisson count-treatment variant deferred; unbalanced-panel limits of the
 ar1_unit null), and the precise conditional statement replacing the "independent tests" claim.

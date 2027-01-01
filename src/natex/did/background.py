@@ -11,7 +11,7 @@ Design notes (docs/math_audit_final.md):
 * **The thesis** fits a polynomial in the columns and time (6.3.1), and for the
   traffic stops a level and a time term per state (6.4.4). Here it is a level
   per unit and one polynomial in time for all units. Other columns stay out,
-  but for tables of single people (:func:`levels_by_value`).
+  except in tables of single people (:func:`levels_by_value`).
 * **No global intercept** — beside a full set of unit dummies it makes a design
   rank-deficient, as in Eq 6.4, the regression for the outcome. The normal
   model takes the unit intercepts out by subtracting each unit's mean, which is

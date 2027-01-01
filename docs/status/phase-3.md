@@ -74,12 +74,12 @@ own background); everything else is sub-second.
    absorbs the jump and leaks it into all control units' residuals — degree=1 manufactures a
    spurious whole-panel t0=1980 optimum (LLR 8.53) that traps greedy/wcc. The thesis does not
    report its background for Prop 99 (spec §10 risk).
-2. **Effect magnitudes ~2–2.5× Table 6.1**: natex estimates on the full 1989–2000 post
+2. **Effect magnitudes ~2–2.5× Table 6.1, gess 4×**: natex estimates on the full 1989–2000 post
    period (Eq 6.18 as printed, count-corrected; dd equals the independently verified 2×2 DD
-   −27.35); the thesis's printed −10.94/−8.96/−6.67 match a ~5-year effective post window
+   −27.35); the thesis's printed −10.94/−8.96/−6.67 are smaller than what five years give
    (natex 1989–1993 restrictions: dd −18.8, synthetic −12.3; symmetric-W=5 2×2: −12.2). The
    thesis reports neither its estimation window nor its exact panel ("30 US states" vs ADH's
-   39). Bands were re-centered on the investigated values; signs and pre-fit ordering agree.
+   39), and no fit before the law. Bands were re-centered on the investigated values; signs agree.
 3. **"All significant at 5%" not reproduced**: under the audit-5 corrected two-sided
    studentized placebo test with 38 enumerated placebos, p ≤ 0.05 requires rank 1/39;
    genuinely non-parallel placebo states (Missouri, West Virginia) out-t California. Ranks

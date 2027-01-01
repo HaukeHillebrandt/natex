@@ -129,14 +129,14 @@ available. A **Poisson variant for count treatments**
 
 | Alg | Role | Repairs |
 |-----|------|---------|
-| 6 | Search over `(s_tau, T0)` and a `W` grid | With `single_delta` the best of all groups that the columns can describe is looked for at every date and window, without random starts. Up to 4,096 groups of several columns are scored one by one. Otherwise, and for lists of units, the values of the largest column are put in the order of their own jump and taken from either end, together with every set of values of the other columns. Before the naming cost is subtracted this misses no better group; with it, nearly never (1,500 searches with 9 units: the best list was missed in 0 to 3.2%, by at most 1.15, and the right group was found equally often). That is done for up to 8 million scored groups over all dates and windows. Above that, all groups that fewer columns describe are tried and random starts look for the rest. Then the command, the results (`did.searched.complete` and `notes`), the survey and the reports say "search not complete". The other methods alternate between group and date from several starts. **Item 11**: one global incumbent `(s*, T0*, W*, llr*)` is kept across ALL windows and starts; every optimum with a comparison group is recorded, deduped on `(mask, t0)`, ranked by LLR — `discoveries[0]` is the global incumbent, never the last window's best. |
+| 6 | Search over `(s_tau, T0)` and a `W` grid | With `single_delta` the best of all groups that the columns can describe is looked for at every date and window, without random starts. Up to 4,096 groups of several columns are scored one by one. Otherwise, and for lists of units, the values of the largest column are put in the order of their own jump and taken from either end, together with every set of values of the other columns. Before the naming cost is subtracted this misses no better group. Once it is subtracted, one is rarely missed (1,500 searches with 9 units: the best list was missed in 0 to 3.2%, by at most 1.15, and the right group was found equally often). That is done for up to 8 million scored groups over all dates and windows. Above that, all groups that fewer columns describe are tried and random starts look for the rest. Then the command, the results (`did.searched.complete` and `notes`), the survey and the reports say "search not complete". The other methods alternate between group and date from several starts. **Item 11**: one global incumbent `(s*, T0*, W*, llr*)` is kept across ALL windows and starts; every optimum with a comparison group is recorded, deduped on `(mask, t0)`, ranked by LLR — `discoveries[0]` is the global incumbent, never the last window's best. |
 | 7 | Exhaustive `T0` over in-subset times | **Item 12**: a cutoff candidate qualifies only with `>= min_side` in-subset records on EACH side inside the window; no qualifying candidate → the caller keeps its incumbent (an empty side is never scored). |
 | 8 | MDSS subset optimization per dimension | **Item 13**: the printed algorithm is deletion-only; repair = relax dimension `j`, slice over ALL its values, retain the incumbent explicitly. **Item 16** (`greedy` and `wcc`; for `single_delta` see algorithm 6): when a dimension has `k_j <= exhaustive_max_values` values, all `2^k − 1` value subsets are enumerated — exact for the printed statistic; the `rho`-priority scan is a documented heuristic beyond that. |
 | 9 | GESS control expansion | **Item 14**: line 6 is **argmin** over candidate control MSEs (the printed argmax is a typo); the incumbent MSE initializes at `+inf` via the empty control of `s_sup = s_tau`, so the first nonempty expansion always wins. Single-value and whole-dimension (`full_dimension=True`, Eq 6.21 intent) expansion modes. A group that is a list of units grows by whole units; with more than 60 others to try at every step the control stays empty and `extras["failure"]` says so. |
 
 Background model: one level per unit plus one polynomial in standardized time for all units. The
 thesis uses a polynomial in the columns and time (6.3.1), and for the traffic stops a level and a
-time term per state (6.4.4). It also lets columns in that do not describe the group (6.3.1); natex
+time term per state (6.4.4). It also lets in columns that do not describe the group (6.3.1); natex
 does not. Eq 6.4, whose full set of dummies is rank-deficient (audit typo list), is the regression
 for the outcome. A table that names no units and has fewer than about three rows for each
 combination of its columns gets another background: a level for every value of every column and for
@@ -276,8 +276,8 @@ claimed anywhere in natex.
 
 The thesis does not report the number of random draws, the window widths, the number of starts and
 the number of rho draws (spec §10 unreported-hyperparameter risk). It does report four bins for
-Proposition 99 and a first start with the whole table. Every other default below is a natex
-decision, documented here and in docstrings.
+Proposition 99, and that the first start is often the whole table. Every other default below is a
+natex decision, documented here and in docstrings.
 
 | Parameter | Default | Notes |
 |-----------|---------|-------|
@@ -340,10 +340,10 @@ states × 31 years.
   Nevada and Connecticut as control, four of the five donors ADH publish. Synthetic control and
   GESS follow the *movements* of sales. A synthetic control that must also match the *level*, as
   in ADH, gives −19.5 (`natex donors`, [the IV/SC card](iv_sc.md)). On this panel the answer
-  depends on that choice, and an honest report says so. The gap grows from −5 packs in 1989 to
-  more than −30 in 2000; the thesis values would fit an effect over about five years. The thesis
-  speaks of 30 states and names no years for the effect, so its numbers are not directly
-  comparable.
+  depends on that choice, and an honest report says so. The gap grows over the years, so fewer
+  years give a smaller effect: 1989 to 1993 alone −18.8 for dd and −12.3 for the synthetic
+  control that matches the level. The thesis values are smaller still. The thesis speaks of 30
+  states and names no years for the effect, so its numbers are not directly comparable.
 * **Is the effect more than chance?** Not at 5%. Handing the law to each of the 38 other states
   gives a statistic as large in 3 of them for dd (p = 4/39), 9 for the synthetic control and 5
   for gess. With natex's two-sided rank over single states, 5% needs California to be the most

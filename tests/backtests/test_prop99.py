@@ -22,9 +22,10 @@ What the run says (deterministic; measured on the real panel 2026-12-30):
   of the five donors ADH publish). Synthetic control and GESS follow the
   movements of sales, not their level. A synthetic control that has to match the
   level as well, as in ADH, gives -19.5 (``natex donors``, test_prop99_donors.py):
-  on this panel the answer depends on that choice. The thesis values would fit
-  an effect over about five years (the gap grows from -5 packs in 1989 to more
-  than -30 by 2000); the thesis does not say which years it used.
+  on this panel the answer depends on that choice. Fewer years give a smaller
+  effect: 1989 to 1993 alone -18.8 for difference-in-differences and -12.3 for
+  the synthetic control that matches the level. The thesis values are smaller
+  still, and the thesis does not say which years it used.
 * Significance: handing the law to each of the 38 other states moves sales by as
   much in 3 of them for difference-in-differences (p = 4/39 = .10), in 9 for the
   synthetic control and in 5 for GESS. With this rank over single states 5%

@@ -596,9 +596,8 @@ California, t0 = 1989, scoring = "rmse", deterministic).
   summed weight on the ADH five = 0.955. Screening and weighting answer different questions; use
   `n_donors=None` when the pool is small enough to fit whole.
 * **Effect:** `att_post = −19.51` (full pool; −22.65 at n_donors = 8), matching the canonical
-  ADH average gap through 2000 (~−19). The −8.96 of the thesis (Table 6.1) would fit an effect over
-  about five years after the law; the thesis does not say which years it used (see
-  [the SuDDDS card](suddds.md)).
+  ADH average gap through 2000 (~−19). The thesis has −8.96 (Table 6.1) and does not say which
+  years it used. 1989 to 1993 alone give −12.3 (see [the SuDDDS card](suddds.md)).
 * **The survey's family on the same table** (measured 2026-12-30) removes levels first and gets
   −11.1 packs (90% interval −26 to 4; p = .21): a design, but no clear effect on sales, and the
   drift from before 1989 would explain half of it. Matching the level or only the movements is a
