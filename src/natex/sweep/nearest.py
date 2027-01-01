@@ -89,6 +89,8 @@ def steps_of(table: ColumnTable, f: Finding, t: Test) -> Steps | None:
         first, last, z = edges[:-1][use], edges[1:][use], seen["counts"][use]
         return Steps(first, last, (first + last) / 2, z, np.ones(z.size), lines,
                      f.effect.bandwidth, rho=rho)
+    if seen.get("alone"):  # a group without others to compare with is a table of its own
+        table, t = table.within(t.group), replace(t, design="its", group=None)
     part = part_of(table, t)
     part = part.within(t.group) if t.design == "within" else part
     x, y = part[t.running].values, seen["values"].values
@@ -294,11 +296,17 @@ def _as_climb(table: ColumnTable, f: Finding, s: Steps, a: int, b: int,
     months = "edges" in g.evidence and way[1] - way[0] > 25 * (b - a - 1) / 365
     x, y = (r.show(float(s.start[i])) if months else r.place(float(q))
             for i, q in ((a, s.end[a]), (b, s.start[b])))
-    from_, to = (f.evidence["series"].treated if "series" in f.evidence else s.y)[[a, b]]
-    was, now = (f"{count_of(from_):,.0f}", f"{count_of(to):,.0f}") if v is None else (
-        _level(v, from_), _level(v, to)) if _ends(v) is not None else apart(
-        _plain(v, from_), _plain(v, to))
-    rises, where = "rises" if e.estimate > 0 else "falls", _where(r, g.test)
+
+    def levels(y: np.ndarray) -> tuple[str, str]:
+        """What is read in the table at both ends of the way."""
+        from_, to = y[[a, b]]
+        return (f"{count_of(from_):,.0f}", f"{count_of(to):,.0f}") if v is None else (
+            _level(v, from_), _level(v, to)) if _ends(v) is not None else apart(
+            _plain(v, from_), _plain(v, to))
+
+    own, where = f.evidence["series"].treated if "series" in f.evidence else s.y, _where(r, g.test)
+    (was, now), way_of = levels(own), "rises" if e.estimate > 0 else "falls"
+    moves = f"{way_of} from {was} {_on(x)} to {now} {_on(y)}, step by step and not at one date"
     if v is None:
         step = step_name(float(g.evidence["edges"][1] - g.evidence["edges"][0]), r)
         what = f"{re.split(' (?:jumps|drops) ', g.headline)[0]} per {step}"
@@ -308,11 +316,15 @@ def _as_climb(table: ColumnTable, f: Finding, s: Steps, a: int, b: int,
         then, behind = f"At the end it is {told.size}", "the time before implies"
     if "series" in f.evidence:
         what += f" for {called(table[t.group])}"
-        behind = f"all other {table.rows_are} imply"
+        behind, rest = f"all other {table.rows_are} imply", f.evidence["series"].control
+        if (own[b] - own[a]) / e.estimate < 0.5:  # most of it is what the others did
+            them, then_them = levels(rest)
+            moves = (f"is {was} {_on(x)} and {now} {_on(y)}, while that of all other "
+                     f"{table.rows_are} goes from {them} to {then_them}, step by step and not at "
+                     "one date")
     interval = "" if told.rough else f" (95% interval {told.interval})"
     g.sentence = (
-        f"{what} {rises} from {was} {_on(x)} to {now} {_on(y)}, step by step and not at "
-        f"one date. {then} {than(told.size)} {behind}{interval}."
+        f"{what} {moves}. {then} {than(told.size)} {behind}{interval}."
         f"{g.sentence.partition(f'{told.both}.')[2]}")
     for old, new in (("A jump in", "A gradual rise in"), ("A drop in", "A gradual fall in"),
                      (f" jumps {where}", f" rises gradually {where}"),

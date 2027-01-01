@@ -214,7 +214,8 @@ def in_counts(table: ColumnTable, f: Finding) -> None:
     f.headline, rest = capitalized(named), f.sentence.partition(f"{size.both}.")[2]
     f.sentence = f"{capitalized(named)}: {counts}."
     if size.size:
-        against = f"Compared with all other {rows}" if t.design == "did" else (
+        others = t.design == "did" and not f.evidence.get("alone")
+        against = f"Compared with all other {rows}" if others else (
             f"By lines through the {rows} on both sides")
         f.sentence += f" {against}, the {name_of(v, rows)} is {size.size} afterwards" + (
             "" if size.rough else f" (95% interval {size.interval})") + "."
@@ -260,7 +261,8 @@ def in_the_table(table: ColumnTable, f: Finding) -> None:
             f"{', with the season in them' if f.evidence['values'].season else ''}.")
 
 
-def why_left_out(table: ColumnTable, f: Finding, reasons: dict[str, list], known: bool) -> list:
+def why_left_out(table: ColumnTable, f: Finding, reasons: dict[str, list], known: bool = False
+                 ) -> list:
     """Sorts the stretches of time that were left out by the reason that their values show, and
     returns them. Those that lie inside each other are one. ``known``: they were named in advance,
     and nobody looked at their values."""

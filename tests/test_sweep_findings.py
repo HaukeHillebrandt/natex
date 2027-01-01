@@ -481,7 +481,8 @@ def test_numbers_and_sentences_are_typeset():
     df["cases"] = -3.0 * df["indoor ban"] + np.random.default_rng(0).normal(0, 1, len(df))
     res = sweep(df, rng=np.random.default_rng(1), replicas=99, designs=["policy"])
     sentence = res.findings[0].sentence
-    assert sentence.startswith("Indoor ban switches on in 8 of 24 units (district), first in 2006.")
+    assert sentence.startswith(
+        "“indoor ban” switches on in 8 of 24 units (district), first in 2006.")
     assert "\u2212" in sentence and "-" not in sentence.replace("2006-", "")
 
 
@@ -496,7 +497,7 @@ def test_a_policy_that_ends_is_a_policy_too():
     res = sweep(df, rng=np.random.default_rng(1), replicas=99, designs=["policy"])
     f = res.findings[0]
     assert f.headline == "A rise in price once fuel subsidy ends"
-    assert f.sentence.startswith("Fuel subsidy ends in 9 of 24 units (state), first in 2005.")
+    assert f.sentence.startswith("“fuel subsidy” ends in 9 of 24 units (state), first in 2005.")
     assert 3 < f.effect.estimate < 5
     assert set(res.tests["target"]) == {"price"}
 

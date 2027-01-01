@@ -15,6 +15,7 @@ from natex.sweep.findings import Finding
 from natex.sweep.spells import SPELL
 
 CLOSE = 5  # averages of a series between two of its breaks, at most
+AGES = 1.0  # years after which another change is another event, however few values lie between
 ORDER = {"strong": 0, "moderate": 1, "weak": 2}
 
 
@@ -46,7 +47,7 @@ def one_story(table: ColumnTable, findings: list[Finding]) -> list[Finding]:
 
 def _next_to(table: ColumnTable, a: Test, b: Test) -> bool:
     x = table[a.running].values
-    use = np.isfinite(x)
+    use, longest = np.isfinite(x), AGES if table[a.running].kind == "time" else np.inf
     if a.target in table:
         use &= np.isfinite(table[a.target].values)
     if a.group is not None:
@@ -55,5 +56,6 @@ def _next_to(table: ColumnTable, a: Test, b: Test) -> bool:
     # a rush that is over again is another event than what lasts, or than the next rush, unless
     # both have one date
     close = 1 if SPELL in (a.kind, b.kind) else CLOSE
-    return any(((at >= min(p[1], q[1])) & (at < max(p[0], q[0]))).sum() <= close
-               for p in _spans(a) for q in _spans(b))
+    between = [(min(p[1], q[1]), max(p[0], q[0])) for p in _spans(a) for q in _spans(b)]
+    return any(((at >= first) & (at < last)).sum() <= close and last - first <= longest
+               for first, last in between)

@@ -7,11 +7,14 @@ import numpy as np
 
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import Test
+from natex.sweep.did import BESIDE, AdoptionEffect, group_series, in_space_placebo
 from natex.sweep.findings import (
     CAUSAL,
+    ITSELF,
     Check,
     Effect,
     Finding,
+    _against,
     _answer,
     _average,
     _jump,
@@ -20,14 +23,17 @@ from natex.sweep.findings import (
     _placebo,
     _size,
     _the,
-    _title,
     _told,
     _verdict,
     _where,
     called,
     grade_of,
+    jump_of_group,
+    other_labels,
+    what_others_do,
     who,
 )
+from natex.sweep.sides import CALM as STILL
 from natex.sweep.since import since_then
 
 STEADY = 6.0  # so much better than a steady drift has a jump to describe the gap (chi-squared)
@@ -40,6 +46,28 @@ def _at_once(gain: float, others: str) -> Check:
         return Check("sharp", None, f"a gap to {others} that grows steadily describes the data almost "
                      "as well", needed=True)
     return Check("sharp", True, f"abrupt: no gap to {others} that grows steadily describes it")
+
+
+def _others(table: ColumnTable, t: Test, e: AdoptionEffect, rng: np.random.Generator) -> tuple[
+        str, list[Check]]:
+    """Who moved, and did the others stay calm? In a panel too short for a look at each side alone
+    only the averages of the others before and after the date can tell."""
+    v, g = table.along(t.running, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
+    x = table[t.running].values
+    s = group_series(x, v.values, g.values, split=t.cutoff, panel=True, shared=2 * BESIDE)
+    if s is None:
+        path = e.trajectories
+        late = path["time"] >= path["adoption"][0]
+        change = np.nanmean(path["control"][late]) - np.nanmean(path["control"][~late])
+        return "group" if abs(change) <= STILL * abs(e.estimate) else (
+            "more" if change * e.estimate > 0 else "unclear"), []
+    own, rivals = _against(table, g), np.zeros(0)
+    if own is not None:
+        rivals = np.array(list(in_space_placebo(
+            x, v.values, own, ITSELF, t.cutoff, t.kind, panel=True).effects.values()))
+    _, calm, story = what_others_do(table, t, v, s, e.estimate, rivals, rng,
+                                    abrupt=t.gain >= STEADY)
+    return story, [calm]
 
 
 def tell_since(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
@@ -68,17 +96,20 @@ def tell_since(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
         _size(e.ci),
     ]
     path = e.trajectories
-    level = float(np.nanmean(path["treated"][path["time"] >= path["adoption"][0]]))
+    late = path["time"] >= path["adoption"][0]
+    level = float(np.nanmean(path["treated"][late]))
     eff = Effect(e.estimate, e.se, e.ci, level - e.estimate, level)
+    story, calm = _others(table, t, e, rng.spawn(1)[0])
+    change, said = other_labels(table, t)
+    checks += [*calm, *change]
     told, the, where = _told(v, eff), _the(v, rows), _where(r, t)
     average = f"From {where.partition(' ')[2]} on, {_average(v, rows)} for {called(g)}"
-    headline = _title(t, f"A {_jump(eff, told)} in {the} for {who(g)} {where}, but not for the "
-                      "others", f"jump in {the} for {who(g)} {where}, compared with the others")
+    headline = jump_of_group(t, story, eff, _jump(eff, told), the, who(g), where)
     sentence = _answer(
         t, eff, told, f"{average} is {told.right} instead of {told.the_left} that all other {rows} "
         f"imply{told.both}.",
         f"{average} is {told.right}, and all other {rows} imply {told.left}", "jump")
-    sentence += f" That is {e.n_treated} of {n} units ({unit})."
+    sentence += said + f" That is {e.n_treated} of {n} units ({unit})."
     least = e.smallest_p
     if least > t.level or 0.01 < least and t.p_value < 1.5 * least:
         sentence += (f" With so few units p cannot fall below 1/{1 / least:.0f}, however large the "

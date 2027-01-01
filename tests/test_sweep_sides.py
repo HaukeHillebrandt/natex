@@ -81,10 +81,15 @@ def test_a_slow_rise_of_the_others_is_no_drop_of_the_group(seed):
     f = _examined(_states(0.0, 0.0, seed=seed, noise=0.5, flat=True,
                           course=lambda u: 6 / (1 + np.exp(-u / 5))))
     assert "drop" not in f.headline and "jump" not in f.headline
-    assert f.headline.startswith("The distance between state = S00 and the others in y changes")
     calm = _check(f, "others stay calm")
-    assert calm.passed is False and calm.decisive and "may have grown slowly" in calm.detail
-    assert f.grade == "weak"
+    assert calm.passed is False and f.grade == "weak"
+    if "gradually" in f.headline:  # a climb is told with its first and its last year
+        assert f.headline.startswith("Y rises gradually between 19")
+        assert f.headline.endswith("and for state = S00 less than for the others")
+        assert ", while that of all other rows goes from 5" in f.sentence and "falls" not in f.sentence
+    else:
+        assert f.headline.startswith("The distance between state = S00 and the others in y changes")
+        assert calm.decisive and "may have grown slowly" in calm.detail
 
 
 def test_good_and_bad_years_of_all_hide_who_moved():

@@ -1107,9 +1107,9 @@ def _in_percent(v: Variable, effect: float, in_logs: Callable[[np.ndarray], floa
 
 
 def _other_label(table: ColumnTable, g: Variable, x: np.ndarray, amount: np.ndarray,
-                 edges: np.ndarray, c: float, what: str) -> tuple[list[Check], str]:
+                 edges: np.ndarray, t: Test, what: str) -> tuple[list[Check], str]:
     """Did rows only change their label? That is said where it seems so, in a sentence too."""
-    found = moved(table, g, x, amount, edges, c)
+    found = moved(table, g, x, amount, edges, t.cutoff, t.gap[0])
     if found is None:
         return [], ""
     detail, sentence = in_words(found, called(g), g.source, what)
@@ -1702,6 +1702,50 @@ def _same_number(table: ColumnTable, f: Finding, rng: np.random.Generator) -> No
                 f"{since}"))
 
 
+BESIDE_THEM = {"group": "but not for the others", "more": "more than for the others"}
+
+
+def what_others_do(table: ColumnTable, t: Test, v: Variable, s: GroupSeries, gap: float,
+                   rivals: np.ndarray, rng: np.random.Generator, *, abrupt: bool = False
+                   ) -> tuple[Sides, Check, str]:
+    """Each side alone at the date of a break of size ``gap`` between them, whether the others stay
+    calm, and who moved. ``rivals``: what each other group does at that date. ``abrupt``: the units
+    show that the gap did not grow slowly, even if no side alone can show it."""
+    g, x, rows = table[t.group], table[t.running].values, table.rows_are
+    sides = who_moved(s, t.cutoff, t.kind, gap, rng)
+    sides = replace(sides, shared=True) if abrupt else sides
+    many = Restless() if _against(table, g) is None or t.kind != "jump" else restless(
+        s, x, v.values, np.where(g.values == 1, ITSELF, table.labels(g.source)), ITSELF, t.cutoff,
+        gap)  # also those that are left out of the comparison
+    o = sides.others
+    common = _change(v, Effect(o.estimate, o.se, o.ci, o.left, o.right))[0]
+    story = sides.story
+    if story == "group" and (many.many or not np.all(np.abs(rivals) < abs(gap))):
+        story = "unclear"  # some other group changes by as much
+    return sides, _stay_calm(sides, many, who(g), t.kind, rows, common), story
+
+
+def jump_of_group(t: Test, story: str, e: Effect, jump: str, the: str, whose: str, where: str) -> str:
+    """The headline of a jump in the gap between a group and the others, by who moved."""
+    other_way = "drop" if e.estimate > 0 else "jump"
+    return _title(t, {
+        "against": f"A {jump} in {the} for {whose} {where}, and a {other_way} for the others",
+        "others": f"A {other_way} in {the} for the others {where}, but not for {whose}",
+        "neither": f"The distance between {whose} and the others in {the} changes {where}",
+    }.get(story, f"A {jump} in {the} for {whose} {where}, "
+                 f"{BESIDE_THEM.get(story, 'compared with the others')}"),
+        f"jump in {the} for {whose} {where}, compared with the others")
+
+
+def other_labels(table: ColumnTable, t: Test) -> tuple[list[Check], str]:
+    """Did what the group lost at that date arrive at the others under another label?"""
+    raw, x = table[t.target], table[t.running].values
+    if t.kind != "jump" or not adds_up(raw):
+        return [], ""
+    edges = periods(x, lambda u: count_grid(u, True))
+    return _other_label(table, table[t.group], x, plain(raw), edges, t, raw.source)
+
+
 def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """One group leaves the path of all others."""
     v, g = table.along(r.key, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
@@ -1743,12 +1787,8 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     # a gap that drifted steadily is extended at its own pace: that finds an abrupt change, but
     # the others no longer show what would have happened
     drifting = drift and gap.pretrend_p <= 0.05
-    sides = who_moved(s, c, t.kind, gap.estimate, rng.spawn(1)[0])
-    many = Restless() if own is None or t.kind != "jump" else restless(  # also those left out
-        s, x, y, np.where(flag == 1, ITSELF, table.labels(g.source)), ITSELF, c, gap.estimate)
-    both, story = sides.others, sides.story
-    common = _change(v, Effect(both.estimate, both.se, both.ci, both.left, both.right))[0]
-    where, rows = _where(r, t), table.rows_are
+    sides, calm, story = what_others_do(table, t, v, s, gap.estimate, rivals, rng.spawn(1)[0])
+    both, where, rows = sides.others, _where(r, t), table.rows_are
     at = where.partition(" ")[2]
     checks = [
         _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
@@ -1762,7 +1802,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                  "too few earlier periods to check the trend"),
         # "but not for the others": the others have to stay calmer than this group
         replace(_placebo(p_space, rivals.size, "groups"), decisive=True),
-        _stay_calm(sides, many, who(g), t.kind, rows, common),
+        calm,
         _sharp(t, r.kind == "time"),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
         _held_out(held.confirmed, held.n_halves, held.effect),
@@ -1779,20 +1819,9 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     e = Effect(gap.estimate, gap.se, gap.ci, right - gap.estimate, right,
                bandwidth=treated.bandwidth)
     the, not_here = _the(v, rows), f"{who(g)} {where}, compared with the others"
-    if story == "group" and (many.many or not np.all(np.abs(rivals) < abs(gap.estimate))):
-        story = "unclear"  # some other group changes by as much
-    beside = {"group": "but not for the others", "more": "more than for the others"}.get(
-        story, "compared with the others")
     if t.kind == "jump":
         told, average = _told(v, e), f"From {at} on, {_average(v, rows)} for {called(g)}"
-        other_way = "drop" if e.estimate > 0 else "jump"
-        headline = _title(t, {
-            "against": f"A {_jump(e, told)} in {the} for {who(g)} {where}, and a {other_way} for "
-                       "the others",
-            "others": f"A {other_way} in {the} for the others {where}, but not for {who(g)}",
-            "neither": f"The distance between {who(g)} and the others in {the} changes {where}",
-        }.get(story, f"A {_jump(e, told)} in {the} for {who(g)} {where}, {beside}"),
-            f"jump in {the} for {not_here}")
+        headline = jump_of_group(t, story, e, _jump(e, told), the, who(g), where)
         sentence = _answer(
             t, e, told, f"{average} is {told.right} instead of {told.the_left} that all other "
             f"{rows} imply{told.both}.",
@@ -1807,7 +1836,8 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                       f"{who(g)}",
             "neither": f"The distance between {who(g)} and the others in {the} changes its course "
                        f"{where}",
-        }.get(story, f"The trend in {the} for {who(g)} bends {_bend(e)} {where}, {beside}"),
+        }.get(story, f"The trend in {the} for {who(g)} bends {_bend(e)} {where}, "
+                     f"{BESIDE_THEM.get(story, 'compared with the others')}"),
             f"bend in the trend of {the} for {not_here}")
         sentence = _answer(
             t, e, told, f"{slope} is {told.right} instead of the {told.left} that all other "
@@ -1827,11 +1857,9 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                     f"{who(g)} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
                     "the others")
     sentence += season_words(v.season) + usual_words(table, v)
-    if t.kind == "jump" and adds_up(raw := table[t.target]):
-        change, said = _other_label(table, g, x, plain(raw), periods(
-            x, lambda u: count_grid(u, True)), c, raw.source)
-        checks += change
-        sentence += said
+    change, said = other_labels(table, t)
+    checks += change
+    sentence += said
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
             f"moving alongside the other {rows}, with the slight drift that it had before" if drift
             else f"moving in parallel with the other {rows}")
@@ -1930,7 +1958,7 @@ def _count(table: ColumnTable, t: Test, r: Variable, window: float | None = None
     relabelled = ""
     if group is not None and timed and t.kind == "jump":
         change, relabelled = _other_label(
-            table, table[group], r.values, np.ones(table.n), edges, t.cutoff, table.rows_are)
+            table, table[group], r.values, np.ones(table.n), edges, t, table.rows_are)
         checks += change
     step = step_name(float(edges[1] - edges[0]), r)
     unit = f"per {step}"

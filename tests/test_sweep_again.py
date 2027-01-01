@@ -252,14 +252,15 @@ def test_a_programme_of_seven_years_in_one_region_is_one_story(breaks, said):
 
 
 def test_two_regions_may_go_opposite_ways_for_the_same_years():
-    """The clearer one does not take the other one along, and nobody else seems to change."""
+    """The clearer one does not take the other one along, and nobody else seems to change. Of the
+    smaller change nobody can say that no other region changed as much."""
     df = regions(np.random.default_rng(4), (7, 0.15), (14, 1 / 1.15 - 1), noise=0.01)
     some = (df["region"] == "Alpha") & df["year"].between(2006, 2012)
     df.loc[some, "income"] = (df.loc[some, "income"] / 1.25).round()
     out = sweep(df, rng=np.random.default_rng(0), designs=["did"], replicas=199)
     assert sorted(f.headline for f in out.findings) == [
-        f"A temporary {what} from 2006 to 2012, but not for the others"
-        for what in ("drop in income for Alpha", "rise in income for Delta")]
+        "A temporary drop in income for Alpha from 2006 to 2012, but not for the others",
+        "A temporary rise in income for Delta from 2006 to 2012, compared with the others"]
 
 
 def test_a_unit_may_change_a_few_periods_after_its_last_change():

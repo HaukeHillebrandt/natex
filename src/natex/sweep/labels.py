@@ -56,9 +56,10 @@ def plain(v: Variable) -> np.ndarray:
 
 
 def moved(table: ColumnTable, group: Variable, x: np.ndarray, amount: np.ndarray,
-          edges: np.ndarray, c: float) -> Moved | None:
+          edges: np.ndarray, c: float, since: float = np.nan) -> Moved | None:
     """Did the other labels of the column get at ``c`` what the ``group`` lost there, or lose what
-    it got? ``amount``: what every row counts for. ``edges`` of the periods."""
+    it got? ``amount``: what every row counts for. ``edges`` of the periods. ``since``: where the
+    change began, if it took several steps until ``c``."""
     if group.source not in table.categories or table.panel is not None and (
             group.source == table.panel.unit):
         return None
@@ -74,7 +75,8 @@ def moved(table: ColumnTable, group: Variable, x: np.ndarray, amount: np.ndarray
     shape = names.size, edges.size - 1
     sums = np.bincount(which * shape[1] + k[ok], amount[ok], shape[0] * shape[1]).reshape(shape)
     at = int(np.searchsorted(edges, c + 1e-6, side="right")) - 1
-    for before, after in STEPS:
+    first = np.searchsorted(edges, since - 1e-6, side="right") - 1 - at  # NaN: behind all
+    for before, after in (*STEPS, *([(int(first), 0)] if first < -1 else [])):
         a, b = at + before, at + after
         if a < 0 or b >= shape[1]:
             continue

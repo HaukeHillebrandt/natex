@@ -45,10 +45,9 @@ def _models(share: float, others: float, *, seed: int = 0, n: int = 800, course:
 def test_others_among_which_it_never_occurs_are_no_comparison(tmp_path):
     table, f = _examined(_models(0.45, 0.0), "dataset = WikiText", "domain = Language", 2017.5)
     assert f.test.design == "did" and "others" not in f.headline
-    assert f.headline.startswith(
-        "A jump in the share of rows with dataset = WikiText for Language in Jul 2017")
-    assert f.sentence.startswith("For domain = Language, the share of rows with dataset = WikiText "
-                                 "goes from 0% just before to ")
+    assert f.headline.startswith("The first rows with dataset = WikiText for Language ")
+    assert ": 0 of 140 rows before and " in f.sentence
+    assert "By lines through the rows on both sides, the share of rows with" in f.sentence
     assert "There is nobody to compare with: no other rows have dataset = WikiText." in f.sentence
     assert "there is no comparison group" in f.assumption
     assert f.grade == "moderate"  # never strong without a comparison
@@ -59,7 +58,7 @@ def test_others_among_which_it_never_occurs_are_no_comparison(tmp_path):
 
 def test_others_among_which_it_sometimes_occurs_are_one():
     _, f = _examined(_models(0.45, 0.06), "dataset = WikiText", "domain = Language", 2017.5)
-    assert f.headline.endswith("but not for the others")
+    assert "Compared with all other rows, the share of rows with dataset = WikiText" in f.sentence
     assert {"placebo groups", "others stay calm"} <= {c.name for c in f.checks}
 
 
@@ -97,8 +96,10 @@ def _in_plain_numbers(df: pd.DataFrame):
             v.transform == "log10") else v for v in table.variables])
 
 
-@pytest.mark.parametrize("column", ["units", "what"])
+@pytest.mark.parametrize("column", ["topic", "what"])
 def test_a_column_that_says_in_which_unit_numbers_are_is_known(column):
+    """Its name does not say so. Where it does, the numbers are taken apart when the table is
+    read (natex.sweep.quantities)."""
     table = _in_plain_numbers(_plants(column))
     assert measured_by(table, table["value"]) == column
     for design, group in (("waves", f"{column} = chips"), ("waves", "place = here"), ("its", None)):
@@ -110,7 +111,7 @@ def test_a_column_that_says_in_which_unit_numbers_are_is_known(column):
 
 
 def test_logarithms_can_be_compared_in_any_unit():
-    table = build_table(_plants())
+    table = build_table(_plants("what"))
     assert table["value"].transform == "log10" and measured_by(table, table["value"]) is None
 
 
