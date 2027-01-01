@@ -739,6 +739,9 @@ def _second_laws(table: ColumnTable, events: list[Event], kept: list[Event], rng
     the minimum wage of a state stays as it is. Every variable is judged by itself. A law that
     shows nothing then becomes a part of the other one."""
     laws, back = ("policy", "dose"), []
+    for o in kept:  # which laws are a part of another one is settled here
+        if o.lead.design in laws:
+            o.parts = [t for t in o.parts if t.design not in laws]
     for e in sorted(events, key=lambda e: e.lead.p_value):
         if e.lead.design not in laws or any(e is o for o in kept):
             continue
@@ -1232,7 +1235,7 @@ def _on_firm_ground(tests: list[Test]) -> list[Test]:
 
 def _other_laws(table: ColumnTable, lead: Test, laws: list[Test]) -> list[str]:
     """What a reader has to know about laws and amounts that are told as a part of ``lead``: two
-    that change together cannot be told apart."""
+    that change together, but for a case or two, cannot be told apart."""
     def moves(rows: ColumnTable, t: Test) -> int:
         """How often it changes within a unit."""
         d = pd.DataFrame({"unit": rows.units[t.unit], "when": rows[t.running].values,
@@ -1246,9 +1249,9 @@ def _other_laws(table: ColumnTable, lead: Test, laws: list[Test]) -> list[str]:
         if lead.design not in ("policy", "dose"):
             return f"{what} there"
         alone = moves(table.while_it_stays(lead.group, t.unit, t.running), t)
-        return f"{what}, and these data cannot tell the two apart" if (
-            alone <= 0.2 * moves(table, t)) else (
-            f"{what} for some of them, and shows nothing by itself while "
+        return f"{what} as well, and these data cannot tell the two apart" if (
+            alone <= max(2, 0.2 * moves(table, t))) else (
+            f"{what} as well in some cases, and shows nothing by itself while "
             f"{table[lead.group].source} stays as it is")
 
     return list(dict.fromkeys(words(t) for t in laws))[:4]

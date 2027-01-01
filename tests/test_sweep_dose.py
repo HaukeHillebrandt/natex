@@ -575,9 +575,9 @@ def test_units_are_cut_where_another_amount_changes():
 
 @pytest.mark.parametrize("tax", [True, False])
 @pytest.mark.parametrize("later, told", [
-    (0, "licence switches on, and these data cannot tell the two apart"),
-    (1, "licence switches on for some of them, and shows nothing by itself while {} stays as it "
-        "is")])
+    (0, "licence switches on as well, and these data cannot tell the two apart"),
+    (1, "licence switches on as well in some cases, and shows nothing by itself while {} stays as "
+        "it is")])
 def test_a_second_law_that_comes_with_the_first_is_the_same_story(later, told, tax):
     r = _sweep(_two_laws(0.0, later=later, tax=tax, seed=1 + tax), designs=["policy", "dose"])
     found, clear = ([f for f in r.found if f.test.target == "sales"],
