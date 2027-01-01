@@ -50,8 +50,6 @@ FEWEST = 3  # steps in one direction that make a climb: one value in between is 
 LARGEST = 0.6  # of a climb in one of its steps: with more in it that step is the jump
 CLEARLY = 8.0  # how much better (in twice the logarithm of the likelihood) a climb has to be
 CLOSE = 2.0  # of climbs that describe the values about as well as the best one, the longest counts
-RUN = 5  # rows that come close together are a run: one job, one delivery
-TINY = 10.0  # times closer than rows are on average
 SHORTER = (0.7, 0.5, 0.35, 0.25)  # of the window
 MANY = 1000  # values that count on their own, if each has one row or rows do not hang together
 ASKED = ("its", "rd", "within", "did", "arrivals", "density")  # of which there are averages in order
@@ -99,7 +97,7 @@ def steps_of(table: ColumnTable, f: Finding, t: Test) -> Steps | None:
                  rho=rho)
 
 
-def straight(s: Steps, c: float, b: int, width: float) -> tuple | None:
+def _straight(s: Steps, c: float, b: int, width: float) -> tuple | None:
     """Lines through the values before number ``b`` and from it on, no further than ``width`` from
     ``c``: ((level at c, slope) twice, what they leave over)."""
     u = s.center - c
@@ -184,7 +182,7 @@ def another_date(s: Steps, c: float, first: float, last: float) -> float | None:
     size, best = s.lines[1][0] - s.lines[0][0], (np.inf, None)
     for b in np.flatnonzero((s.start > first) & (s.start <= last + 1e-9)):
         at = float(s.start[b])
-        fit = None if at == c else straight(s, at, int(b), s.width)
+        fit = None if at == c else _straight(s, at, int(b), s.width)
         if fit is None or not (fit[0][1][0] - fit[0][0][0]) / size > 0.5:
             continue
         if at_the_levels(s, at, fit[0], s.width) is True:
@@ -196,33 +194,11 @@ def shorter(s: Steps, c: float) -> float | None:
     """The widest shorter window in which the lines end where the nearest values are."""
     b, size = int(np.searchsorted(s.start, c - 1e-9)), s.lines[1][0] - s.lines[0][0]
     for part in SHORTER if np.isfinite(s.width) else ():
-        fit = straight(s, c, b, part * s.width)
+        fit = _straight(s, c, b, part * s.width)
         if fit is not None and (fit[0][1][0] - fit[0][0][0]) * size > 0 and at_the_levels(
                 s, c, fit[0], part * s.width) is True:
             return part * s.width
     return None
-
-
-def edge_of_a_run(x: np.ndarray, y: np.ndarray, c: float, before: float, after: float
-                  ) -> tuple[float, float] | None:
-    """(last place before, first place after) at the end of the run of rows that the cut at ``c``
-    goes through: the results of one job, minutes apart, among jobs that are days apart. None if
-    the cut is between two runs, or if the rows come one by one."""
-    places = np.unique(x)
-    j, gaps = int(np.searchsorted(places, c - 1e-12)), np.diff(places)
-    if not 0 < j < places.size or gaps.size < 2 * RUN:
-        return None
-    usual = (places[-1] - places[0]) / gaps.size
-    wide = np.flatnonzero(gaps > usual / TINY)  # between these the rows come close together
-    first = int(wide[wide < j - 1].max(initial=-1)) + 1
-    last = int(wide[wide > j - 1].min(initial=gaps.size))
-    if gaps[j - 1] > usual / TINY or last - first + 1 < RUN:
-        return None
-    inside = y[(x >= places[first]) & (x <= places[last])].mean()
-    new = first if abs(inside - after) < abs(inside - before) else last + 1
-    if not 0 < new < places.size or gaps[new - 1] < usual:
-        return None
-    return float(places[new - 1]), float(places[new])
 
 
 # ---------------------------------------------------------------------------------------
@@ -238,16 +214,6 @@ def settled(table: ColumnTable, f: Finding, again: Callable[..., Finding]) -> Fi
     s = steps_of(table, f, t) if t.design in ASKED and np.isfinite(f.effect.estimate) else None
     if s is None:
         return f
-    if timed and t.label is None and t.design in ("its", "did"):
-        part = part_of(table, t)
-        x, y = part[t.running].values, part[t.target].values
-        ok = np.isfinite(x) & np.isfinite(y)
-        ok &= True if t.group is None else table[t.group].values == 1
-        edge = edge_of_a_run(x[ok], y[ok], t.cutoff, f.effect.left, f.effect.right)
-        g = None if edge is None else again(replace(t, cutoff=edge[1], gap=edge))
-        if g is not None and g.effect.estimate * f.effect.estimate > 0:
-            f, t = g, g.test
-            s = steps_of(table, f, t)
     there = at_the_levels(s, t.cutoff, s.lines, s.width)
     if t.label is None:  # else somebody, or a rule, has fixed the place
         way = climb(s, t.cutoff, there) if timed else None

@@ -7,7 +7,7 @@ import pytest
 from natex.sweep.columns import build_table
 from natex.sweep.designs import Job, run_job
 from natex.sweep.findings import examine
-from natex.sweep.nearest import Steps, at_the_levels, climb, edge_of_a_run
+from natex.sweep.nearest import Steps, at_the_levels, climb
 
 
 def _found(df, design, target, seed=0, **kw):
@@ -119,41 +119,3 @@ def test_true_jumps_hardly_ever_look_like_climbs():
         there = at_the_levels(s, 40, s.lines, np.inf)
         told += there is False or climb(s, 40, there) is not None
     assert told <= 5
-
-
-def _jobs(seed=0):
-    """Scores of 30 jobs of 40 runs each, minutes apart, and days between two jobs. Since the 16th
-    job they are higher."""
-    rng = np.random.default_rng(seed)
-    start = np.cumsum(rng.uniform(3, 9, 30))
-    day = np.concatenate([s + np.sort(rng.uniform(0, 0.1, 40)) for s in start])
-    job = np.repeat(np.arange(30), 40)
-    return day, 50 + 10 * (job >= 15) + rng.normal(0, 4, day.size), start
-
-
-def test_no_cut_goes_through_the_runs_of_one_job():
-    """The date was midnight, inside of one job of 63 runs from 22:17 to 01:00."""
-    day, score, start = _jobs()
-    inside = day[15 * 40 + 12]  # twelve runs of the first better job lie before the cut
-    last, first = edge_of_a_run(day, score, inside, 50.0, 60.0)
-    assert last == day[15 * 40 - 1] and first == day[15 * 40]
-    last, first = edge_of_a_run(day, score, day[15 * 40 - 12], 50.0, 60.0)
-    assert last == day[15 * 40 - 1] and first == day[15 * 40]
-    assert edge_of_a_run(day, score, first, 50.0, 60.0) is None  # between two jobs: it stays
-    days = np.arange(200.0)
-    assert edge_of_a_run(days, (days >= 100) * 1.0, 100.0, 0.0, 1.0) is None
-
-
-def test_the_sweep_moves_the_date_to_the_edge_of_the_job():
-    from dataclasses import replace
-
-    day, score, start = _jobs()
-    when = pd.Timestamp("2024-01-01") + pd.to_timedelta(day, "D")
-    df = pd.DataFrame({"started": when.strftime("%Y-%m-%d %H:%M:%S"), "score": score.round(1)})
-    table, rng = build_table(df), np.random.default_rng(0)
-    x = np.sort(table["started"].values)
-    job = Job("its", "started", ("score",), at=float(x[15 * 40 + 12]), only=("jump",))
-    t = replace(run_job(table, job, rng, replicas=99)[0], p_value=1e-5, named=float("nan"),
-                label=None)
-    f = examine(table, t, rng)
-    assert abs(f.test.cutoff - x[15 * 40]) < 1e-9
