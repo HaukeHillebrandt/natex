@@ -190,21 +190,23 @@ class Pool:
 
     def by_cutoff(self, res: DEEResult) -> list[dict]:
         """The effect at every cutoff, from all rows of its places at once, and by how much the
-        plain comparison is wrong just below and just above it."""
+        plain comparison is wrong just below and just above it; NaN where nobody, or everybody,
+        is treated, since there is none."""
         data, out = self.data.with_outcome(res.outcome), []
         for i, d in enumerate(self.designs):
             mine = [k for k, e in enumerate(res.vknn.experiments) if e.cutoff == i and res.used[k]]
             if not mine:
                 continue
             places = [res.vknn.experiments[k] for k in mine]
-            whole = local_2sls(data, replace(
-                places[0], members=np.concatenate([e.members for e in places]),
-                group1=np.concatenate([e.group1 for e in places])))
-            wrong, jump = (float(np.mean(v[mine])) for v in (res.bias_obs, res.obs_jump))
+            rows = np.concatenate([e.members for e in places])
+            up = np.concatenate([e.group1 for e in places])
+            whole = local_2sls(data, replace(places[0], members=rows, group1=up))
+            wrong, half = (float(np.mean(v[mine])) for v in (res.bias_obs, res.obs_jump / 2))
+            below, above = (error if _mixed(data.T[rows[side]]) else float("nan")
+                            for side, error in ((~up, wrong - half), (up, wrong + half)))
             out.append({"cutoff": _short(d), "places": len(mine), "effect": whole.tau,
                         "se": whole.se, "interval": list(whole.ci),
-                        "plain_error_just_below": wrong - jump / 2,
-                        "plain_error_just_above": wrong + jump / 2,
+                        "plain_error_just_below": below, "plain_error_just_above": above,
                         "p_same_error": same_error(data, places, self.cutoffs[i])})
         return out
 
@@ -231,6 +233,12 @@ def agreement(effects: list[dict]) -> float:
     return float(stats.chi2.sf(q, tau.size - 1))
 
 
+def _mixed(t: np.ndarray) -> bool:
+    """Are there treated and untreated rows to compare? With fewer, ``comparable_rows`` counts
+    the rows as having no counterpart."""
+    return 0.02 <= t.mean() <= 0.98
+
+
 def same_error(data: Dataset, places: list[QuasiExperiment], cutoff: Cutoff) -> float:
     """How often the plain comparison changes at least this much from one side of a cutoff to the
     other by chance, when it is equally wrong on both. The effect itself does not jump there, so
@@ -242,7 +250,7 @@ def same_error(data: Dataset, places: list[QuasiExperiment], cutoff: Cutoff) -> 
     t, away = data.T[rows], data.Z[rows, cutoff.across] - cutoff.at
     X = np.c_[t * up, t, up, away, away * up, place]
     change, se = (v[0] for v in hc1_ols(X, data.y[rows]))
-    if min(np.ptp(t[up]), np.ptp(t[~up])) == 0 or not se > 0:
+    if not (_mixed(t[up]) and _mixed(t[~up]) and se > 0):
         return float("nan")
     return float(2 * stats.t.sf(abs(change) / se, rows.size - X.shape[1]))
 

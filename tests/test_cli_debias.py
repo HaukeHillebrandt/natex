@@ -19,7 +19,9 @@ def debias(df, folder, *more, treatment="T"):
     done = CliRunner().invoke(app, ["debias", str(folder / "table.csv"), "--treatment", treatment,
                                     "--outcome", "y", "--out", str(folder), *more])
     assert done.exit_code == 0, done.output
-    return " ".join(done.output.split()), json.loads((folder / "dee_result.json").read_text())
+    found = json.loads((folder / "dee_result.json").read_text())
+    assert all(isinstance(line, str) and line for line in found["said"])  # no gaps in between
+    return " ".join(done.output.split()), found
 
 
 def smooth_rise(n=3000):
@@ -62,6 +64,19 @@ def test_the_places_come_from_the_calibrated_search(tmp_path):
     assert len(used) >= 3 and all(e["first_stage_t"] ** 2 >= 10 for e in used)
     assert all(e["place"] in said for e in used)
     assert found["p_same_effect"] > 0.01
+
+
+def test_where_nobody_below_the_cutoff_is_treated_there_is_no_error_below(tmp_path):
+    """There is no plain comparison below, but it was said to be wrong by 1.1 there. Above, it is,
+    and only rows above have a counterpart."""
+    df = rule()
+    got = df["T"] * (df["x0"] >= 0)
+    df = df.assign(T=got, y=df["y"] - df["T"] + got)
+    _, found = debias(df, tmp_path)
+    (cutoff,), a = found["cutoffs"], found["average"]
+    assert cutoff["plain_error_just_below"] is None and cutoff["p_same_error"] is None
+    assert cutoff["plain_error_just_above"] > 1
+    assert a["ci_low"] < 1 < a["ci_high"] < a["plain"]
 
 
 @pytest.mark.parametrize("options", [[], ["--forcing", "x0,x1"]])

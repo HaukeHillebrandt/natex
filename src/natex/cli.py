@@ -1415,7 +1415,7 @@ def debias(
         "params": {**at.params, "map": mapped, "grid": grid, "weighting": weighting,
                    "seed": seed, "csv": str(csv)},
         "average": average, "p_same_effect": p_same, "cutoffs": by_cutoffs,
-        "said": [*said, *result], "diagnostics": diagnostics, "experiments": [],
+        "said": [*said, *filter(None, result)], "diagnostics": diagnostics, "experiments": [],
         "weights": {"w_debias": float("nan"), "strategy": weighting, "detail": {"reason": why}},
         "grid": {"columns": at.axes, "query": []},
     }
