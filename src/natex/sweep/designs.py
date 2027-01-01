@@ -44,7 +44,7 @@ from dataclasses import dataclass, field, fields, replace
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import dates_to_decimal_years, even_dates, name_words
+from natex.data.parse import dates_to_decimal_years, day_numbers, even_dates, name_words
 from natex.data.records import nobody_knows
 from natex.estimate.bunching import excess_mass, find_pile
 from natex.sweep.breaks import (
@@ -951,8 +951,36 @@ def _first_days(x: np.ndarray, months: int) -> np.ndarray:
     return begin[lo - 1: hi + 1]
 
 
-def count_grid(x: np.ndarray, timed: bool) -> np.ndarray:
-    """Bin edges for counting rows, of equal width (for dates: whole months, quarters, years)."""
+def _midnights(day: np.ndarray) -> np.ndarray:
+    """Where days, counted from 1 January 1970, begin among decimal years, and a hair before it."""
+    return dates_to_decimal_years(pd.Series(np.asarray(day).astype("datetime64[D]"))) - 5e-10
+
+
+def _whole_weeks(x: np.ndarray) -> int:
+    """The steps of a week or two, in days, in which the rows of these dates can be counted; else 0.
+
+    Each has to hold some 50 rows, and there are no more steps than a search can go through. Whole
+    weeks, for weekends are no news. Where one day of the month has a tenth of all rows, often the
+    first, the others may not have been known."""
+    if x.size < 50 or x.min() < 1000 or x.max() >= 2300:
+        return 0
+    seen, rows = np.unique(day_numbers(x).astype("datetime64[D]"), return_counts=True)
+    of_month = (seen - seen.astype("datetime64[M]")).astype(int)
+    if seen.size < 30 or np.bincount(of_month, rows).max() > 0.1 * x.size:
+        return 0
+    day = seen.astype(float)
+    weeks, apart = (day[-1] - day[0] + 1) / 7, np.median(np.diff(day))
+    return next((7 * k for k in (1, 2) if weeks / k <= min(MAX_BINS, x.size / 50)
+                 and apart <= 7 * k), 0)
+
+
+def count_grid(x: np.ndarray, timed: bool, weeks: bool = False) -> np.ndarray:
+    """Bin edges for counting rows, of equal width (for dates: whole months, quarters, years, or
+    one or two ``weeks`` where there are enough rows for that)."""
+    if timed and weeks and (step := _whole_weeks(x)):
+        first, last = day_numbers(np.array([x.min(), x.max()]))
+        first -= float(_midnights(np.array([first]))[0] > x.min())  # a row of the afternoon
+        return _midnights(first + step * np.arange((last - first) // step + 2))
     if timed:
         span = float(np.ptp(x))
         if np.all(x == np.round(x)):
@@ -990,11 +1018,24 @@ def _is_edge(edges: np.ndarray, at: float) -> bool:
     return bool(np.abs(edges - at).min() <= 0.01 * (edges[1] - edges[0]))
 
 
+def _in_weeks(edges: np.ndarray) -> bool:
+    """Are these periods of one or two weeks? The shortest ones besides have a month."""
+    return bool(edges[0] >= 1000 and edges[1] - edges[0] < 20 / 365)
+
+
 def count_edges(x: np.ndarray, timed: bool, at: float | None = None,
-                end: float | None = None) -> np.ndarray:
+                end: float | None = None, weeks: bool = False) -> np.ndarray:
     """The steps in which rows are counted; a cutoff known in advance lies between two of them,
-    and a stretch of time that is known in advance is made of whole steps."""
-    edges = _align(count_grid(x, timed), at, timed)
+    and a stretch of time that is known in advance is made of whole steps. Steps of ``weeks`` stay
+    what they are: the last one in the stretch gets the days that are left over."""
+    edges = count_grid(x, timed, weeks)
+    if weeks and end is not None and _in_weeks(edges):
+        first, second, last, at, end = day_numbers(np.r_[edges[[0, 1, -1]], at, end])
+        step = second - first
+        return _midnights(np.r_[at - step * np.arange((at - first) // step, 0, -1),
+                                at + step * np.arange(max(1, (end - at) // step)),
+                                end + step * np.arange((last - end) // step + 1)])
+    edges = _align(edges, at, timed)
     if end is not None and not (_is_edge(edges, at) and _is_edge(edges, end)):
         step = (end - at) / max(1, round((end - at) / (edges[1] - edges[0])))
         before, after = (min(int((side + 1e-9) / step), MAX_BINS // 2)
@@ -1006,13 +1047,15 @@ def count_edges(x: np.ndarray, timed: bool, at: float | None = None,
 def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None,
            unit: np.ndarray | None = None) -> np.ndarray:
     """Rows per bin on a variance-stabilised scale (roughly normal with variance one). February is
-    short: it counts as many rows as it would have in a month of usual length.
+    short: it counts as many rows as it would have in a month of usual length. Weeks are alike, but
+    for one that has days left over (``count_edges``).
 
     With ``unit``, how many different units a bin has seen."""
     x, unit = (x, unit) if keep is None else (x[keep], None if unit is None else unit[keep])
     if unit is None:
         c, width = np.histogram(x, edges)[0], np.diff(edges)
-        c = c * width.mean() / width if np.ptp(width) > 1e-6 * width.mean() else c
+        usual = np.median(width) if _in_weeks(edges) else width.mean()
+        c = c * usual / width if np.ptp(width) > 0.01 * usual else c
     else:
         inside = np.isfinite(x) & (x >= edges[0]) & (x <= edges[-1])
         at = np.minimum(np.searchsorted(edges, x[inside], side="right") - 1, edges.size - 2)
@@ -1034,6 +1077,23 @@ def without_season(r: Variable, edges: np.ndarray, z: np.ndarray, *,
     start = edges[:-1] + (1e-3 if dated else 0.0)  # the month that begins there
     s = seasonal(z, cycles_of(r.key, start if dated else np.round(start), dated), shape=shape)
     return (z, None) if s is None else (z - s.values, s.every)
+
+
+def _to_the_days(t: BreakTest, x: np.ndarray, edges: np.ndarray, season: np.ndarray,
+                 use: np.ndarray) -> BreakTest:
+    """``t`` with both ends moved from the edges of the weeks to the days, by the rows of every day
+    in the periods in ``use``. ``season``: what was taken out of each of them."""
+    first, last = day_numbers(edges[[0, -1]])
+    days = np.arange(first, last + 1)
+    z = 2.0 * np.sqrt(np.histogram(x, _midnights(days))[0] + 3.0 / 8.0)
+    weekday, start = days[:-1].astype(int) % 7, _midnights(days[:-1])
+    period = np.searchsorted(edges, start + 1e-9, side="right") - 1
+    z -= (np.bincount(weekday, z) / np.maximum(np.bincount(weekday), 1))[weekday]  # Sundays
+    z -= season[period] / np.sqrt(np.bincount(period)[period])
+    known, begin = use[period], edges[:-1][use]
+    moved = exact_ends(t, start[known], z[known], Bins(
+        period[known], begin, begin, edges[1:][use], np.diff(edges)[use]))
+    return replace(moved, n_left=t.n_left, n_right=t.n_right)
 
 
 def _refine_density(t: BreakTest, x: np.ndarray, width: float) -> BreakTest:
@@ -1339,11 +1399,18 @@ def count_tests(
     # born before and after a day: the rows of a rule are counted along a time as well
     asked = ("jump",) if not timed else job.kinds if job.design == "arrivals" else KINDS
     kinds = tuple(k for k in asked if k != SPELL)
+    weeks = timed and job.at is None and SPELL in asked and _whole_weeks(x) > 0
+    if weeks and kinds:
+        # What lasts a while may begin and end in the middle of a month, and is looked for in
+        # weeks. What lasts for good shows in months as well, where a busy week after another
+        # does not look like a new level.
+        return [t for only in (kinds, (SPELL,)) for t in count_tests(
+            table, replace(job, only=only), rng, replicas=replicas)]
     if x.size < 50 or np.unique(x).size < 15:
         why = "fewer than 50 rows or 15 distinct values"
         return [_record(job, key, untestable(k, why, x.size)) for key in job.targets
                 for k in asked]
-    edges = count_edges(x, timed, job.at, job.end)
+    edges = count_edges(x, timed, job.at, job.end, weeks)
     at, last = (c if c is None or not (timed and _is_edge(edges, c)) else
                 float(edges[np.argmin(np.abs(edges - c))]) for c in (job.at, job.end))
     use, gone = periods_of(edges, job), periods_out(edges, job)
@@ -1373,8 +1440,10 @@ def count_tests(
             g = table[key.removeprefix(f"{ROWS}: ")].values[known]
             c, total = counts(x, edges, g == 1, unit), int((g == 1).sum())
             inside = int(np.histogram(x[g == 1], edges)[0][use].sum())
+        seen = c
         c = without_season(table[job.running], edges, c,
-                           shape=np.stack(shapes) if shapes else None)[0][use]
+                           shape=np.stack(shapes) if shapes else None)[0]
+        season, c = seen - c, c[use]
         tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
             k: untestable(k, "fewer than 50 rows in the group", total) for k in asked}
         if SPELL in asked and total >= 50:
@@ -1383,6 +1452,8 @@ def count_tests(
             tests["jump"] = tests["jump"].each(
                 lambda t: _refine_density(t, x, float(edges[1] - edges[0])))
         for t in tests.values():
+            if weeks and unit is None and t.p_value <= REFINE_BELOW:
+                t = _to_the_days(t, x if key == ROWS else x[g == 1], edges, season, use)
             out += _told(job, key, t, counts="periods" if timed else "bins", rows=inside)
     return out
 

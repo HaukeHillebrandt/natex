@@ -2,7 +2,11 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
+from natex.data.parse import dates_to_decimal_years, day_numbers
+from natex.sweep.columns import build_table
+from natex.sweep.designs import ROWS, Job, count_edges, count_grid, run_job
 from natex.sweep.runner import sweep
 
 DAYS = pd.date_range("2019-01-01", "2022-12-31", freq="D")
@@ -106,3 +110,84 @@ def test_a_row_that_stands_for_a_period_is_no_event():
                        for t in "abcdef"])
     f = next(f for f in _sweep(towns, designs=["its"]).found)
     assert _number(f) is None
+
+
+# ---------------------------------------------------------------------------------------
+# the steps in which rows are counted
+# ---------------------------------------------------------------------------------------
+
+
+def _admissions(first="2000-01-01", last="2000-01-01", share=1.0, seed=0, per_day=10.0,
+                start="2018-01-01", end="2021-12-31", weekend=1.0, season=0.0) -> pd.DataFrame:
+    """One row per admission: from ``first`` to ``last`` there are fewer of them."""
+    days, rng = pd.date_range(start, end, freq="D"), np.random.default_rng(seed)
+    rate = per_day * np.where((days >= first) & (days <= last), share, 1.0)
+    rate = rate * np.where(days.dayofweek >= 5, weekend, 1.0)
+    rate = rate * (1 + season * np.cos(2 * np.pi * days.dayofyear / 365.25))
+    return pd.DataFrame({"admitted": np.repeat(days, rng.poisson(rate)).strftime("%Y-%m-%d")})
+
+
+def _years(dates) -> np.ndarray:
+    return dates_to_decimal_years(pd.Series(pd.to_datetime(dates)))
+
+
+@pytest.mark.parametrize(("share", "weekend", "season"), [(0.1, 1, 0), (0.1, 0.2, 0.2), (0.35, 0, 0)])
+def test_eight_weeks_with_fewer_rows_that_begin_within_a_month(share, weekend, season):
+    """March and May had two normal weeks each, so that months showed one odd April, or nothing."""
+    for seed in range(2):
+        df = _admissions("2020-03-16", "2020-05-10", share, seed, 10 + 4 * (weekend < 1),
+                         weekend=weekend, season=season)
+        df["cost"] = np.random.default_rng(1).normal(100, 20, len(df))
+        f, = _sweep(df, rows="admissions", designs=["arrivals"]).found
+        assert f.test.kind == "spell" and "drop in the number of admissions from 2020-" in f.headline
+        off = np.array([f.test.cutoff, f.test.end]) - _years(["2020-03-16", "2020-05-11"])
+        assert np.abs(off * 366).max() < 4.5, f.headline
+        assert " admissions per 2 weeks instead of the " in f.sentence
+        left, right = (q**2 for q in (f.effect.left, f.effect.right))
+        assert right / left == pytest.approx(share, abs=0.07)
+
+
+def test_what_lasts_is_looked_for_in_months():
+    """A busy week after another one is no new level, and shows less in months."""
+    table = build_table(_admissions("2020-03-18", "2100-01-01", 0.6))
+    for only in ((), ("jump",)):
+        tests = {t.kind: t for t in run_job(table, Job("arrivals", "admitted", (ROWS,), only=only),
+                                            np.random.default_rng(0), replicas=99)}
+        month = pd.Timestamp("1970-01-01") + pd.to_timedelta(
+            day_numbers(np.array([tests["jump"].cutoff]))[0], unit="D")
+        assert tests["jump"].p_value < 0.01 and (month.year, month.day) == (2020, 1)
+        assert month.month in (3, 4)
+
+
+@pytest.mark.parametrize(("years", "per_day", "days"), [(2, 8, 7), (4, 4, 14), (2, 4, 14), (6, 40, 30),
+                                                        (2, 1.5, 30)])
+def test_the_step_follows_from_the_number_of_rows(years, per_day, days):
+    x = _years(_admissions(per_day=per_day, start="2015-01-01", end=f"{2014 + years}-12-31")[
+        "admitted"])
+    edges = count_grid(x, True, weeks=True)
+    assert np.median(np.diff(edges)) * 365.25 == pytest.approx(days, abs=1)
+    if days < 20:  # whole weeks that begin with the first day of the table, at midnight
+        assert set(np.diff(day_numbers(edges))) == {days}
+        assert np.histogram(x, edges)[0][0] == (x < x.min() + (days - 0.5) / 365).sum()
+    assert np.median(np.diff(count_grid(x, True))) * 365.25 == pytest.approx(30.4, abs=1)
+
+
+def test_where_only_the_month_is_known_months_are_counted():
+    """A third of the dates are the first of a month, since nobody knew the day."""
+    day = pd.to_datetime(_admissions()["admitted"])
+    unknown = np.random.default_rng(0).random(day.size) < 0.33
+    day = day.where(~unknown, day.dt.to_period("M").dt.start_time)
+    step = np.diff(count_grid(_years(day), True, weeks=True)) * 365.25
+    assert step.min() > 27 and step.max() < 32
+
+
+def test_weekends_make_no_pattern_in_the_number_of_rows():
+    """No admissions at weekends: every step has as many of them as any other."""
+    days = pd.date_range("2018-01-01", "2019-12-31", freq="D")
+    x = np.repeat(_years(days[days.dayofweek < 5]), 12)
+    assert set(np.histogram(x, count_grid(x, True, weeks=True))[0][:-1]) == {60}
+    at, end = _years(["2018-07-11", "2018-09-20"])
+    edges = count_edges(x, True, at, end, weeks=True)
+    rows, week = np.histogram(x, edges)[0][:-1], np.diff(day_numbers(edges))[:-1] == 7
+    assert set(rows[week]) == {60} and (~week).sum() == 1  # the last one of the 71 days has 8
+    assert np.abs(edges - at).min() < 1e-8 and np.abs(edges - end).min() < 1e-8

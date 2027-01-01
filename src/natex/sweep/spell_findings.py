@@ -486,8 +486,8 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     known = np.isfinite(r.values)
     x, group = r.values[known], None if t.target == ROWS else t.target.removeprefix(f"{ROWS}: ")
     mine = None if group is None else table[group].values[known] == 1
-    edges = count_edges(x, True, t.cutoff, t.end)
-    inside = (edges[:-1] >= t.cutoff - 1e-9) & (edges[:-1] < t.end - 1e-9)
+    edges = count_edges(x, True, t.cutoff, t.end, weeks=np.isnan(t.named))
+    inside = (edges[:-1] >= t.cutoff - 1e-5) & (edges[:-1] < t.end - 1e-5)  # five minutes
     there, middle = periods_of(edges, t), (edges[:-1] + edges[1:]) / 2
 
     def course(keep: np.ndarray | None, left_in: bool = False
@@ -505,8 +505,10 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     s = seen.size
     if not np.isfinite(s.estimate):
         raise ValueError("too few periods next to the spell")
-    e, scaled = _as_counted(s, counts(x, edges, mine)[inside],
-                            np.histogram(x if mine is None else x[mine], edges)[0][inside])
+    wide = np.diff(edges)
+    wide = wide / wide[0] if edges[1] - edges[0] < 20 / 365 else np.ones(wide.size)  # of weeks
+    e, scaled = _as_counted(s, counts(x, edges, mine)[inside], np.histogram(
+        x if mine is None else x[mine], edges)[0][inside] / wide[inside])
     rows, time, told = table.rows_are, when(r, t), _told(None, e)
     of, checks, calm = rows if group is None else f"{rows} with {group}", list(seen.checks), None
     if group is not None:
@@ -521,14 +523,14 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
             f"too few periods to see what all other {rows} do"))
     these = np.ones(x.size, dtype=bool) if mine is None else mine
     during = (x >= t.cutoff - 1e-9) & (x < t.end - 1e-9)
-    usual = max((e.left / 2) ** 2 - 3 / 8, 0.0) * inside.sum() if e.left > 0 else 0.0
+    usual = max((e.left / 2) ** 2 - 3 / 8, 0.0) * wide[inside].sum() if e.left > 0 else 0.0
     checks += [*_single_day(
         r, known, these, during, np.searchsorted(edges, x, side="right"), lambda keep: _over(
             (these & during & keep).sum() - usual, (these & during).sum() - usual), rows),
         *_not_only_a_season(r, seen, None if season is None else spell_size(
             course(mine, left_in=True)[0], width=s.width)), _size(s.ci)]
     step = step_name(float(edges[1] - edges[0]), r)
-    unit = "" if inside.sum() == 1 else f" per {step}"
+    unit = "" if inside.sum() == 1 and abs(wide[inside][0] - 1) < 0.01 else f" per {step}"
     seen_then = f"{capitalized(time)} there are {told.right} {of}{unit}"
     sentence = _answer(
         t, e, told, f"{seen_then} instead of {told.the_left} that {AROUND} implies{told.both}.",

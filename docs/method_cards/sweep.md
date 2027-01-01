@@ -50,7 +50,7 @@ reason. `designs.plan` then writes down every question:
 | `dose` | By how much does y move for every unit of an amount that units change in steps, each at its own date and by its own size: a minimum wage, a tax rate, a price, a speed limit? | units that had kept theirs until then |
 | `waves` | Did one group change more than the others between two periods? For tables with two periods, or with a column `treated × after`. | the change among the others |
 | `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
-| `arrivals` | Does the number of new rows per period jump or bend, in total or for a group? | the time before |
+| `arrivals` | Does the number of new rows per period jump or bend, or is it different for a while, in total or for a group? | the time before |
 | `feast` | Does y, or the number of rows, change at Easter, in Ramadan, at Diwali or at the Chinese New Year? For dates that know the day, over three years or more. | the days before and after, and the same days of years in which the feast falls elsewhere |
 | `trial` | Does y differ between two settings of a column that somebody assigned? Only for columns named with `--assigned`. | the same unit under the other setting, or the rows that drew it |
 
@@ -370,6 +370,16 @@ week in daily data) is recognised by a repeated-measures F test at the 1% level 
 after a smooth trend over at least three turns, and is subtracted; for a group, once for
 everybody and once for its gap to the others. When a finding is measured, season and break are
 estimated together, because a season estimated alone absorbs a part of the break.
+
+**Rows per period.** Rows with dates are counted in months, or in quarters, half-years or years if
+the table is long. What lasts only for a while often begins and ends in the middle of a month:
+eight weeks with fewer rows from the middle of March on leave March and May half normal. So it is
+looked for in whole weeks, or in pairs of weeks, if each holds some 50 rows on average and no more
+than 120 of them cover the table, and both ends are then dated to the day by the rows of every
+day. Whole weeks hold the same days, so weekends make no pattern; seasons are found by month.
+Where one day of the month has a tenth of all rows, often the first because nobody knew the day,
+months are counted. What lasts for good is looked for in months: in weeks, a few busy ones in a row
+look like a new level too often. The sentence names the step: "15.8 admissions per 2 weeks".
 
 **More than one break.** A crisis has a beginning and an end, and two laws have two dates. Such
 breaks hide each other from a search that can only imagine one: next to the first, no curve with a

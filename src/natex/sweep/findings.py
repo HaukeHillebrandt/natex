@@ -350,6 +350,9 @@ def step_name(width: float, r: Variable) -> str:
     if r.transform == "date" or "year" in r.key.lower():
         names = {0.5: "half-year", 0.25: "quarter", 1 / 12: "month"}  # some have 28 days
         short = next((k for w, k in names.items() if abs(w - width) < 0.007), None)
+        weeks = 365.25 * width / 7
+        if r.transform == "date" and weeks < 2.5 and abs(weeks - round(weeks)) < 0.01:
+            return _many(round(weeks), "weeks")
         days = r.transform == "date" and width < 0.95  # half of a stretch that somebody named
         return short or (_many(round(365.25 * width), "days") if days else _many(width, "years"))
     return _many(width, next((f"{w}s" for w in name_words(r.key) if w in CLOCKS), "periods"))
