@@ -442,6 +442,18 @@ class ColumnTable:
         return (side("yes", v.values) if v.key == v.source else v,
                 side(v.other or "no", 1.0 - v.values))
 
+    def while_it_stays(self, key: str, unit: str, when: str) -> ColumnTable:
+        """The same table with units that end, and begin anew, wherever the law or amount ``key``
+        changes. What a unit does then, it does while ``key`` stays as it is."""
+        d = pd.DataFrame({"unit": self.units[unit], "when": self[when].values,
+                          "x": self[key].values}).sort_values(["unit", "when"], kind="stable")
+        x = d.groupby("unit")["x"].ffill()
+        before = x.groupby(d["unit"]).shift()
+        part = ((x != before) & x.notna() & before.notna()).groupby(d["unit"]).cumsum()
+        ids = np.empty(self.n, dtype=int)
+        ids[d.index] = np.where(d["unit"] >= 0, d.groupby(["unit", part]).ngroup(), -1)
+        return replace(self, units={**self.units, unit: ids}, _along={}, _cycles={})
+
     def within(self, key: str) -> ColumnTable:
         """The rows of one group as a table of their own.
 

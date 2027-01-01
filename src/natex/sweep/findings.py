@@ -2152,7 +2152,9 @@ def _missing(v: Variable, c: Contrast) -> Check:
 
 
 def policy_words(v: Variable) -> tuple[str, str]:
-    """(name, verb): "indoor ban", "switches on"."""
+    """(name, verb): "indoor ban", "switches on". A limit that moves: "minage", "rises"."""
+    if v.key in (f"{v.source} rises", f"{v.source} falls"):
+        return v.source, v.key.removeprefix(f"{v.source} ")
     return (v.level or v.key, "ends") if v.transform == "ended" else (v.key, "switches on")
 
 

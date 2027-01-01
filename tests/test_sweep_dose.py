@@ -482,6 +482,8 @@ def test_a_column_is_told_once_in_the_version_that_says_more():
     assert more.found[0].headline == "The more minage goes up, the lower deaths"
     switch = _sweep(_ages(switch=-4.0), designs=["dose", "policy"])
     assert [(f.test.design, f.test.group) for f in switch.found] == [("policy", "minage rises")]
+    assert switch.found[0].headline == "A fall in deaths once minage rises"
+    assert switch.found[0].sentence.startswith("Minage rises in ")
 
 
 def test_the_answer_of_no_is_told_once_too():
@@ -524,6 +526,75 @@ def test_breaks_of_single_states_are_the_same_story():
     assert (did["q_value"] < 0.05).sum() > 3  # some states alone show it as well
     assert [f.test.design for f in r.found if f.test.target == "jobs"] == ["dose"]
     assert any("the same break within state = S" in line for line in r.found[0].also)
+
+
+def _two_laws(other=1.2, per_unit=-2.5, later=None, tax=True, without=0, units=40, periods=24,
+              seed=0):
+    """Every state changes its tax at some time, except the last few. Eighteen of them introduce a
+    licence, at dates of their own or so many years ``later`` than they changed their tax."""
+    rng = np.random.default_rng(seed)
+    start = np.where(np.arange(units) < units - without, rng.integers(4, 13, units), 99)
+    licence = np.where(np.arange(units) < 18, rng.integers(8, 19, units) if later is None else
+                       start + later, 99)
+    licence[units - without:] = rng.integers(8, 19, without)
+    size = rng.integers(1, 5, units) / 2 if tax else np.ones(units)
+    first = rng.integers(4, 9, units) if tax else np.zeros(units)
+    i, t = (x.ravel() for x in np.indices((units, periods)))
+    after = t >= start[i]
+    return pd.DataFrame({
+        "state": [f"S{u:02d}" for u in i], "year": 1990 + t, "tax": first[i] + size[i] * after,
+        "licence": (t >= licence[i]).astype(int), "sales": rng.normal(20, 2, units)[i]
+        + rng.normal(0, 0.4, periods).cumsum()[t] + per_unit * size[i] * after
+        + other * (t >= licence[i]) + rng.normal(0, 1, i.size)})
+
+
+@pytest.mark.parametrize("tax", [True, False])
+@pytest.mark.parametrize("other, per_unit, without", [(1.2, -2.5, 0), (2.5, -1.2, 0),
+                                                      (1.2, -2.5, 3)])
+def test_a_second_law_is_not_hidden_by_one_that_all_states_have(other, per_unit, without, tax):
+    """Once every state has the first law, those with any other are a part of them, and without
+    them nobody is left to compare. Whichever of the two was less clear was gone."""
+    d = _two_laws(other, per_unit, tax=tax, without=without)
+    r = _sweep(d, designs=["policy", "dose"])
+    told = {f.test.group.split()[0]: f.effect.estimate for f in r.found if f.test.target == "sales"}
+    assert told == {"tax": pytest.approx(per_unit, abs=0.4),
+                    "licence": pytest.approx(other, abs=0.45)}
+    assert not any("other side" in n for n in r.notes)
+    assert not any("the same break within" in a for f in r.found for a in f.also)
+
+
+def test_units_are_cut_where_another_amount_changes():
+    """In any order of the rows, with a gap in the amount and rows of no known state."""
+    d = _two_laws(units=12, periods=10).drop(columns="licence")
+    d["tax"] = 5.0 + (d["year"] >= 1994) * (d["state"] < "S06") + (d["year"] >= 1997) * (
+        d["state"] < "S03")
+    d.loc[d["year"].isin([1993, 1995]), "tax"] = np.nan
+    d.loc[d["state"] == "S11", "state"] = None
+    d = d.sample(frac=1, random_state=1).reset_index(drop=True)
+    table = build_table(d)
+    ids = table.while_it_stays("tax", "state", "year").units["state"]
+    assert np.all((ids == -1) == d["state"].isna())
+    parts = d.assign(part=ids)[ids >= 0].groupby(["state", "part"])["year"].agg(["min", "max"])
+    years = {s: sorted(map(tuple, g.to_numpy())) for s, g in parts.groupby(level="state")}
+    assert years["S00"] == [(1990, 1993), (1994, 1996), (1997, 1999)]  # a gap changes nothing
+    assert years["S04"] == [(1990, 1993), (1994, 1999)] and years["S08"] == [(1990, 1999)]
+    assert np.unique(ids[ids >= 0]).size == 3 * 3 + 3 * 2 + 5
+    assert np.array_equal(table.units["state"] >= 0, ids >= 0)  # the table itself stays as it was
+    assert np.unique(table.units["state"]).size == 12
+
+
+@pytest.mark.parametrize("tax", [True, False])
+@pytest.mark.parametrize("later, told", [
+    (0, "licence switches on as well, and these data cannot tell the two apart"),
+    (1, "licence switches on as well in some cases, and shows nothing by itself while {} stays as "
+        "it is")])
+def test_a_second_law_that_comes_with_the_first_is_the_same_story(later, told, tax):
+    r = _sweep(_two_laws(0.0, later=later, tax=tax, seed=1 + tax), designs=["policy", "dose"])
+    found, clear = ([f for f in r.found if f.test.target == "sales"],
+                    r.tests[r.tests["q_value"] <= 0.05])
+    assert len(found) == 1 and found[0].test.group.startswith("tax") and {*clear["group"]} >= {
+        "licence"}
+    assert found[0].also == [told.format("tax")]
 
 
 def test_workers_do_not_matter():

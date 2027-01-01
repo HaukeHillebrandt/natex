@@ -182,21 +182,37 @@ effect 3.3% of the p-values are at most .05 and 0.4% at most .01
 in force cannot show an effect either: executions per head are zero wherever nobody is executed,
 so they "rise once executions rise".
 
-**Amounts.** A minimum wage is no yes or no. `dose` asks what happens for every dollar of it. A
-column of a panel counts as an amount if it stays as it is in at least 85% of the periods, moves in
-three units or more, and has more than two values that do not look like numbers for kinds of
-something (0, 1, 2, or 1 to 8 where the name does not say how much, as "tax" and "hours" do). An
-income that changes every year is none, unless somebody names it (`--group income`). The amount
-belongs to the units that set it: where all shops of a state share one wage, states are compared.
-Set by places it is a law, and so no outcome. A firm sets its price itself, so its price can also
-respond to something. What moves only because the amount does is set aside: a real wage, a price
-with tax, the rank of a state, what the wage was a year ago, or its change. If higher values take
-larger steps, as prices do, the effect is told for every doubling or every 10%, and otherwise for
-every unit: a tax goes up by a point wherever it was before. A unit that has taken a step serves as
-a comparison no more. So a step that all take together, such as a federal minimum wage, ends the
-comparison, and the sentence says after when. Both "minage rises" and the amount are asked about,
-and every outcome is told once: per unit if larger steps did more, as a mere switch if they did
-not, and in the clearer version if the data cannot tell.
+**Amounts that take steps.** A minimum wage is no yes or no. `dose` asks what happens for every
+dollar of it. A column of a panel counts as an amount if it stays as it is in at least 85% of the
+periods, moves in three units or more, and has more than two values that do not look like numbers
+for kinds of something (0, 1, 2, or 1 to 8 where the name does not say how much, as "tax" and
+"hours" do). An income that changes every year is none, unless somebody names it (`--group
+income`). The amount belongs to the units that set it: where all shops of a state share one wage,
+states are compared. Set by places it is a law, and so no outcome. A firm sets its price itself, so
+its price can also respond to something. What moves only because the amount does is set aside: a
+real wage, a price with tax, the rank of a state, what the wage was a year ago, or its change. If
+higher values take larger steps, as prices do, the effect is told for every doubling or every 10%,
+and otherwise for every unit: a tax goes up by a point wherever it was before. A unit that has
+taken a step serves as a comparison no more. So a step that all take together, such as a federal
+minimum wage, ends the comparison, and the sentence says after when. Both "minage rises" and the
+amount are asked about, and every outcome is told once: per unit if larger steps did more, as a
+mere switch if they did not, and in the clearer version if the data cannot tell. Once every state
+has raised its wage, the states with any other law are among them, and without them nobody is left
+to compare. So another law is told as well if it shows while the wage of a state stays as it is. If
+it shows nothing then, the report only names it next to the finding, and where both always came
+together it says that these data cannot tell the two apart.
+
+In 1,000 made-up panels of each of 17 kinds without an effect p ≤ .05 comes up in 3.5% to 5.5% and
+p ≤ .01 in 1.4% at most: years that carry on, a trend of its own for every state, eight states,
+steps that all come at one date, gaps, states that come late, a wage that rises a little every year
+once it has moved. The 95% interval holds the truth in 94% to 97% of them. Five of the kinds are in
+`benchmarks/run_test_calibration.py`, where it was 3.4% to 6.0% and 0.6% to 1.6% in 500 to 1,000
+other panels each. One kind does worse: if the states that take steps are also the restless ones,
+the more so the larger their steps, it is 8.4% and 1.8%, and the interval holds in 91%. An effect
+of half a standard deviation for every dollar has p ≤ .05 in 55% of 500 panels of 24 states over 15
+years, ten of which take steps of 0.25 to 2 dollars; in 37% where years carry on, in 26% where all
+steps come at one date, in 14% with eight states and in 11% where every state has a trend of its
+own.
 
 **Rows that are cells.** Dashboards and statistical offices publish tables with one row for every
 week, firm and city, and a number in it. That there are more rows from June on then means that
@@ -311,8 +327,16 @@ the finding names itself. `--at points=60=insured`, with the name of a column as
 this is the treatment. Nobody is then compared among those who took it only: they are no longer
 alike on both sides. Where two amounts change at once nobody can tell what one unit of each does.
 And the number is right only if the rule works through nothing but this column. No table can show
-that, so it stands in the assumption of the finding. In `findings.json` it is `effect.per_unit`,
-with `estimate`, `interval`, `of` (which column), `unit` and `holds_if`.
+that, so it stands in the assumption of the finding, together with what else switches there. In
+`findings.json` it is `effect.per_unit`, with `estimate`, `interval`, `of` (which column), `unit`
+and `holds_if`.
+
+In 200 made-up tables of each of ten kinds with a named cutoff the 95% interval of the size per
+unit holds the truth in 93% to 99.5%: a grant for all or in unequal parts, a benefit with a cap, an
+insurance that half of the people take up at the cutoff, all with straight and with curved
+outcomes. If only one row in eight switches, it holds in 99% of the tables, and in two of three it
+has no end. But there the jump of the outcome is seen in one table in 25 only, when chance makes it
+larger, and then the interval holds in 13 of 16.
 
 Three things the search cannot see. A cutoff that holds only for a combination of groups (the
 young in the North), or for fewer than 100 rows, is found only if it is still visible in a larger
@@ -621,6 +645,8 @@ one, planted at a place the search is not told.
 | new rule for all | sizes jump by 60% (0.9 SD) one day | 60 | 100 | 97% | 0% | 97% | 97% |
 | new rule for one kind | one of three kinds jumps by 70% (1 SD) | 60 | 88 | 23% | 0% | 22% | 22% |
 | adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 152 | 93% | 78% | 93% | 92% |
+| tax in steps | 40 states change a tax in steps, −0.6 SD for every point | 60 | 178 | 100% | 93% | 100% | 100% |
+| capped benefit | a benefit of 40% of earlier pay stops rising at 2,400, +0.7 SD per 100 of it | 60 | 370 | 98% | 93% | 98% | 98% |
 | threshold | 60% of the people just above 40,000 report just below | 60 | 108 | 68% | 0% | 63% | 63% |
 | wage floor | 40 counties over 24 years, from 2002 on pay rises by 1 SD more where 1 SD more people earn little | 60 | 292 | 72% | 47% | 70% | 67% |
 | dear space | 1,500 dated sales, from one day on twice the size costs twice as much | 60 | 218 | 78% | 42% | 72% | 72% |
