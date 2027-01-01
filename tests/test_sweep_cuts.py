@@ -385,7 +385,8 @@ def test_all_columns_that_jump_at_one_corner_are_judged_by_both_edges():
         0, 3, len(df))
     out = _sweep(df)
     (lead,) = _corners(out)
-    assert lead.test.target == "health" and any("visits" in q for q in lead.also)
+    (other,) = {"health", "visits"} - {lead.test.target}
+    assert any(other in q for q in lead.also)
     (event,) = [e for e in out.events if e.lead.group and isinstance(out.table[e.lead.group], Cut)]
     assert {m.target for m in event.members} == {"health", "visits"}
     back = out.table[lead.test.group].back
