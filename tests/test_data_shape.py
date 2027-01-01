@@ -205,6 +205,27 @@ def test_texts_in_columns_that_are_dates_are_mentioned():
     assert same is shifts and "24 columns" in note and "no numbers" in note and "2008-01" in note
 
 
+def test_months_of_no_year_are_mentioned():
+    """Those of one year, or means of thirty years, in which a season would pass for an event:
+    nobody can know. With the year they are read, although every region has one row."""
+    rng = np.random.default_rng(0)
+    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+    df = pd.DataFrame(rng.normal(50, 5, (12, 12)).round(1), columns=months)
+    df.insert(0, "Region", [f"R{k}" for k in range(12)])
+    same, note = longer(df)
+    assert same is df
+    assert note == ("Jan to Dec are the months of a year that the table does not name, so they were "
+                    "read one by one. With a column \"year\" they are read as time")
+    assert note in sweep(df, rng=rng, replicas=9).notes
+    out, note = longer(df.assign(year=2020))
+    assert list(out) == ["Region", "year", "year + month", "value"] and len(out) == 144
+    assert "one column per month" in note
+    assert out.groupby("Region")["value"].apply(list)["R3"] == df.loc[3, months].tolist()
+    assert longer(df[["Region", *months[:3]]])[1] is None
+    four = df[["Region", *months[:4]]].set_axis(["Region", "Q1", "Q2", "Q3", "Q4"], axis=1)
+    assert longer(four)[1] is None and longer(four.assign(year=2020))[1] is None  # questions
+
+
 def test_other_tables_are_left_alone():
     tidy = pd.DataFrame({"year": range(1990, 2000), "gdp": range(10)})
     three = pd.DataFrame({"id": range(5), "2000": 1.0, "2001": 2.0, "2002": 3.0})

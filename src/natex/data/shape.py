@@ -145,12 +145,14 @@ def _by_year(df: pd.DataFrame) -> dict[str, dict[object, object]]:
             if max(cols) - min(cols) <= 12 * (len(cols) - 1)}
 
 
-def _beside_year(df: pd.DataFrame) -> tuple[object, str, dict[str, dict[object, object]]] | None:
+def _beside_year(df: pd.DataFrame, named: bool = True
+                 ) -> tuple[object, str, dict[str, dict[object, object]]] | None:
     """(year column, "month", measure -> 1 to 12 -> column) for "Year, Jan, Feb, ..., Dec", and the
     same for quarters and weeks.
 
     Every row has to be one year, or one year of one place. People who gave four answers in some
-    year were not asked once per quarter.
+    year were not asked once per quarter, but Jan to Dec are months also where every place has one
+    year. ``named`` = False: these months without a column for the year.
     """
     found: dict[str, dict[str, dict[object, object]]] = {kind: {} for kind in _PER_YEAR}
     for c in df.columns:
@@ -169,7 +171,11 @@ def _beside_year(df: pd.DataFrame) -> tuple[object, str, dict[str, dict[object, 
         measures = {name: cols for name, cols in measures.items()
                     if whole <= set(cols) <= {*whole, _PER_YEAR[kind]}}
         rest = [c for c in df.columns if not any(c in cols.values() for cols in measures.values())]
-        for year in rest if measures else ():
+        spelt = kind == "month" and all(re.search(rf"(?i)(?<![a-z])(?:{_MONTH})", str(c))
+                                        for cols in measures.values() for c in cols.values())
+        if measures and spelt and not named:
+            return None, kind, measures
+        for year in rest if measures and named else ():
             if not pd.api.types.is_numeric_dtype(df[year]) or tells_age(str(year)):
                 continue
             x = df[year].to_numpy(dtype=float, na_value=np.nan)
@@ -180,7 +186,7 @@ def _beside_year(df: pd.DataFrame) -> tuple[object, str, dict[str, dict[object, 
                     str(c), df[c].to_numpy(dtype=float, na_value=np.nan)))]
             years = df[year].groupby(who or np.zeros(len(df)), dropna=False, observed=True)
             if df[year].is_unique or (years.size() == years.nunique()).all() and (
-                    years.size().median() >= 3):
+                    spelt or years.size().median() >= 3):
                 return year, kind, measures
     return None
 
@@ -223,13 +229,16 @@ def longer(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
         numbers |= {c: cells.iloc[i * len(df):(i + 1) * len(df)].set_axis(df.index)
                     for i, c in enumerate(cols.values())}
     if not wide:
-        return (
-            df,
-            f"{len(texts)} columns are named after dates ({texts[0]}, {texts[1]}, ...), but "
-            "there are no numbers in them, so they were read one by one"
-            if texts
-            else None,
-        )
+        note = None
+        if texts:
+            note = (f"{len(texts)} columns are named after dates ({texts[0]}, {texts[1]}, ...), but "
+                    "there are no numbers in them, so they were read one by one")
+        elif (of_a_year := _beside_year(df, named=False)) is not None:
+            cols = next(iter(of_a_year[2].values()))
+            note = (f"{cols[min(cols)]} to {cols[max(cols)]} are the months of a year that the "
+                    "table does not name, so they were read one by one. With a column \"year\" "
+                    "they are read as time")
+        return df, note
     used = {c for cols in wide.values() for c in cols.values()}
     rest = df[[c for c in df.columns if c not in used]].copy()
     sums = [c for c in rest if year is not None and c != year and (
