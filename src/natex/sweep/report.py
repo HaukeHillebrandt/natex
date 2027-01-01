@@ -75,8 +75,9 @@ class _Entry:
             "alt": f"{f.headline}. {f.sentence}",
             "grade": f.grade if f.test.clear else NONE,
             "table": self.result.name,
-            "verdict": f"{GRADE_WORDS[f.grade]}: {ok} of {len(ran)} checks passed"
-            if f.test.clear else f"No clear change (p = {f.test.p_value:.2g})",
+            "verdict": f"No clear change (p = {f.test.p_value:.2g})" if not f.test.clear else
+            f"{'About the table' if f.news else GRADE_WORDS[f.grade]}: {ok} of {len(ran)} checks "
+            "passed",
             "members": _members(f),
             "also": list(f.also),
             "checks": [[None if c.passed is None else bool(c.passed), c.name, c.detail]
@@ -132,19 +133,25 @@ def _rank(f: Finding) -> tuple[bool, int, float]:
 
 
 def _doubted(f: Finding) -> bool:
-    """A break that fails its checks. An answer of no has none that could fail."""
-    return f.grade == "weak" and f.test.clear
+    """A break that fails its checks. An answer of no has none that could fail, and news about the
+    table is no break of the world that could hold up or not."""
+    return f.grade == "weak" and f.test.clear and not _news(f)
+
+
+def _news(f: Finding) -> bool:
+    return f.news and not refuted(f)
 
 
 def _entries(results: Sequence[SweepResult], folders: Sequence[str]) -> list[_Entry]:
-    """Best table first, best finding first; the data are described once per table."""
+    """Best table first, best finding first, and news about the tables after all others; the data
+    are described once per table."""
     out: list[_Entry] = []
     held = [([f for f in r.findings if not _doubted(f)], r, d) for r, d in zip(results, folders)]
     held = [h for h in held if h[0]]
-    for good, r, folder in sorted(held, key=lambda h: min(map(_rank, h[0]))):
-        for i, f in enumerate(sorted(good, key=_rank)):
+    for good, r, folder in sorted(held, key=lambda h: min((_news(f), *_rank(f)) for f in h[0])):
+        for i, f in enumerate(sorted(good, key=lambda f: (_news(f), *_rank(f)))):
             out.append(_Entry(r, f, folder, f"{i + 1:02d}", "" if i else describe_table(r)))
-    return out
+    return sorted(out, key=lambda e: _news(e.finding))
 
 
 def _doubtful(results: Sequence[SweepResult]) -> list[list[str]]:
@@ -201,22 +208,24 @@ def _untested(r: SweepResult, where: str = "") -> str:
     return f"Nothing could be tested{where}{why or ': ' + '; '.join(r.remarks)}."
 
 
-def _nothing(results: Sequence[SweepResult], weak: int) -> str:
+def _nothing(results: Sequence[SweepResult], weak: int, news: int) -> str:
     """What the page says without a finding. Only what was asked can stand out from chance or not."""
     mute = [r for r in results if not r.asked]
     if len(mute) == len(results):
         return _untested(*results) if len(results) == 1 else (
             "Nothing could be tested in any of these tables.")
-    no = ("No break held up under the checks." if weak
-          else "No break in these data stands out from chance.")
+    no = ("No break held up under the checks." if weak else
+          "All that changes in these data is how the table was filled in." if news else
+          "No break in these data stands out from chance.")
     return no + (f" Nothing could be tested in {any_of([r.name for r in mute], 12)}." if mute else "")
 
 
-def _summary(results: Sequence[SweepResult], found: int, weak: int) -> str:
+def _summary(results: Sequence[SweepResult], found: int, weak: int, news: int) -> str:
     if not any(r.asked for r in results):
         return "Nothing could be tested"
     tables = f" in {len(results)} tables" if len(results) > 1 else ""
-    more = f" · {weak} more did not hold up" if weak else ""
+    more = (f" · {news} about the table itself" if news else "") + (
+        f" · {weak} more did not hold up" if weak else "")
     k = sum(len(r.findings) - len(r.found) for r in results)
     no = f" · {k} answer{' that says' if k == 1 else 's that say'} no" if k else ""
     return (f"{found} finding{'s' if found != 1 else ''}{tables}{more}{no} · "
@@ -276,16 +285,17 @@ def sweep_page(
     for r, folder in zip(results, folders):
         r.save(out / folder)
     entries, doubtful = _entries(results, folders), _doubtful(results)
-    weak = sum(_doubted(f) for r in results for f in r.findings)
+    weak, news = (sum(how(f) for r in results for f in r.findings) for how in (_doubted, _news))
     missing = _draw_all(entries, out, workers) if figures else None
     if title is None:
         title = results[0].name if len(results) == 1 else "Breaks that look causal"
     return {
         "title": title,
-        "summary": _summary(results, sum(e.finding.test.clear for e in entries), weak),
+        "summary": _summary(results, sum(e.finding.test.clear for e in entries) - news, weak, news),
         "note": missing,
-        "findings": [e.describe(out) for e in entries],
-        "nothing": _nothing(results, weak),
+        "findings": [e.describe(out) for e in entries if not _news(e.finding)],
+        "news": [e.describe(out) for e in entries if _news(e.finding)],
+        "nothing": _nothing(results, weak, news),
         "doubtful": doubtful,
         "how": _how(results, failed or {}),
         "accounts": [{"table": r.name, "lines": _account(r),

@@ -256,6 +256,19 @@ called only "weight" says how much a row counts if its average is 1 (`natex.data
 and links have a use all the same. An event in the world leaves them alone; if they change on the
 day of a finding, a check fails, because the table was probably filled in differently from then on.
 
+**What the table itself does from some date on.** That more rows report a price from 2022 on, or
+that fewer rows say "unknown", tells first of all how the table was made: somebody began to look
+prices up, or the first product came out that has one. Of 35 findings in real tables ten were of
+this kind, and all ten were about the table. So these findings have a section of their own on the
+page, after the others, and are weak as evidence about the world. They stay visible, because
+people may also have stopped to tell something. Where a measured column of the same rows breaks at
+the same date and holds up, that one leads, and the filled cells are listed under it. If a column
+is filled in for all rows of one kind (at least 98%), the question is asked again among the other
+rows: where at most 40% of the change is left there, a check says that only more rows of that kind
+are listed. In 40 made-up tables in which one study fills in every cell for its own rows it said so
+38 times, and never in 40 tables in which all others began to report, too. A place that
+only repeats the country beside it ("China" in both columns) counts as not filled in.
+
 **Totals.** Users so far, installed capacity and cases to date never fall. Every period carries on
 from the last one, so chance never cancels out, and a rate that doubles only bends the total. Such
 a column of a single series is examined by what comes on top in every period ("monthly rise of

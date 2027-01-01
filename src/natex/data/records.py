@@ -164,3 +164,32 @@ def record_columns(df: pd.DataFrame) -> dict[str, tuple[str, str]]:
                 for name in names:
                     out.setdefault(name, (PRECISION, f"it is the {side} end of a range"))
     return out
+
+
+_AREAS = {"country", "countries", "nation", "state", "province", "region", "county", "territory"}
+
+
+def only_repeats(df: pd.DataFrame) -> dict[str, tuple[str, np.ndarray]]:
+    """Column -> another one, and the rows in which it says no more than that one.
+
+    The place of one site is "Paris, France", and that of another is "China", next to the country
+    "China": nobody has looked that place up. Only columns whose other cells end with the country
+    are such places. The city New York in the state New York is a city, and "Google" as the user
+    of what Google owns says something, too."""
+    out = {}
+    text = {str(c): df[c].astype("string").str.strip().str.casefold() for c in df.columns
+            if isinstance(df[c], pd.Series) and not pd.api.types.is_numeric_dtype(df[c])
+            and not pd.api.types.is_datetime64_any_dtype(df[c])}
+    for name, s in text.items():
+        listed = s.str.contains(",", regex=False).fillna(False).astype(bool)
+        if listed.sum() < 12:
+            continue
+        ending = s[listed].str.rsplit(",", n=1).str[-1].str.strip()
+        for other, t in text.items():
+            if not _AREAS & set(_plain(other).split()):
+                continue
+            same = (s == t).fillna(False).to_numpy(dtype=bool)
+            if other != name and same.any() and not same[listed.to_numpy()].any() and (
+                    (ending == t[listed]).fillna(False).mean() >= 0.5):
+                out[name] = other, same
+    return out

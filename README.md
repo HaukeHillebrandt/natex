@@ -25,7 +25,8 @@ Every p-value accounts for having tried every position, and the share of false a
 all reported breaks is held at 5%. Each break is then attacked: against a steep but smooth
 curve, with other windows, at places where nothing should happen, in held-out halves of the
 data, without any single group, and for rows that could choose their side. What does not
-survive this is listed under "Did not hold up". No test can prove the last step, so every
+survive this is listed under "Did not hold up". That a column is filled in from some date on is
+news about the table and stands in a section of its own. No test can prove the last step, so every
 paragraph ends with the assumption that makes the finding causal. How it works and how often
 it errs: [docs/method_cards/sweep.md](docs/method_cards/sweep.md).
 

@@ -11,7 +11,8 @@ summarises them:
 ``weak``      two or more checks failed, or one that decides on its own (``Check.decisive``), or
               one that names another explanation (``EXPLAINED``), or one failed and the result
               could be luck among so many questions; or the answer is no (``Test.clear``), and
-              the finding says how large a change could still be
+              the finding says how large a change could still be; or it is news about the table
+              (``Finding.news``), which the page tells in a section of its own
 
 "Strong" means the pattern is real, abrupt and not explained by the usual
 artefacts. Whether it is causal rests on the assumption printed with it.
@@ -193,6 +194,12 @@ class Finding:
 
     def regrade(self) -> None:
         self.grade = grade_of(self.checks, self.comparison) if self.test.clear else "weak"
+
+    @property
+    def news(self) -> bool:
+        """Is it news about the table: from then on a cell is filled in, or somebody knows what
+        nobody knew? That is no evidence about the world, but worth telling."""
+        return self.test.clear and any(c.name == FILLED and not c.passed for c in self.checks)
 
     @property
     def paragraph(self) -> str:
@@ -887,14 +894,13 @@ def after_search(t: Test) -> Check:
                  f"how many questions were asked (q = {t.q_value:.2g})", needed=True)
 
 
-def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool,
-               ends: bool = False, counted: bool = False) -> Check:
+def kept_alike(notes: list[str], p: list[float], dated: bool, ends: bool = False,
+               counted: bool = False) -> Check:
     """Do notes, links and sources change at the same place? An event in the world leaves them
     alone, but not a person who begins to fill in the table in another way.
 
-    ``p``: one p-value per variable in ``notes``. ``filled``: the outcome itself is that a cell
-    is filled in. Then nothing is left of it, and neither of a number of rows (``counted``): that is
-    what such a person changes first. ``ends``: the change was over after a while."""
+    ``p``: one p-value per variable in ``notes``. Of a number of rows (``counted``) nothing is left
+    then: that is what such a person changes first. ``ends``: the change was over after a while."""
     seen = [(q, k) for q, k in zip(p, notes) if np.isfinite(q)]
     changed = [k for q, k in sorted(seen) if q * len(seen) <= 0.05]
     some = ", ".join(changed[:3]) + (" ..." if len(changed) > 3 else "")
@@ -906,7 +912,7 @@ def kept_alike(notes: list[str], p: list[float], filled: bool, dated: bool,
         f"what the table says about its own rows changes there too ({some}): it was probably "
         f"filled in differently {where}",
         "too few rows with notes, links or sources to see whether the table was kept alike",
-    ), decisive=filled or counted)
+    ), decisive=counted)
 
 
 FILLED_IN = Check(FILLED, None, "that a cell is filled in can say something about the world, or "
@@ -1056,7 +1062,8 @@ def _others(name: str, ratios: dict[str, float], what: str) -> tuple[Check, str 
 def grade_of(checks: list[Check], comparison: bool) -> str:
     failed = sum(c.passed is False for c in checks)
     ran = sum(c.passed is not None for c in checks)
-    if any(c.passed is False and (c.decisive or c.name in EXPLAINED) for c in checks):
+    if any(c.passed is False and (c.decisive or c.name in EXPLAINED) or (
+            c.name == FILLED and not c.passed) for c in checks):
         return "weak"
     repeated = any(c.passed for c in checks if c.name.startswith(("placebo", "held-out")))
     unexplained = any(c.name == RULE and not c.passed for c in checks)

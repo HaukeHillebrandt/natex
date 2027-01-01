@@ -59,7 +59,7 @@ from natex.data.parse import (
     yes_no,
 )
 from natex.data.cells import find_cells, total_rows
-from natex.data.records import NOTE, record_columns
+from natex.data.records import NOTE, only_repeats, record_columns
 from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import _base_first, _step, find_copies, raw
 from natex.sweep.dose import by_shares, only_kinds, repeats, unit_of
@@ -1121,6 +1121,8 @@ def build_table(
     about = {c: what for c, what in record_columns(df).items() if not any(
         k == c or k.startswith((f"{c} is reported", f"{c} = ")) for k in keep)}
 
+    echoes = only_repeats(df)
+
     def add(v: Variable) -> None:
         sig = np.nan_to_num(v.values, nan=-9.87e99).tobytes()
         twin = seen.get(sig)
@@ -1154,6 +1156,11 @@ def build_table(
             continue
 
         reported = present.astype(float)
+        if name in echoes:
+            other, same = echoes[name]
+            reported[same] = 0.0
+            table.notes.append(f"{name}: a cell that only repeats {other} counts as not filled in "
+                               f"({int(same.sum()):,} of {n_present:,})")
         if enough(reported):
             add(Variable(f"{name} is reported", name, "binary", reported, "reported"))
             made += 1
