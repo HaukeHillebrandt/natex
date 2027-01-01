@@ -26,7 +26,7 @@ from natex.sweep.figures import (
     same_scale,
     value_axis,
 )
-from natex.sweep.findings import Finding, logs_of, step_name, who
+from natex.sweep.findings import Finding, called, logs_of, step_name, who
 from natex.sweep.spell_findings import when
 from natex.sweep.spells import Course, SpellSize
 from natex.words import capitalized
@@ -120,7 +120,7 @@ def _of_all(plt, table: ColumnTable, f: Finding):
 def _of_a_group(plt, table: ColumnTable, f: Finding):
     t, c, s, v = f.test, f.evidence["course"], f.evidence["size"], f.evidence["values"]
     r, g, q, rows = table[t.running], table[t.group], f.evidence["series"], table.rows_are
-    note = (f"{_design(f)} · {int(q.n_treated.sum()):,} {rows} with {g.key}, "
+    note = (f"{_design(f)} · {int(q.n_treated.sum()):,} {rows} with {called(g)}, "
             f"{int(q.n_control.sum()):,} others")
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
     _shaded(ax, r, f, c)

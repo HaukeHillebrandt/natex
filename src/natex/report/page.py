@@ -7,7 +7,8 @@ linked). Nothing is computed here.
 
 ``title``, ``summary``, ``note``    the head of the page
 ``findings``   dicts with ``headline``, ``paragraph``, ``alt``, ``grade``, ``table``,
-               ``verdict``, ``also``, ``checks`` ([passed or None, name, detail]), ``p``,
+               ``verdict``, ``members`` (everybody in a group whose name is shortened),
+               ``also``, ``checks`` ([passed or None, name, detail]), ``p``,
                and the files ``figure`` and ``more`` (relative to the page, or None)
 ``nothing``    what to say when there are no findings
 ``doubtful``   [headline, what speaks against it] of breaks that failed the checks
@@ -109,12 +110,13 @@ def _rows(rows: list, cell: str = "td") -> str:
 def _article(f: dict, i: int, folder: Path) -> str:
     picture = _figure(folder, f["figure"], f["alt"])
     hidden = " class=visually-hidden" if f["figure"] else ""  # the figure carries the headline
+    members = f'<p class="soft">{escape(f["members"])}</p>' if f.get("members") else ""
     also = "".join(f"<li>{escape(a)}</li>" for a in f["also"])
     also = f'<p class="soft">At the same point:</p><ul class="soft">{also}</ul>' if also else ""
     checks = _rows([[PASSED[ok], name, detail] for ok, name, detail in f["checks"]])
     more = _figure(folder, f["more"], "The same estimate elsewhere and with other windows")
     return (f'<article><h2{hidden} id="f{i}">{escape(f["headline"])}</h2>{picture}\n'
-            f"<p>{escape(f['paragraph'])}</p>{also}"
+            f"<p>{escape(f['paragraph'])}</p>{members}{also}"
             f"<details><summary>{escape(f['verdict'])}</summary><div>{more}"
             f'<table class="checks">{checks}</table><p class="soft">{escape(f["p"])}</p></div>'
             "</details></article>")
@@ -206,6 +208,8 @@ def _markdown(page: dict) -> str:
     for f in page["findings"]:
         parts.append(_link(f["headline"], f["figure"]) if f["figure"] else f"## {f['headline']}")
         parts.append(f["paragraph"])
+        if f.get("members"):
+            parts.append(f["members"])
         if f["also"]:
             parts.append("At the same point: " + "; ".join(f["also"]) + ".")
         parts.append(f"{f['verdict']}.\n\n" + "\n".join(

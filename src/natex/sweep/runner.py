@@ -93,6 +93,7 @@ from natex.sweep.cuts import (
 from natex.sweep.edges import cutoffs_of, other_edge, rule_words
 from natex.sweep.designs import (
     COLUMNS,
+    EVERYWHERE,
     KINDS_OF_ROWS,
     LEVEL,
     MOST_GROUPS,
@@ -113,7 +114,7 @@ from natex.sweep.designs import (
     relations,
     run_job,
 )
-from natex.sweep.did import apart, movers
+from natex.sweep.did import apart, came_back, group_series, movers
 from natex.sweep.exposed import told_once as amount_or_group
 from natex.sweep.exposure import can_be_amount, not_followed
 from natex.sweep.findings import (
@@ -126,6 +127,7 @@ from natex.sweep.findings import (
     Finding,
     _where,
     after_search,
+    called,
     cut_words,
     examine,
     in_step,
@@ -193,6 +195,7 @@ class Event:
     parts: list[Test] = field(default_factory=list)  # the same break in a part of the group
     given: str = ""  # what happened there, for a cutoff that somebody named in advance
     calendars: list[str] = field(default_factory=list)  # other date columns that show it as well
+    hides: list[Event] = field(default_factory=list)  # what is this one, seen from another side
 
 
 @dataclass
@@ -763,15 +766,19 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
 
 
 def _as_groups(table: ColumnTable, hits: list[Test], rng) -> list[Test]:
-    """Units that changed together become one group, compared with all others; the rows of a group
-    are counted. The date is that of the group's own test, if it finds a break there."""
+    """Units that changed together become one group, compared with all that never changed; the rows
+    of a group are counted. The date is that of the group's own test, if it finds a break there."""
     out = []
     for t in hits:
         if t.design != "subset":
             out.append(t)
             continue
-        names = {str(v) for v in table.labels(t.unit) if v is not None}
-        group = table.group(t.unit, sorted(t.moved), sorted(names - {*t.moved, *t.without}))
+        names = {str(v) for v in table.labels(t.unit) if v is not None} - {*t.moved}
+        away = {u for o in hits if o.design == "subset" and (o.running, o.unit, o.target) == (
+            t.running, t.unit, t.target) for u in (*o.moved, *o.without)} - {*t.moved}
+        if len(names - away) < 2:  # hardly anybody never changed
+            away = {*t.without}
+        group = table.group(t.unit, sorted(t.moved), sorted(names - away))
         what = ("arrivals", t.running, (f"{ROWS}: {group.key}",)) if t.target == ROWS else (
             "did", t.running, (t.target,), group.key)
         free, fixed = (run_job(table, Job(*what, at=c), rng.spawn(1)[0], replicas=199)
@@ -782,7 +789,7 @@ def _as_groups(table: ColumnTable, hits: list[Test], rng) -> list[Test]:
         found = free if near and free.p_value <= 0.05 else replace(fixed, cutoff_ci=t.cutoff_ci)
         if brief.p_value <= 0.05 and ended_again([replace(found, p_value=0.0)], [brief]):
             found = brief  # they changed together, and it ended again
-        out.append(_found_by(t, found, without=t.without))
+        out.append(_found_by(t, found, without=tuple(sorted(away))))
     return out
 
 
@@ -799,13 +806,17 @@ def _movers_of(table: ColumnTable, t: Test, rng) -> Variable | None:
     b, end = bin_series(r.values[ok], split=at_once(t)), t.end if t.kind == SPELL else np.inf
     width = pick_width(Course.of(b, v.values[ok], t.cutoff, end), t.rho) if t.kind == SPELL else \
         pick_bandwidth(b.center, b.mean(v.values[ok]), t.cutoff, t.kind, weight=b.count, rho=t.rho)
+    # units that are known to have changed at another date belong to neither side
+    labels = {k: table.labels(k) for k in columns}
+    if t.without:
+        labels = {k: np.where(np.isin(u.astype(str), t.without), None, u)
+                  for k, u in labels.items()}
     found = [(m.p_value, k, m) for k in columns if np.isfinite(width) for m in [
-        movers(r.values, v.values, table.labels(k), t.cutoff, t.kind, width, rng, rho=t.rho,
-               end=end)]
+        movers(r.values, v.values, labels[k], t.cutoff, t.kind, width, rng, rho=t.rho, end=end)]
         if m is not None and m.p_value <= 0.01 / len(columns)]
     if not found and t.group is None:  # too few rows near the date: look at the whole course
         found = [(m.p_value, k, m) for k in columns for m in [
-            apart(r.values, v.values, table.labels(k), t.cutoff, t.kind, rho=t.rho,
+            apart(r.values, v.values, labels[k], t.cutoff, t.kind, rho=t.rho,
                   panel=table.periods(r.key), end=end)]
             if m is not None and m.p_value <= 0.05 / len(columns)]
     if not found:
@@ -827,7 +838,7 @@ def _against_the_rest(
         if t.group is not None and m is t and not again.gain >= t.gain:
             return []
         if again.p_value <= 0.05:
-            named.append(_found_by(m, again, cutoff_ci=m.cutoff_ci, gap=m.gap))
+            named.append(_found_by(m, again, cutoff_ci=m.cutoff_ci, gap=m.gap, without=t.without))
     return named if t.target in {m.target for m in named} else []
 
 
@@ -841,7 +852,9 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
     stayed where it was while the average around it dropped. Groups join another
     one only if their common break is clearer than its own: two neighbours that
     fell by a little would blur it. Columns that broke at the same date need not
-    have moved for the same groups: each is asked by itself.
+    have moved for the same groups: each is asked by itself. Of units that the search has put
+    together none is lost again to a look at a few periods: it has weighed every set of them
+    over the whole course, if only for changes that last.
     """
     out: list[Event] = []
     todo = list(events)
@@ -852,10 +865,16 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
             out.append(e)
             continue
         named = _against_the_rest(table, e, _movers_of(table, t, rng), rng)
+        if named and t.group and t.kind != SPELL and len(table[t.group].members) > 1 and not np.any(
+                _leavers(table, named[0]) & ~_leavers(table, t)):
+            named = []
         kept = {m.target for m in named}
         if named:
             named.sort(key=lambda m: m.p_value)
             out.append(Event(named[0], named, e.rule, given=e.given))
+            if t.group is not None and _moved_as_well(table, t, named[0], rng):
+                out.append(e)
+                continue
             rest = [m for m in e.members if m.target not in kept]
             if rest:
                 todo.append(Event(rest[0], rest, e.rule, given=e.given))
@@ -878,6 +897,17 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
             if home.lead.between is None and t.between is not None and home.lead.target == t.target:
                 home.lead = t  # it knows about the next break of this series
     return merged
+
+
+def _moved_as_well(table: ColumnTable, t: Test, o: Test, rng) -> bool:
+    """Is the break of a group still there without the rows of another one that moved more? Next to
+    that one any group may seem to go the opposite way, so this has to be clear for all of them."""
+    theirs = _leavers(table, o)
+    if (_leavers(table, t) & theirs).any() or not (~theirs & (table[t.group].values == 0)).any():
+        return False
+    groups = {*table.labels(table[t.group].source).tolist()} - {None}
+    return bool(_ask_at(table.blank(t.target, theirs), t, rng.spawn(1)[0]).p_value
+                <= 0.05 / max(len(groups), 1))
 
 
 def _leavers(table: ColumnTable, t: Test) -> np.ndarray:
@@ -980,9 +1010,12 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
                     larger = t.group is not None and inside >= 0.95 * theirs.sum()
 
                     def lives(m: Test) -> bool:
-                        """Is the break still there without their rows?"""
-                        return m.target not in known or _ask_at(table.blank(
-                            m.target, theirs), m, rng.spawn(1)[0], 99).p_value <= 0.05
+                        """Is the break still there without their rows? It is not gone where
+                        too little is left to tell, but it is where nobody else is left."""
+                        alone = m.group is not None and not np.any(
+                            (table[m.group].values == 0) & ~theirs)
+                        return m.target not in known or not alone and not _ask_at(table.blank(
+                            m.target, theirs), m, rng.spawn(1)[0], 99).p_value > 0.05
 
                     left = e.members if not larger and e.lead.target in known and lives(
                         e.lead) else [m for m in e.members if lives(m)]
@@ -993,10 +1026,12 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
                             o.lead, o.members = min(own, key=lambda m: m.p_value), own
                         else:
                             e.parts += [o.lead, *o.parts]
+                            e.hides.append(o)
                             kept.remove(o)
                             gone += 1
                 drop = not left
                 if drop:
+                    o.hides.append(e)
                     break
                 if len(left) < len(e.members):
                     e.lead, e.members = min(left, key=lambda m: m.p_value), left
@@ -1005,6 +1040,77 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
         else:
             kept.append(e)
     return kept, gone
+
+
+def _without_each_other(table: ColumnTable, events: list[Event], rng) -> tuple[list[Event], int]:
+    """Groups that left the others at different dates, each measured without the rows of the rest.
+
+    Next to towns that changed, those that did nothing seem to change too, and a change seems
+    larger or smaller than it is. So every group is asked once more, compared with those that never
+    changed. What is not there then, was none. Of several such the less clear half goes first,
+    since the others then count as unchanged. Where too few rows are left, all stays as it was.
+    """
+    groups = [e for e in events if e.lead.design == "did"]
+    mine = {id(e): _leavers(table, e.lead) for e in groups}
+    gone = 0
+
+    def beside(e: Event, m: Test) -> list[Event]:
+        """Groups that changed in the same variable at another date, and are compared with it."""
+        flag = table[m.group].values
+        return [o for o in groups if o is not e and o.lead.running == m.running
+                and any(k.target == m.target for k in o.members) and not _same_time(o.lead, m)
+                and np.isfinite(flag[mine[id(o)]]).any() and not (flag[mine[id(o)]] == 1).any()]
+
+    def ask(e: Event, m: Test) -> tuple[float, Test]:
+        others = beside(e, m)
+        if not others:
+            return float("nan"), m
+        theirs = [k for o in others for k in o.members if k.target == m.target]
+        same = [k for o in groups if not (mine[id(e)] & ~mine[id(o)]).any() for k in o.members
+                if k is not m and k.target == m.target]
+
+        def own(a: float, b: float) -> bool:
+            """No other group changed in this stretch, or this one did so as well."""
+            there, here = (any(k.cutoff <= b and (k.end if k.kind == SPELL else k.cutoff) >= a
+                               for k in some) for some in (theirs, same))
+            return here or not there
+
+        step, (first, last) = m.gap[1] - m.gap[0], m.between or EVERYWHERE
+        rows = (first if own(first - step, first + step) else EVERYWHERE[0],
+                last if own(last - step, last + step) else EVERYWHERE[1])
+        group = table.beside(m.group, np.any([mine[id(o)] for o in others], axis=0),
+                             [u for o in others for u in _names(table, o.lead)])
+        again = _ask_at(table, m, rng.spawn(1)[0], group=group.key,
+                        between=None if rows == EVERYWHERE else rows,
+                        outside=tuple(out for out in m.outside if own(*out)))
+        return again.p_value, m if np.isnan(again.p_value) else _found_by(
+            m, again, cutoff_ci=m.cutoff_ci, gap=m.gap,
+            without=tuple(sorted({*m.without, *group.without})))
+
+    while True:
+        now = [(e, m, *ask(e, m)) for e in groups for m in e.members]
+        lost = sorted((k for k in now if k[2] > 0.05), key=lambda k: -k[2])
+        if not lost:
+            break
+        for e, m, *_ in lost[: (len(lost) + 1) // 2]:
+            e.members = [k for k in e.members if k is not m]
+            if e.members:
+                e.lead = min(e.members, key=lambda k: k.p_value) if e.lead is m else e.lead
+                continue
+            others, gone = beside(e, m), gone + 1
+            if others:
+                others[0].hides.append(Event(m, [m]))
+        groups = [e for e in groups if e.members]
+    told = {id(m): n for _, m, _, n in now}
+    for e in groups:
+        e.lead, e.members = told.get(id(e.lead), e.lead), [told[id(m)] for m in e.members]
+    return [e for e in events if e.members], gone
+
+
+def _names(table: ColumnTable, t: Test) -> tuple[str, ...]:
+    """Who is in the group of a test: units that were put together, or the one that it names."""
+    g = table[t.group]
+    return g.members or (g.level or g.key,)
 
 
 def _cutoffs(
@@ -1404,6 +1510,7 @@ def sweep(
                 e.members = [m for m in e.members if m.target != t.target]
             e.members.append(t)
     events = _once_per_calendar(table, _ended_together(events))
+    events = _for_a_while(table, events, rng)
 
     events = _who_moved(table, events, rng)
     events, mirrored = _without_mirrors(table, events, rng)
@@ -1411,6 +1518,8 @@ def sweep(
         notes.append(f"{_count(mirrored, 'break mirrors', 'breaks mirror')} a finding (the "
                      "variable that changed, used as the axis): only listed in tests.csv")
     events, shadowed = _without_shadows(table, events, rng)
+    events, no_more = _without_each_other(table, events, rng)
+    shadowed += no_more
     events, once_more = amount_or_group(table, events, lambda other, t: _ask_at(
         other, t, rng.spawn(1)[0], 99))
     told = sum(_told_by_all(t, events) for t in common)
@@ -1418,17 +1527,19 @@ def sweep(
     if told:
         notes.append(f"{_count(told, 'break was', 'breaks were')} found in one group of rows, "
                      "but all rows show it: told as a break of all rows")
-    if shadowed:
-        notes.append(f"{_count(shadowed, 'break is', 'breaks are')} a finding seen from another "
-                     "side (the other groups, a part of the group, or the total): only listed in "
-                     "tests.csv")
     events += quiet
+    behind = [(e, len(e.hides)) for e in events]
     findings = _examine_events(
         table, rel, events, [*ruled, *named, *signs, *linked],
         [t for t in (*searched, *further) if t.clear and _nobody_knows(table, t)], rng, workers,
         max_findings, notes, targets)
+    if shadowed := shadowed - sum(n for e, n in behind if not e.hides):  # it is no finding itself
+        notes.append(f"{_count(shadowed, 'break is', 'breaks are')} a finding seen from another "
+                     "side (the other groups, a part of the group, or the total): only listed in "
+                     "tests.csv")
+    members = {v.key: v.members for v in (*table.variables, *table.combined) if v.members}
     tests = pd.DataFrame([{**t.row(), "stage": stage, "moved": () if t.design == "corner" else
-                           t.moved} for stage, group in
+                           t.moved or members.get(_group_of(t), ())} for stage, group in
                           (("rule", ruled), ("known", named), ("natural", signs),
                            ("search", searched), ("further", further),
                            ("linked", linked))
@@ -1454,6 +1565,54 @@ def _ended_together(events: list[Event]) -> list[Event]:
         if not (e.rule or e.given):
             e.members = [t for t in e.members if lasts(t)]
     return [e for e in events if e.members]
+
+
+def _for_a_while(table: ColumnTable, events: list[Event], rng) -> list[Event]:
+    """What changed in a group and is then as before is one change that ended, however long it was.
+
+    The search looks for what lasts up to a quarter of the periods. A programme that runs for
+    seven of twenty years has two breaks, and each of them alone tells half of the story."""
+    series: dict[tuple, list[Test]] = {}
+    for m in (m for e in events if not (e.rule or e.given) for m in e.members):
+        if m.design == "did" and m.kind == "jump":
+            series.setdefault(series_of(m), []).append(m)
+    gone: set[int] = set()
+    brief: list[Test] = []
+    for some in series.values():
+        some.sort(key=lambda t: t.cutoff)
+        for a, b in zip(some, some[1:]):
+            one = None if id(a) in gone else _one_that_ended(table, a, b, rng)
+            if one is not None:
+                gone |= {id(a), id(b)}
+                brief.append(one)
+    out = []
+    for e in events:
+        left = [m for m in e.members if id(m) not in gone]
+        if left:
+            e.lead = e.lead if id(e.lead) not in gone else min(left, key=lambda m: m.p_value)
+            e.members = left
+            out.append(e)
+    return out + _events(brief)
+
+
+def _one_that_ended(table: ColumnTable, a: Test, b: Test, rng) -> Test | None:
+    """The time from one break of a group to the next as one change, if all is as before then. It
+    takes both to say so, so the evidence is that of the weaker one."""
+    first, last = (EVERYWHERE if t.between is None else t.between for t in (a, b))
+    rows = (first[0], last[1])
+    both = replace(a, kind=SPELL, end=b.cutoff, between=None if rows == EVERYWHERE else rows,
+                   outside=tuple(sorted({*a.outside, *b.outside})))
+    part = part_of(table, both)
+    r, g = part[a.running], part[a.group]
+    v = part.along(a.running, a.target, a.group, break_at=(a.cutoff, SPELL, b.cutoff))
+    s = group_series(r.values, v.values, g.values, split=(a.cutoff, b.cutoff),
+                     panel=part.periods(r.key))
+    if s is None or not came_back(s, a.cutoff, b.cutoff):
+        return None
+    again = _ask_at(table, both, rng.spawn(1)[0])
+    weaker = max(a, b, key=lambda t: (t.q_value, t.p_value))
+    return None if not again.p_value <= 0.05 else _found_by(
+        weaker, again, cutoff_ci=a.cutoff_ci, gap=a.gap)
 
 
 def _once_per_calendar(table: ColumnTable, events: list[Event]) -> list[Event]:
@@ -1546,7 +1705,8 @@ def _examine_events(
 
     ``tests`` are those made at cutoffs that were fixed before, and ``unknown`` the clear changes
     among rows of which nobody knows what they are. ``asked`` are the only columns that may lead
-    (None: all of them); a yes/no column that switches there can be the reason."""
+    (None: all of them); a yes/no column that switches there can be the reason. An event that
+    cannot be examined hides nothing: a part of its group, or all rows, join ``events`` again."""
     def wanted(t: Test) -> bool:  # the number of rows is no column: it was asked for by design
         return asked is None or t.target in asked or t.target not in table
 
@@ -1560,7 +1720,8 @@ def _examine_events(
         if asked is not None:
             some = [t for t in some if wanted(t)][:3] + [
                 t for t in some if not wanted(t) and table[t.target].kind == "binary"][:2]
-        picks += [(e, t) for t in _on_firm_ground(some[: 3 if asked is None else 5])]
+        picks += [(e, _with_members(table, t))
+                  for t in _on_firm_ground(some[: 3 if asked is None else 5])]
     own = rng.spawn(len(picks))
     tasks = [("examine", t, g, (bool(_schedules(rel, e)), treatments(table, e.rule, e.given)))
              for (e, t), g in zip(picks, own)]
@@ -1571,7 +1732,9 @@ def _examine_events(
     turns = rng.spawn(len(picks))  # not ``own``: other processes may have used those
     for (e, t), g, result in zip(picks, turns, _map(table, tasks, workers)):
         if isinstance(result, str):
-            notes.append(f"could not check {t.target} along {t.running}: {result}")
+            whose = f" for {called(table[t.group])}" if t.design in ("did", "within") else ""
+            notes.append(f"could not check {_listed(table, t.target)}{whose} along {t.running}: "
+                         f"{result}")
         else:
             why, lucky = _why_there(table, rel, e, t.kind == "pile"), after_search(t)
             rule = known_rule(why)
@@ -1616,11 +1779,14 @@ def _examine_events(
                 changed = dict.fromkeys(table[m.target].source for m in e.members if m.clear)
                 result.add(other_columns(table, t, there, changed))
             done.append(((e, t), result))
-    findings = []
+    findings, back = [], []
     for e in events:
         every = [f for (owner, _), f in done if owner is e]
         mine = [f for f in every if np.isfinite(f.effect.estimate)]
-        if not mine:
+        if not mine:  # other groups that seemed to go the opposite way do not come back
+            back += [o for o in e.hides if o.lead.group is None or (
+                _leavers(table, o.lead) & _leavers(table, e.lead)).any()]
+            e.hides = []
             notes += [f"{t.target} clearly changes {_where(table[t.running], t)}, but there are too "
                       f"few {table.rows_are} next to it to say by how much"
                       for t in (f.test for f in every[:1]) if t.clear and t.target in table]
@@ -1665,6 +1831,10 @@ def _examine_events(
         add_per_unit(table, rel, lead, e.rule, e.given, switch if moved else None, e.members)
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
+    if back:
+        findings += _examine_events(table, rel, back, tests, unknown, rng, workers, most, notes,
+                                    asked)
+        events += back
     said = {e.given for e in events if e.given}
     axes: dict[str, set[str]] = {}
     for f in findings:
@@ -1742,7 +1912,7 @@ def _bending(table: ColumnTable, rel: Relations, e: Event) -> list[str]:
 def _rule_note(table: ColumnTable, rel: Relations, e: Event) -> str:
     follow = "follows" if len(e.rule) == 1 else "follow"
     turn = "changes its slope" if _bending(table, rel, e) else "switches"
-    return (f"{' and '.join(e.rule)} {follow} a rule in {e.lead.group}: it {turn} at "
+    return (f"{' and '.join(e.rule)} {follow} a rule in {called(table[e.lead.group])}: it {turn} at "
             f"{e.lead.running} = {cut_words(table[e.lead.running], e.lead)}")
 
 
@@ -1777,6 +1947,25 @@ def _on_firm_ground(tests: list[Test]) -> list[Test]:
             for t in tests]
 
 
+def _group_of(t: Test) -> str:
+    """The group that a test is about, also if it counts the rows of one."""
+    return t.group or t.target.removeprefix(f"{ROWS}: ")
+
+
+def _with_members(table: ColumnTable, t: Test) -> Test:
+    """``t`` with everybody in its group, if the search has put the group together."""
+    key = _group_of(t)
+    members = next((v.members for v in (*table.combined, *table.variables) if v.key == key), ())
+    return replace(t, moved=members) if members and not t.moved else t
+
+
+def _listed(table: ColumnTable, target: str) -> str:
+    """What changes, in a list: a column, or the number of rows, perhaps of those in a group."""
+    group = target.removeprefix(f"{ROWS}: ")
+    return name_of(table[target], table.rows_are) if target in table else (
+        target if group == target else f"{ROWS}: {called(table[group])}")
+
+
 def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
           switch: Finding | None) -> list[str]:
     out = [f.headline for f in rest]
@@ -1784,15 +1973,14 @@ def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
         out.append("the same along " + " and ".join(dict.fromkeys(e.calendars)))
     for amount, start, end in ((False, "the same break within ", ""),
                                (True, "it also goes with ", ", but less clearly")):
-        names = list(dict.fromkeys(t.group for t in e.parts if t.group is not None and (
-            t.design == "exposure") == amount))
+        names = list(dict.fromkeys(called(table[t.group]) for t in e.parts if t.group is not None
+                                   and (t.design == "exposure") == amount))
         if names:
             out.append(start + ", ".join(names[:4])
                        + (f" and {len(names) - 4} more" if len(names) > 4 else "") + end)
     told = {f.test.target for f in (lead, *rest, switch) if f is not None}
     more = [t.target for t in e.members if t.clear and t.target not in told]
-    names = list(dict.fromkeys(name_of(table[k], table.rows_are) if k in table else k
-                               for k in more))
+    names = list(dict.fromkeys(_listed(table, k) for k in more))
     if names:
         shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
         out.append(f"also changing here: {shown}")

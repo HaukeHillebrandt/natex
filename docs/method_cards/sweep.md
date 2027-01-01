@@ -51,7 +51,7 @@ the reason. `designs.plan` then writes down every question:
 | `rd` | Does y jump or bend at some value of a measured variable x? | rows on the other side of the value |
 | `within` | Does y jump or bend at some value of a measured variable x in one of the groups of a column (one region, the insured or the uninsured)? | rows of the same group on the other side of the value, then all other rows at the same value |
 | `its` | Does y jump or bend at some date? | the time before |
-| `did` | Does the gap between one group and all others jump or bend at some date? | all other groups |
+| `did` | Does the gap between one group and all others jump or bend at some date? A single unit with one row per period needs ten periods, four of them on either side of the date. | all other groups |
 | `subset` | Do some of the units (states, firms, products) change together at some date, while the others do not? Nobody has to say which. | the units that did not |
 | `exposure` | Does y depend more, or less, on an amount from some date on: pay on the share of low wages in a county, the price of a flat on its size? | rows or units with less of the amount |
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while? Three periods are enough. | units that never switch or switch later |
@@ -81,13 +81,16 @@ found by sorting the units by their change (Neill 2012), so no combination is le
 p-value comes from the same panel with its yearly shocks in random order. A single unit that jumps
 is no group; that is a question of its own (`did`). The group that is found is then tested and
 checked like one that somebody named. It goes by the name of a column that describes it ("region =
-East"), or else by the names of its units. Then the units that are left are asked again: a law
-often comes in waves. Units that changed at another date are no comparison for the others. Two
-waves of about the same size can hide each other, since a panel in which groups jump now and then
-has no quiet years to compare with. In 500 made-up panels each of 16 units over 20 years in which
-no group moves, p ≤ .05 comes up in 0.6% (independent years), 1.4% (years that carry on), 5.8%
-(random walks), 8.2% (half of the units jump, each at its own date) and 11.8% (three years with
-four times the noise), and p ≤ .01 in 0.0%, 0.4%, 1.8%, 4.2% and 2.6%
+East"), or else by the names of its units. A headline names four of them at most; below the
+paragraph the report lists all of them. Then the units that are left are asked again: a law
+often comes in waves. Units that changed at another date are no comparison for the others: every
+group, a single unit too, is measured against those that never changed, as far as the search knows,
+and the sentence names who is left out. A change that is only there next to another group that
+changed is none. Two waves of about the same size can hide each other, since a panel in which
+groups jump now and then has no quiet years to compare with. In 500 made-up panels each of 16
+units over 20 years in which no group moves, p ≤ .05 comes up in 0.6% (independent years), 1.4%
+(years that carry on), 5.8% (random walks), 8.2% (half of the units jump, each at its own date) and
+11.8% (three years with four times the noise), and p ≤ .01 in 0.0%, 0.4%, 1.8%, 4.2% and 2.6%
 (`benchmarks/run_test_calibration.py`).
 
 **Amounts.** Often there is no group but an amount that was there before. A minimum wage bites where
@@ -423,7 +426,9 @@ not enough: its null data have the one break and a smooth curve. Only if both ar
 breaks told. Then `again` looks on both sides of every break for further ones, until nothing new
 turns up, with false alarms kept at 5% as in every other family. Each break is measured with the
 rows between its two neighbours and nothing else, and the report says so: what lies beyond the
-next break would be measured against the wrong level. A place that a rule or a person fixed in
+next break would be measured against the wrong level. If a group is then where it was before, as
+far as the data can tell, it has changed for a while only: its two breaks are told as one temporary
+change, however long it lasted. A place that a rule or a person fixed in
 advance is asked about once more among the same rows. Three steps up in a row, evenly spaced, look
 like a straight line and are not found.
 
@@ -556,6 +561,7 @@ says what `n` counts, `test.rows` how many rows were used, and `test.named` whic
 Places (`cutoff`, `cutoff_ci`, `gap`, `named`, `between`, `outside`, `end`) are in the units of the
 table, dates as 2015-07-01. The numbers that were scanned stand under `test.scanned`, with their
 `scale`: decimal years, or `log10 of income`. An answer of no has the grade `none`.
+`test.moved` names everybody in a group that the search has put together.
 
 `tests.csv` has one line per question, also if it has no answer:
 

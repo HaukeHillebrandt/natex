@@ -53,7 +53,9 @@ from natex.sweep.breaks import (
 from natex.sweep.local import HeldOut, _wls, halves, left_over, local_fit, summarise_halves
 from natex.sweep.spells import SPELL, Course, Scanners, in_gap, spell_size, steady
 
-MIN_GROUP = 16
+MIN_GROUP = 16  # rows of either side
+SHARED = 10  # periods with rows of both sides. A unit of a panel has one row in each: these will do
+BESIDE = 4  # periods on either side of a break: two breaks of a series are not nearer
 DID_BINS = 60
 MOST_GROUPS = 60  # enough for the states of the US; a table can have thousands of counties
 INSIDE_DF = 30  # rows beyond the averages that a group needs to show how noisy they are
@@ -188,21 +190,23 @@ def _at_center(
 
 def group_series(
     t: np.ndarray, y: np.ndarray, g: np.ndarray, max_bins: int = DID_BINS,
-    split: float | tuple[float, ...] | None = None, panel: bool = False,
+    split: float | tuple[float, ...] | None = None, panel: bool = False, shared: int = SHARED,
 ) -> GroupSeries | None:
-    """Bin time so that both groups have rows in every bin; None when that leaves too few.
+    """Bin time so that both groups have rows in every bin; None when that leaves too few: less
+    than ``shared`` periods.
 
     With ``split`` no bin mixes times before and after that point, or those before, during and
     after a stretch between two points. Rows with dates of their own
     can be put together at will, so a time at which one group has none joins the next. But prices
     of 1985 are no measure for those of 1990: rows far from all of the other group are left out.
     The periods of a ``panel``, with a row for every unit, are what they are: one in which a group
-    has no rows is left out. ``lost`` counts all of these rows.
+    has no rows is left out, and a single unit needs periods, not rows. ``lost`` counts all of
+    these rows.
     """
     ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g)
     t, y, g = t[ok], y[ok], g[ok] == 1
-    n, least = t.size, min(g.sum(), (~g).sum())
-    if least < MIN_GROUP:
+    n, least, need = t.size, min(g.sum(), (~g).sum()), shared if panel else MIN_GROUP
+    if least < need:
         return None
     periods = np.unique(t).size
     if not panel:
@@ -211,7 +215,7 @@ def group_series(
         use = _in_company(t, g, _sides(t, split), REACH * np.ptp(t) / bins)
         t, y, g = t[use], y[use], g[use]
     small = g if g.sum() <= (~g).sum() else ~g
-    if small.sum() < MIN_GROUP:
+    if small.sum() < need:
         return None
     periods = np.unique(t)
     if periods.size <= max_bins:
@@ -233,7 +237,7 @@ def group_series(
         edges = edges[_both_in(edges, n1, n0, _sides(edges, split))]
         b, n1, n0 = filled(edges)
     m, keep = edges.size, (n1 > 0) & (n0 > 0)
-    if keep.sum() < 10:
+    if keep.sum() < shared:
         return None
     with np.errstate(invalid="ignore", divide="ignore"):
         center = np.bincount(b, t, m) / (n1 + n0)
@@ -339,12 +343,17 @@ def independent_rows(t: np.ndarray, y: np.ndarray, places: np.ndarray, g: np.nda
     return abs(ratio - 1) <= 2 * np.sqrt(2 / df + 2 / df_inside)
 
 
+def shared_beside(small: np.ndarray) -> int:
+    """How many rows of the smaller side a break needs before it and after it. ``small`` are those
+    of every period. A unit that has one row per period needs four, as many as periods."""
+    return int(np.clip(0.08 * small.sum(), BESIDE if small.max(initial=0) <= 1 else 6, 25))
+
+
 def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None,
                  most: int = 1) -> BreakScanner:
     small = np.minimum(s.n_treated, s.n_control)
     return BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
-                        kinds=kinds, min_side=int(np.clip(0.08 * small.sum(), 6, 25)),
-                        max_df=GAP_DF, at=at, most=most)
+                        kinds=kinds, min_side=shared_beside(small), max_df=GAP_DF, at=at, most=most)
 
 
 def held_out_group(
@@ -384,7 +393,8 @@ def group_break(
     s = group_series(t, y, g, split=split or at, panel=panel)
     n = int(np.isfinite(g).sum())
     if s is None:
-        why = f"the group (or the rest) has fewer than {MIN_GROUP} rows or 10 shared periods"
+        why = f"the group and the rest have fewer than {SHARED} periods in common" if panel else (
+            f"the group (or the rest) has fewer than {MIN_GROUP} rows or {SHARED} shared periods")
         return GroupBreak(None, {k: untestable(k, why, n) for k in kinds})
     ends = at if isinstance(at, tuple) else None
     lasting = tuple(k for k in kinds if k != SPELL)
@@ -450,6 +460,27 @@ def gap_effect(
     course_p = _gls(np.c_[np.ones(pre.sum()), u[pre], u[pre] ** 2], d[pre], w[pre], rho, 2)[2]
     parallel = float(np.average(d[after], weights=w[after]) - np.average(d[pre], weights=w[pre]))
     return GroupEffect(kind, est, se, ci, p, parallel, slope, pre_p, course_p, line)
+
+
+def came_back(s: GroupSeries, c: float, end: float) -> bool:
+    """Is the gap after ``end`` what it was before ``c``, as far as these periods tell? Then both
+    breaks are one change that ended again. If the gap drifts, its drift goes on, but two steps
+    that describe it better are no drift."""
+    y, w, after = s.difference, s.weights, s.start >= end
+    inside = (s.start >= c) & ~after
+    if min(inside.sum(), after.sum(), (s.start < c).sum()) < 3:
+        return False
+    steps = np.c_[np.ones(y.size), inside, after]
+    drift = np.c_[np.ones(y.size), inside, s.center - c]
+
+    def left(X: np.ndarray) -> float:
+        fit = _wls(X, y, w)
+        return np.inf if fit is None else float(w @ (y - X @ fit[0]) ** 2)
+
+    X = steps if left(steps) <= left(drift) else np.c_[steps, s.center - c]
+    rho = left_over(X, y, w)
+    (during, *_), (rest, _, p, _) = (_gls(X, y, w, rho, j) for j in (1, 2))
+    return bool(p > 0.05 and abs(rest) < 0.5 * abs(during))
 
 
 def _gls(X, y, w, rho, j):
@@ -611,7 +642,7 @@ def apart(
 
     rows = np.bincount(code)
     largest = np.argsort(-rows, kind="stable")[:MOST_GROUPS]
-    first = {lv: g[1] for lv in np.sort(largest[rows[largest] >= MIN_GROUP])
+    first = {lv: g[1] for lv in np.sort(largest[rows[largest] >= (SHARED if panel else MIN_GROUP)])
              for g in [gap([lv], [])] if g is not None and np.isfinite(g[1].p_value)}
     if len(first) < 2:
         return None

@@ -7,6 +7,8 @@ import pytest
 from natex import sweep
 from natex.sweep.columns import build_table
 from natex.sweep.designs import ROWS, plan, run_job
+from natex.sweep.findings import called, who
+from natex.sweep.report import write_report
 from natex.sweep.subset import _precision, subset_break
 
 STATES = ["Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Delaware",
@@ -158,6 +160,74 @@ def test_a_group_that_another_column_names_goes_by_that_name():
     assert [f.test.group for f in r.findings if f.test.target == "rate"] == ["part = coast"]
 
 
+def _cities(rng, groups, effect=5.0):
+    """18 cities for 30 months. Every column of ``groups`` rises in some of them from a month on."""
+    city = [f"{a}{b}" for a in "ABCDEF" for b in ("dorf", "furt", "hausen")]
+    unit, month = np.repeat(np.arange(18), 30), np.tile(np.arange(30), 18)
+    df = pd.DataFrame({"city": np.array(city)[unit], "month": pd.date_range(
+        "2017-01-01", periods=30, freq="MS")[month].strftime("%Y-%m")})
+    for column, (members, at) in groups.items():
+        y = rng.normal(50, 5, 18)[unit] + rng.normal(0, 1.5, unit.size)
+        df[column] = (y + effect * (df.city.isin(members) & (month >= at))).round(2)
+    return df
+
+
+FIRST, SECOND = (["Adorf", "Afurt", "Ahausen", *more] for more in (
+    ["Bdorf", "Bfurt"], ["Chausen", "Dfurt", "Fdorf"]))
+
+
+def test_groups_that_begin_with_the_same_names_are_not_mixed_up(rng):
+    """Sentences name three members of a group and say how many more there are. A second group with
+    the same first three was compared by the rows of the first: 1.5 more instead of 5."""
+    df = _cities(rng, {"rent": (FIRST, 12)})
+    table, every = build_table(df), sorted(set(df.city))
+    groups = [table.group("city", list(some), [k for k in every if k not in {*some, *out}])
+              for some, out in ((FIRST, ()), ([*FIRST[:3], "Edorf", "Efurt"], ()), (SECOND, ()),
+                                (FIRST, ("Ffurt",)), (FIRST, ("Ffurt", "Fhausen")),
+                                (["Adorf"], ()), (["Adorf"], ("Ffurt",)))]
+    assert len({g.key for g in groups}) == len(groups)
+    assert all(table[g.key] is g for g in groups)
+    assert groups[0].members == tuple(FIRST) and groups[3].without == ("Ffurt",)
+    assert [called(g) for g in groups[:2]] == ["city = Adorf, Afurt, Ahausen or 2 more"] * 2
+    assert {who(g) for g in groups[3:5]} == {"Adorf, Afurt, Ahausen or 2 more"}
+    assert {called(g) for g in groups[5:]} == {"city = Adorf"}
+    for g, (some, out) in zip(groups[3:], ((FIRST, {"Ffurt"}), (FIRST, {"Ffurt", "Fhausen"}),
+                                           (["Adorf"], set()), (["Adorf"], {"Ffurt"}))):
+        assert set(df.city[g.values == 1]) == set(some)
+        assert set(df.city[np.isnan(g.values)]) == out
+    again = table.group("city", FIRST, [k for k in every if k not in FIRST])
+    assert again is groups[0]
+
+
+def test_a_column_that_describes_a_group_lends_it_its_name_but_not_its_rows(rng):
+    """Cities that are left out are in the column too: the group keeps its own rows."""
+    df = _cities(rng, {"rent": (FIRST, 12)})
+    df["part"] = np.where(df.city.isin([*FIRST, "Ffurt"]), "coast", "inland")
+    table, every = build_table(df), sorted(set(df.city))
+    group = table.group("city", FIRST, [k for k in every if k not in {*FIRST, "Ffurt"}])
+    assert called(group) == "part = coast" and group.key != "part = coast"
+    assert set(df.city[group.values == 1]) == set(FIRST)
+    assert set(df.city[np.isnan(group.values)]) == {"Ffurt"}
+    assert set(df.city[table["part = coast"].values == 1]) == {*FIRST, "Ffurt"}
+
+
+def test_every_member_of_a_group_is_named_on_the_page(rng, tmp_path):
+    df = _cities(rng, {"rent": (FIRST, 12), "sales": (SECOND, 20)})
+    r = sweep(df, rng=rng, designs=["subset"], replicas=199)
+    page = write_report(r, tmp_path, figures=False).read_text()
+    said = (tmp_path / "report.md").read_text()
+    for target, members in (("rent", FIRST), ("sales", SECOND)):
+        f, = (f for f in r.findings if f.test.target == target)
+        assert "Adorf, Afurt, Ahausen or " in f.headline and abs(f.effect.estimate - 5) < 1
+        used = sorted(set(df.city[r.table[f.test.group].values == 1]))
+        assert len(set(used) ^ set(members)) <= 1  # the scan may take one city too many
+        assert list(r.describe(f)["test"]["moved"]) == used
+        listed = f"{', '.join(used[:-1])} and {used[-1]}"
+        assert listed in page and listed in said
+        rows = r.tests[(r.tests.design == "did") & (r.tests.group == f.test.group)]
+        assert all(list(m) == used for m in rows.moved)
+
+
 def test_a_group_is_part_of_the_search_and_pays_for_it():
     rng = np.random.default_rng(0)
     r = sweep(by_state(rng, moved=(1, 4, 6, 9), at=11, effect=3.5), rng=rng)
@@ -227,3 +297,27 @@ def test_cases_are_counted_per_group_only_where_rows_are_events():
     assert all(j.targets[0] == ROWS for j in counted)
     of_states = [j for j in plan(build_table(by_state(rng))) if j.design == "subset"]
     assert [j.targets for j in of_states] == [("rate",)]
+
+
+def test_two_sets_are_each_measured_against_cities_that_never_changed():
+    """Eight cities rise from April to October 2018, six others for good in January 2019. Against all
+    others those six seemed to fall in April, and their rise was measured from there."""
+    rng = np.random.default_rng(3)
+    city, month = (a.ravel() for a in np.meshgrid(np.arange(24), np.arange(36), indexing="ij"))
+    brief, last = city % 3 == 0, np.isin(city, (1, 4, 7, 10, 13, 16))
+    y = rng.normal(40, 5, 24)[city] + np.cumsum(rng.normal(0, 0.4, 36))[month] + rng.normal(
+        0, 1.5, city.size)
+    y += 5 * (brief & (month >= 15) & (month <= 21)) + 5 * (last & (month >= 24))
+    df = pd.DataFrame({"city": [f"C{i:02d}" for i in city], "bookings": y,
+                       "month": pd.date_range("2017-01-01", periods=36, freq="MS")[month]})
+    out = sweep(df, designs=["subset"], replicas=199, rng=np.random.default_rng(0))
+    assert len(out.findings) == 2
+    found = {f.test.kind: f for f in out.findings}
+    for kind, mine, theirs in (("spell", brief, last), ("jump", last, brief)):
+        f, names = found[kind], df["city"]
+        group = out.table[f.test.group].values
+        assert {*names[group == 1]} == {*names[mine]} and f.test.between is None
+        assert {*names[group == 0]} == {*names[~brief & ~last]}
+        assert {*f.test.without} == {*names[theirs]} and not f.test.outside
+        assert f.effect.ci[0] < 5 < f.effect.ci[1] and f.effect.ci[1] - f.effect.ci[0] < 2.5
+        assert " of the others changed at another date and are left out: C" in f.sentence

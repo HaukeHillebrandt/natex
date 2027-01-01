@@ -59,6 +59,7 @@ from natex.sweep.designs import (
     without_season,
 )
 from natex.sweep.did import (
+    BESIDE,
     AdoptionEffect,
     GroupSeries,
     adoption_effect,
@@ -222,16 +223,16 @@ def name_of(v: Variable, rows: str = "rows") -> str:
 
 def called(g: Variable) -> str:
     """A group in a sentence: "region = north", but "income below 20,000"."""
-    return g.among if isinstance(g, Cut) else g.key
+    return g.among if isinstance(g, Cut) else g.short or g.key
 
 
 def who(g: Variable) -> str:
     """A group in a headline: "China" says enough, but "certainty = likely" does not."""
     if isinstance(g, Cut):
         return g.among
-    value = g.key.removeprefix(f"{g.source} = ")
+    value = called(g).removeprefix(f"{g.source} = ")
     named = set(re.findall("[a-z]+", g.source.lower())) & NAMED
-    return value if named and re.search("[A-Za-z]{2}", value) else g.key
+    return value if named and re.search("[A-Za-z]{2}", value) else called(g)
 
 
 def _the(v: Variable, rows: str) -> str:
@@ -616,6 +617,16 @@ def _beside(v: Variable | None, e: Effect) -> str:
         usual, seen = abs(y.mean()), f"the average is {format_number(y.mean())}"
     return (f"{NARROW} For comparison: {seen}." if max(-lo, hi) <= usual else
             f". That is a lot: {seen}.")
+
+
+def changed_elsewhere(t: Test) -> str:
+    """Who is left out of the comparison, because something happened there at another date."""
+    n = len(t.without)
+    if not n:
+        return ""
+    names = ", ".join(t.without[:5]) + (f" and {n - 5} more" if n > 5 else "")
+    return (f" {n} of the others changed at another date and {'is' if n == 1 else 'are'} left out: "
+            f"{names}.")
 
 
 def _left_out(n: int, of: int, what: str, why: str) -> str:
@@ -1449,7 +1460,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     """One group leaves the path of all others."""
     v, g = table.along(r.key, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
     x, y, flag, c, panel = r.values, v.values, g.values, t.cutoff, table.periods(r.key)
-    s = group_series(x, y, flag, split=borders(t, c), panel=panel)
+    s = group_series(x, y, flag, split=borders(t, c), panel=panel, shared=2 * BESIDE)
     if s is None:
         raise ValueError("too few rows of the group or of the others next to the break")
     drift = t.df > 0
@@ -1540,10 +1551,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         here = int((everyone & (flag == one)).sum())
         sentence += _left_out(here - int(n.sum()), here, these, f"there are no {those} from the same "
                               "period")
-    if t.without:
-        names = ", ".join(t.without[:5]) + (" ..." if len(t.without) > 5 else "")
-        sentence += (f" {len(t.without)} of the others changed at another date and are left out: "
-                     f"{names}.")
+    sentence += changed_elsewhere(t)
     if together and t.clear:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
         headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "
@@ -1629,7 +1637,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     e = in_averages(e, *spread) if t.kind == "jump" and np.isfinite(spread).all() else e
     where = _where(r, t)
     rows = table.rows_are if unit is None else f"units ({table.panel.unit})"
-    all_ = rows if group is None else f"{rows} with {group}"
+    all_ = rows if group is None else f"{rows} with {called(table[group])}"
     of, calm = all_.replace(rows, what.named(rows), 1), None
     if group is not None and timed and t.kind == "jump":  # do the others do the same?
         rest = local_fit(center, without_season(

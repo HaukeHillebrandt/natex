@@ -13,7 +13,7 @@ from natex.sweep.again import beyond, clearest, neighbours
 from natex.sweep.breaks import row_scanner, scan_breaks
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import Test as Asked
-from natex.sweep.did import _gap_scanner, group_series
+from natex.sweep.did import _gap_scanner, came_back, group_series
 from natex.sweep.figures import lead_figure, support_figure
 from natex.sweep.runner import sweep
 
@@ -206,14 +206,70 @@ def test_two_ages_are_two_findings():
 
 
 def test_a_group_may_leave_the_others_and_come_back(tmp_path):
+    """After four of ten years all is as before: that is one change, and not two."""
     df = towns(np.random.default_rng(5), (3, 1.5), (7, -1.5))
     out = sweep(df, rng=np.random.default_rng(0), designs=["did"])
-    (away, back), _ = told(out, 2013, 2017, near=0.3)
+    (away,), _ = told(out, 2013, near=0.3)
     # a wave that everybody rides is no change that everybody saw on that day
-    assert away.headline == "A jump in price for Ash in Jan 2013, but not for the others"
-    assert back.headline == "A drop in price for Ash in Jan 2017, but not for the others"
-    assert away.grade == back.grade == "strong"
+    assert away.headline.startswith("A temporary rise in price for Ash from ")
+    assert away.headline.endswith(", but not for the others") and away.test.kind == "spell"
+    assert away.grade == "strong" and abs(away.test.end - 2017) < 0.3
     assert lead_figure(out.table, away, tmp_path, "lead").png.exists()
+
+
+def test_a_group_may_leave_the_others_in_two_steps():
+    """The way back is only half of the way up, so it has two dates and two sizes."""
+    df = towns(np.random.default_rng(5), (3, 3.0), (7, -1.5))
+    out = sweep(df, rng=np.random.default_rng(0), designs=["did"])
+    (away, back), _ = told(out, 2013, 2017, near=0.3)
+    assert away.headline.startswith("A jump in price for Ash ") and 2.5 < away.effect.estimate < 3.5
+    assert back.headline.startswith("A drop in price for Ash ") and -2 < back.effect.estimate < -1
+
+
+def regions(rng, *breaks, n=14, years=20, noise=0.015):
+    """One number per region and year. All grow alike, and Delta changes by some percent."""
+    name = ["Alpha", "Beta", "Gamma", "Delta", *(f"R{i:02d}" for i in range(4, n))]
+    unit, year = (a.ravel() for a in np.meshgrid(np.arange(n), np.arange(years), indexing="ij"))
+    y = np.log(24000) + rng.normal(0, 0.15, n)[unit] + np.cumsum(rng.normal(0.03, 0.01, years))[
+        year] + rng.normal(0, noise, unit.size)
+    y += sum(np.log1p(s) * ((unit == 3) & (year >= at)) for at, s in breaks)
+    return pd.DataFrame({"region": np.array(name)[unit], "year": 1999 + year,
+                         "income": np.exp(y).round()})
+
+
+@pytest.mark.parametrize("breaks, said", [
+    (((7, 0.12), (14, 1 / 1.12 - 1)), "A temporary rise in income for Delta from 2006 to 2012"),
+    (((8, -0.1), (15, 1 / 0.9 - 1)), "A temporary drop in income for Delta from 2007 to 2013"),
+])
+def test_a_programme_of_seven_years_in_one_region_is_one_story(breaks, said):
+    """Both breaks were clear in the search. Then each was asked again without the other years, which
+    fourteen numbers of one region did not allow, and the report had neither of them."""
+    out = sweep(regions(np.random.default_rng(81), *breaks), rng=np.random.default_rng(0),
+                designs=["did"], replicas=199)
+    assert [f.headline for f in out.findings] == [f"{said}, but not for the others"]
+    assert 0.08 < abs(out.findings[0].effect.percent) / 100 < 0.15
+    assert not any("another side" in n or "could not check" in n for n in out.notes)
+
+
+def test_two_regions_may_go_opposite_ways_for_the_same_years():
+    """The clearer one does not take the other one along, and nobody else seems to change."""
+    df = regions(np.random.default_rng(4), (7, 0.15), (14, 1 / 1.15 - 1), noise=0.01)
+    some = (df["region"] == "Alpha") & df["year"].between(2006, 2012)
+    df.loc[some, "income"] = (df.loc[some, "income"] / 1.25).round()
+    out = sweep(df, rng=np.random.default_rng(0), designs=["did"], replicas=199)
+    assert sorted(f.headline for f in out.findings) == [
+        f"A temporary {what} from 2006 to 2012, but not for the others"
+        for what in ("drop in income for Alpha", "rise in income for Delta")]
+
+
+def test_a_unit_may_change_a_few_periods_after_its_last_change():
+    """Only four years lie between two steps up. None of them is lost because neither half of the
+    table has ten years."""
+    df = regions(np.random.default_rng(3), (5, 0.3), (9, 0.3))
+    out = sweep(df, rng=np.random.default_rng(0), designs=["did"], replicas=199)
+    (one, two), others = told(out, 2004, 2008, near=0.1)
+    assert others == 0
+    assert all(0.15 < f.effect.percent / 100 < 0.45 for f in (one, two))
 
 
 def test_more_rows_from_one_month_to_another():
@@ -301,7 +357,8 @@ def test_a_part_of_a_group_may_break_once_more():
         (unit == 3) & (year >= 1996)) + np.random.default_rng(2).normal(0, 1, unit.size)
     out = sweep(pd.DataFrame({"state": [f"S{u:02d}" for u in unit], "year": year, "y": y}),
                 designs=["did"])
-    assert ("state = S03", 1996) in {(f.test.group, f.test.cutoff) for f in out.findings}
+    assert ("state = S03, without S07", 1996) in {  # S07 changed at another date
+        (f.test.group, f.test.cutoff) for f in out.findings}
 
 
 def test_one_break_is_one_finding():
@@ -318,6 +375,22 @@ def test_one_break_is_one_finding():
 # ---------------------------------------------------------------------------------------
 # the parts
 # ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("during, after, pace, back", [
+    (5.0, 0.0, 0.0, True), (-5.0, 0.0, 0.0, True), (5.0, 0.0, 0.3, True),
+    (5.0, 4.0, 0.0, False), (5.0, 10.0, 0.0, False), (5.0, -5.0, 0.0, False),
+])
+def test_what_came_back_is_told_from_what_went_further(during, after, pace, back):
+    """Also if the gap to the others drifts at its own ``pace`` all along."""
+    yes = 0
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        t, g = np.tile(np.arange(24.0), 12), np.repeat(np.arange(12) == 2, 24).astype(float)
+        y = np.repeat(rng.normal(0, 3, 12), 24) + 0.3 * t + rng.normal(size=t.size)
+        y += g * (np.select([t < 8, t < 15], [0, during], after) + pace * t)
+        yes += came_back(group_series(t, y, g, split=(8, 15), panel=True), 8, 15)
+    assert yes >= 15 if back else yes <= 3
 
 
 def asked(cutoff, kind="jump", p=0.01, ci=None, between=None, target="y"):

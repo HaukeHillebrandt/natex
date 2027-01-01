@@ -10,8 +10,9 @@ import pytest
 
 import natex
 from natex.sweep.columns import build_table
+from natex.sweep.designs import Job, relations, run_job
 from natex.sweep.did import Movers
-from natex.sweep.runner import sweep
+from natex.sweep.runner import Event, sweep
 
 
 def _planted(n=2500, seed=0):
@@ -171,7 +172,7 @@ def test_two_groups_with_effects_at_different_times_are_both_reported():
         late = (df["region"] == "West") & (df["sold"] >= "2014-06-01")
         df.loc[late, "price"] += 60
         out = sweep(df, rng=np.random.default_rng(1), replicas=199)
-        found = {(f.test.group, f.effect.estimate > 0) for f in out.findings
+        found = {(f.test.group.partition(",")[0], f.effect.estimate > 0) for f in out.findings
                  if f.test.target == "price"}
         both += found == {("region = East", False), ("region = West", True)}
     assert both >= 2
@@ -233,6 +234,108 @@ def test_one_failing_computation_does_not_lose_the_sweep(monkeypatch):
     out = sweep(_planted(n=1200), rng=np.random.default_rng(1), replicas=99)
     assert len(out.tests) > 400 and out.findings == []
     assert any("singular" in n for n in out.notes)
+
+
+def _towns(effect, moved, towns=12):
+    """One number per town and year. The first ``moved`` of them change in 2002."""
+    town, year = (a.ravel() for a in np.meshgrid(np.arange(towns), np.arange(1990, 2014)))
+    return pd.DataFrame({"town": np.array([f"T{i:02d}" for i in range(towns)])[town], "year": year,
+                         "part": np.where(town < moved, "coast", "inland"),
+                         "rate": town + effect * ((town < moved) & (year >= 2002))
+                         + np.random.default_rng(0).normal(0, 1, town.size)})
+
+
+def _two_dates(first, second, until=99):
+    """Six towns. The first changes in 1998 and the fourth in 2005, perhaps for a while."""
+    town, t = (a.ravel() for a in np.meshgrid(np.arange(6), np.arange(24), indexing="ij"))
+    rng = np.random.default_rng(2)
+    rate = rng.normal(0, 3, 6)[town] + 0.3 * t + rng.normal(0, 1, town.size) + first * (
+        (town == 0) & (t >= 8)) + second * ((town == 3) & (t >= 15) & (t < until))
+    return pd.DataFrame({"town": [f"T{i:02d}" for i in town], "year": 1990 + t, "rate": rate})
+
+
+def test_two_towns_are_each_measured_without_the_other():
+    """Next to five others, one of which rises by 9, a rise by 9 seemed to be one by 7 or 11."""
+    out = sweep(_two_dates(9.0, 9.0), designs=["did"], replicas=199, rng=np.random.default_rng(0))
+    assert {(f.test.cutoff, f.test.without) for f in out.findings} == {
+        (1998, ("T03",)), (2005, ("T00",))}
+    for f in out.findings:
+        mine, other = ("T00", "T03") if f.test.cutoff == 1998 else ("T03", "T00")
+        assert f"for {mine} in" in f.headline.replace("town = ", "")
+        assert f"1 of the others changed at another date and is left out: {other}." in f.sentence
+        assert f.effect.ci[0] < 9 < f.effect.ci[1] and f.effect.ci[1] - f.effect.ci[0] < 5
+
+
+def test_what_is_only_there_next_to_another_group_is_no_finding():
+    """T03 rises for five years. When that is over, the others seem to rise, and if one of them is
+    clearer by chance than T03 itself, nothing was left to question it."""
+    table, rng = build_table(_two_dates(0.0, 9.0, until=20)), np.random.default_rng(0)
+    runner = importlib.import_module("natex.sweep.runner")
+
+    def event(town, p, **place):
+        job = Job("did", "year", ("rate",), f"town = {town}", **place)
+        kind = "spell" if "end" in place else "jump"
+        t = next(t for t in run_job(table, job, rng, replicas=99) if t.kind == kind)
+        t = replace(t, p_value=p, q_value=p)
+        return Event(t, [t])
+
+    seeming, real = event("T05", 1e-9, at=2010), event("T03", 1e-6, at=2005, end=2010)
+    left, gone = runner._without_each_other(table, [seeming, real], rng)
+    assert [e.lead.group for e in left] == ["town = T03"] and gone == 1
+    assert left[0].lead.p_value == 1e-6 and not left[0].lead.without  # T05 never changed
+    assert [e.lead.group for e in real.hides] == ["town = T05"]
+
+
+def _cannot_measure(monkeypatch, group):
+    runner = importlib.import_module("natex.sweep.runner")
+    real = runner.examine
+
+    def broken(table, t, *args, **kwargs):
+        if t.group == group:
+            raise ValueError("too few rows")
+        return real(table, t, *args, **kwargs)
+
+    monkeypatch.setattr(runner, "examine", broken)
+    return runner
+
+
+def test_no_note_speaks_of_a_finding_that_is_not_there(monkeypatch):
+    """Next to a town that jumps the others seem to fall. That is the same break from another side,
+    but only if the report has it."""
+    df, ask = _towns(9.0, 1).drop(columns="part"), dict(designs=["did"], replicas=199)
+    runner = importlib.import_module("natex.sweep.runner")
+    real = runner._without_shadows
+
+    def one_more(table, events, rng):
+        kept, gone = real(table, events, rng)
+        fall = replace(kept[0].lead, group="town = T05")
+        kept[0].hides.append(Event(fall, [fall]))
+        return kept, gone + 1
+
+    monkeypatch.setattr(runner, "_without_shadows", one_more)
+    whole = sweep(df, rng=np.random.default_rng(1), **ask)
+    assert [f.test.group for f in whole.findings] == ["town = T00"]
+    assert any("1 break is a finding seen from another side" in n for n in whole.notes)
+    _cannot_measure(monkeypatch, "town = T00")
+    out = sweep(df, rng=np.random.default_rng(1), **ask)
+    assert not out.findings and not any("another side" in n for n in out.notes)
+    assert any(n.startswith("could not check rate for town = T00 along year:") for n in out.notes)
+
+
+def test_a_break_that_cannot_be_measured_hides_none_of_its_parts(monkeypatch):
+    table, rng = build_table(_towns(8.0, 3)), np.random.default_rng(0)
+    every = []
+    for group in ("part = coast", "town = T00", "town = T05"):
+        job = Job("did", "year", ("rate",), group, at=2002)
+        t = next(t for t in run_job(table, job, rng, replicas=99) if t.kind == "jump")
+        every.append(Event(replace(t, q_value=t.p_value), [t]))
+        every[-1].members = [every[-1].lead]
+    coast, part, mirror = every
+    coast.hides = [part, mirror]
+    runner, events, notes = _cannot_measure(monkeypatch, "part = coast"), [coast], []
+    found = runner._examine_events(table, relations(table), events, [], [], rng, 1, 9, notes, None)
+    assert [f.test.group for f in found] == ["town = T00"]  # nothing happened in T05
+    assert events == [coast, part] and not coast.hides and len(notes) == 1
 
 
 def test_pure_noise_yields_nothing_strong():
