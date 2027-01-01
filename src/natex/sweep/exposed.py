@@ -101,6 +101,7 @@ HAND_OUTS = 199  # times that the amounts are handed out at random
 REMAINS = 0.4  # as much of a change has to be left when something else is held fixed
 ALIKE = 0.8  # share of its variance from which on another column is the same amount once more
 MOST_OTHERS, MOST_LEVELS = 8, 12  # other columns that are held fixed, and levels of each
+ROUNDER = 3.0  # times as many different amounts on one side of a date: they are rounded on the other
 WAVES = 10.0  # a jump that is so much better than any wave (in BIC) is none
 CLASSES_OF_UNITS = 40  # of similar amounts, in which averages are compared as ratios
 PARTS = 40  # of the units, each of which is left out once to see how much the units differ
@@ -540,6 +541,44 @@ def _same_kind(case: _Case, s: SlopeSeries, own: float, unit: str | None, rows: 
         "mix", "too few rows to compare the same mix of amounts")
 
 
+def _measured_alike(case: _Case, s: SlopeSeries, own: float, rows: str) -> Check | None:
+    """Are the amounts still recorded as exactly as before? If sellers begin to say how large a
+    flat is, sizes get rounder and scatter more, and seem to matter less for the price.
+
+    An error of the amount that has nothing to do with the outcome leaves the covariance of the two
+    as it was. Only the slope gets flatter: it is the covariance divided by the variance of the
+    amounts. So where these begin to scatter more or less, the covariance has to change too."""
+    if case.unit is not None:
+        return None
+    name = "measured as before"
+    a, t = case.a[case.known], case.t[case.known]
+    a, late = np.clip(a, *amounts_between(a)), t >= case.c
+    b = np.maximum(np.searchsorted(s.start, t, side="right") - 1, 0)
+    off = np.abs(a - (np.bincount(b, a) / np.maximum(np.bincount(b), 1))[b])
+    wider = stats.ttest_ind(off[late], off[~late], equal_var=False).pvalue <= 0.01
+    a, cut = a[np.argsort(t, kind="stable")], int((~late).sum())
+    k = min(cut, a.size - cut)
+    before, after = np.unique(a[cut - k: cut]).size, np.unique(a[cut: cut + k]).size
+    rounder = max(before, after) >= ROUNDER * min(before, after)
+    if not (wider or rounder):
+        return Check(name, True, "the amounts scatter as they did before")
+    scatter = s.spread / s.rows
+    left = case.effect(_some(s, np.ones(s.center.size, bool), slope=s.slope * scatter / np.average(
+        scatter, weights=s.rows))).estimate / own
+    less = own * float(np.average(s.slope, weights=s.spread)) < 0
+    explained = bool(np.isfinite(left) and left <= REMAINS)
+    how = (f"{format_number(after)} different amounts among {format_number(k)} {rows} from that "
+           f"date on, {format_number(before)} among as many before" if rounder else
+           f"from that date on the amounts scatter {off[late].mean() / off[~late].mean():.2g} times "
+           "as much")
+    return Check(
+        name, not (explained or rounder), how + (
+            f", and that explains most of the change if they are only recorded "
+            f"{'less' if less else 'more'} exactly" if explained else
+            ": they are recorded in another way" if rounder else
+            ", but that does not explain the change"), decisive=explained)
+
+
 def _fit_ratios(yes: np.ndarray, n: np.ndarray, a: np.ndarray, moves: np.ndarray, odds: bool
                 ) -> np.ndarray:
     """How the logarithm of an average (or of the odds of a share) follows the amount times each
@@ -908,7 +947,7 @@ def examine_exposure(
         _others("other variables", fixed, "other columns")[0],
         _all_along(case, th, own, moved),
         _same_kind(case, s, own, t.unit, rows),
-        *(q for q in [_in_percent(case, s, v, float(np.nanmin(table[t.target].values)), own)]
+        *(q for q in [_measured_alike(case, s, own, rows), _in_percent(case, s, v, float(np.nanmin(table[t.target].values)), own)]
           if q is not None),
         _size(gap.ci),
     ]

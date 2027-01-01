@@ -294,6 +294,55 @@ def test_other_amounts_from_some_date_on_are_seen(rng):
     assert same.passed and "change at that date, too, but it remains" in same.detail
 
 
+def _measure(f):
+    return next(c for c in f.checks if c.name == "measured as before")
+
+
+def test_amounts_that_are_guessed_from_some_date_on_seem_to_matter_less():
+    """Nothing happens to the prices. From 2016 on the sellers say how large a flat is. The same
+    the other way round: until 2016 they said it, and then somebody measures."""
+    for seed in (0, 2):
+        for late in (True, False):
+            rng = np.random.default_rng(seed)
+            df = sold(rng, n=3000)
+            guessed = (df["sold"] >= "2016") == late
+            said = (df["size"] + rng.normal(0, 12, len(df))).round(1)
+            df["size"] = df["size"].where(~guessed, said)
+            f = finding(df, rng, "price", "size", "sold", at=2016.0)
+            assert (f.effect.ci[1] < 0) if late else (f.effect.ci[0] > 0)  # clear, and wrong
+            assert _measure(f).passed is False and f.grade == "weak"
+            assert f"if they are only recorded {'less' if late else 'more'} exactly" in _measure(
+                f).detail
+
+
+def test_amounts_that_are_rounded_from_some_date_on(rng):
+    df = sold(rng, n=3000, effect=4.0)
+    late = df["sold"] >= "2016"
+    df["size"] = df["size"].where(~late, (df["size"] / 5).round() * 5)
+    f = finding(df, rng, "price", "size", "sold", at=2016.0)
+    assert _measure(f).passed is False and f.grade == "moderate"
+    assert re.fullmatch(r"\d\d different amounts among 1\d\d\d rows from that date on, [56]\d\d "
+                        "among as many before: they are recorded in another way", _measure(f).detail)
+
+
+def test_amounts_that_are_recorded_as_before(rng):
+    f = finding(sold(rng, effect=4.0), rng, "price", "size", "sold")
+    assert _measure(f).passed and _measure(f).detail == "the amounts scatter as they did before"
+    # a county keeps its amount, so there is nothing to measure anew
+    f = finding(by_county(rng, effect=2.0), rng, "jobs", "low wage share", "year", unit="county")
+    assert "measured as before" not in checks(f)
+
+
+def test_a_change_of_the_price_counts_although_the_sizes_differ_more(rng):
+    """More small and more large flats are sold, and a square metre costs more than before."""
+    df = sold(rng, n=3000)
+    late = df["sold"] >= "2016"
+    df["size"] = df["size"].where(~late, (80 + 1.5 * (df["size"] - 80)).round(1))
+    df["price"] = (400 + (9 + 4 * late) * df["size"] + rng.normal(0, 60, len(df))).round()
+    f = finding(df, rng, "price", "size", "sold", at=2016.0)
+    assert _measure(f).passed and "does not explain" in _measure(f).detail
+
+
 def test_a_wave_is_no_jump(rng):
     """What a square metre costs goes up and down over the years, and never jumps."""
     seen = []
