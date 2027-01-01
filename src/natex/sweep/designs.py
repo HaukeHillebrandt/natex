@@ -189,6 +189,8 @@ class Test:
     end: float = float("nan")  # first value after a change that lasts only for a while
     adoption: AdoptionEffect | DoseEffect | None = field(default=None, repr=False, compare=False)
     # what a policy did, with the assignments behind the p-value: the checks use the same ones
+    beside: tuple[tuple[str, int, int], ...] = field(default=(), repr=False)
+    # laws whose effect is taken out: how many units got both, and at most so many periods apart
 
     @property
     def clear(self) -> bool:
@@ -200,7 +202,7 @@ class Test:
         return {k: getattr(self, k) for k in COLUMNS}
 
 
-COLUMNS = tuple(f.name for f in fields(Test) if f.name != "adoption")
+COLUMNS = tuple(f.name for f in fields(Test) if f.name not in ("adoption", "beside"))
 
 
 def benjamini_hochberg(p: np.ndarray, kind: np.ndarray | None = None) -> np.ndarray:

@@ -2,8 +2,8 @@
 
 **Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `again`, `season`, `did`,
 `subset`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`, `edges`, `feasts`, `trial`,
-`local`, `per_unit`, `since`, `findings`, `refusals`, `runner`), figures in `natex.sweep.figures`, pages in
-`natex.sweep.report`.
+`local`, `per_unit`, `other_laws`, `since`, `findings`, `refusals`, `runner`), figures in
+`natex.sweep.figures`, pages in `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--group COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
 **Python:** `natex.sweep.sweep(df, rng=...)`.
@@ -218,6 +218,15 @@ has raised its wage, the states with any other law are among them, and without t
 to compare. So another law is told as well if it shows while the wage of a state stays as it is. If
 it shows nothing then, the report only names it next to the finding, and where both always came
 together it says that these data cannot tell the two apart.
+
+Two laws that the same states passed some years apart would each have a part of the other one's
+effect in its number. So if a fifth of the states with one of them got the other one as well, both
+are fitted in one regression with a level for every state and every year, and each is measured
+again after the effect of the other one is taken out of the outcome. The finding names the other
+law and the number of states that got both. In 20 made-up panels with laws one to six years apart
+that cost 2 and 3 standard deviations, the sizes were 4.1 and 4.0 on average one by one, and 2.0
+and 3.0 like this. The regression gives a law the same effect in every year, so what grows with
+time may still go to the wrong one.
 
 In 1,000 made-up panels of each of 17 kinds without an effect p ≤ .05 comes up in 3.5% to 5.5% and
 p ≤ .01 in 1.4% at most: years that carry on, a trend of its own for every state, eight states,

@@ -145,6 +145,7 @@ from natex.sweep.findings import (
     while_words,
 )
 from natex.sweep.local import local_fit, pick_bandwidth
+from natex.sweep.other_laws import each_alone
 from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment, treatments
 from natex.sweep.refusals import (
     INSTEAD,
@@ -1640,8 +1641,10 @@ def sweep(
     shadowed += no_more
     events, once_more = amount_or_group(table, events, lambda other, t: _ask_at(
         other, t, rng.spawn(1)[0], 99))
+    events, no_law = each_alone(table, events, lambda other, t: _ask_at(
+        other, t, rng.spawn(1)[0], 299))
     told = sum(_told_by_all(t, events) for t in common)
-    shadowed += len(common) - told + once_more
+    shadowed += len(common) - told + once_more + no_law
     if told:
         notes.append(f"{_count(told, 'break was', 'breaks were')} found in one group of rows, "
                      "but all rows show it: told as a break of all rows")

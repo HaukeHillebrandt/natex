@@ -46,6 +46,7 @@ from natex.sweep.findings import (
     _told,
     _verdict,
     grade_of,
+    with_other_laws,
 )
 from natex.words import format_number
 
@@ -327,6 +328,7 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
         f"{step.with_it}, {average} is {told.right}, and {others} imply {told.left}", "change")
     if not t.clear:  # the answer comes first
         sentence += f" {facts}"
+    sentence += with_other_laws(table, t, r)
     least = e.smallest_p
     if least > t.level or 0.01 < least and e.p_value < 1.5 * least:
         sentence += (f" With so few units p cannot fall below 1/{1 / least:.0f}, however large the "

@@ -2226,6 +2226,17 @@ def _no_single_unit(e: AdoptionEffect | DoseEffect, ids: np.ndarray, names: np.n
     return Check("no single group", True, f"remains without any one of {e.n_treated} {mine}{others}")
 
 
+def with_other_laws(table: ColumnTable, t: Test, r: Variable) -> str:
+    """Which other laws the same units got, and that their effect is no part of this one."""
+    step, said = "year" if r.key.lower() in ("year", "yr") else "period", []
+    for other, n, most in t.beside:
+        law = table[other]
+        what = " ".join(policy_words(law)) if law.kind == "binary" else f"{other} changes"
+        said.append(f"{what} in {n} of these units as well, at most {most} "
+                    f"{step}{'s' if most != 1 else ''} earlier or later")
+    return f" {capitalized(', and '.join(said))}: what that did is taken out here." if said else ""
+
+
 def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """A yes/no column switches on, or off, for some units."""
     v, policy = table[t.target], table[t.group]
@@ -2300,6 +2311,7 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                        f"{capitalized(when)}, {levels}", "change")
     if not t.clear:  # the answer comes first
         sentence += f" {where}"
+    sentence += with_other_laws(table, t, r)
     least = e.smallest_p
     if least > t.level or 0.01 < least and e.p_value < 1.5 * least:
         sentence += (f" With so few units p cannot fall below 1/{1 / least:.0f}, however large the "
