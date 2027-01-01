@@ -932,16 +932,16 @@ def sweep(
     spells = [t for t in (*ruled, *named, *searched, *more) if t.kind == SPELL]
     over: list[Test] = []  # what seemed to last, and ended again
 
-    def lasting(tests: list[Test]) -> list[Test]:
+    def lasting(tests: list[Test]) -> dict[int, Test]:
         left = _ended(table, tests, spells, rng)
         over.extend(tests[i] for i, t in left.items() if t is None)
-        return [t for t in (left.get(i, t) for i, t in enumerate(tests)) if t is not None]
+        return {i: left.get(i, t) for i, t in enumerate(tests) if left.get(i, t) is not None}
 
     def held(tests: list[Test]) -> list[Test]:
         free = [Job(t.design, t.running, (t.target,), t.group, without=t.without)
                 for t in tests if t.clear and t.without]  # the search has not asked this yet
         off = _elsewhere(tests, [*searched, *_run(table, free, rng, 19, workers)])
-        hits = lasting([t for i, t in enumerate(tests) if t.clear and i not in off])
+        hits = lasting([t for i, t in enumerate(tests) if t.clear and i not in off]).values()
         return [t for t in hits if not _told_by_a_pile(t, hits)]
 
     def rule_at(t: Test) -> tuple[str, ...]:
@@ -959,7 +959,7 @@ def sweep(
         events.append(e)
     events += _events([t for t in held(signs)
                        if not any(_same_break(t, o) for e in events for o in e.members)])
-    clear = [t for t in lasting(clear) if not any(
+    clear = [t for t in lasting(clear).values() if not any(
         series_of(t) == series_of(o) and same_spell(t, o) for o in back)] + more
     over = [t for t in over if series_of(t) not in {
         series_of(o) for o in more if o.kind != SPELL}]
@@ -1013,10 +1013,12 @@ def sweep(
     linked = _with_q(_run(table, follow, rng, replicas, workers), lambda t: "linked", level)
     by_place = {(j.design, j.running, j.group, j.label, j.end is not None, j.without): e
                 for j, e in zip(follow, owner)}
+    asked_for = [by_place[(t.design, t.running, t.group, t.label, t.kind == SPELL, t.without)]
+                 for t in linked]
     # what all rows do comes first
-    for t in sorted(lasting(linked), key=lambda t: t.design == "within"):
+    for i, t in sorted(lasting(linked).items(), key=lambda it: it[1].design == "within"):
         if t.clear:
-            e = by_place[(t.design, t.running, t.group, t.label, t.kind == SPELL, t.without)]
+            e = asked_for[i]
             if t.design == "within":
                 if _its_own(table, t, events, 1, rng.spawn(1)[0]) is False:
                     continue
