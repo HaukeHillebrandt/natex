@@ -100,12 +100,13 @@ statistical-test policy) asserts `rank_backend == 0` on every case while
 
 # Error rates of `natex sweep` on whole tables
 
-`run_sweep_calibration.py` makes fifteen kinds of tables: a survey, dated records, a panel,
-monthly series and a fast growing field without any break, and ten with one planted break
+`run_sweep_calibration.py` makes 22 kinds of tables: a survey, dated records, a panel, monthly
+series and a fast growing field without any break, and seventeen with one planted break
 (a score rule for all or for one region, a new rule for all rows or for one kind, a policy with
 own dates, four areas that change together, a threshold people avoid, a holiday whose date moves, a
 tax that states change in steps, a benefit with a cap, a wage floor that bites where many earned
-little, a day from which size has a price).
+little, a day from which size has a price, schools with cutoffs of their own, help for those who are
+old and poor, sizes that are larger for three months, a rush in one month).
 It sweeps every table without telling the sweep anything and counts
 tables: how many break-free ones have a reported finding, and in how many the planted break
 is found at the right place.
@@ -122,8 +123,9 @@ tables in the default suite.
 `run_test_calibration.py` does the same for single tests: experiments (`--assigned`) in six kinds
 of tables that are hard for a plain t-test, rules that are in force for a while in three kinds
 of panels, units that change together in five, feasts whose date moves in three kinds of dated
-rows, amounts that units change in steps in five kinds of panels, and dates from which an amount
-matters more in seven kinds. A few minutes for 2,000 tables of each.
+rows, parts of the rows below or above some value in four, amounts that units change in steps in
+five kinds of panels, dates from which an amount matters more in seven kinds of tables, and changes
+that end again in fourteen kinds of series. A few minutes for 2,000 tables of each.
 
 # Published effects, searched blind
 

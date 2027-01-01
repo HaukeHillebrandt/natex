@@ -7,11 +7,11 @@ description: Search any table, or a whole folder of tables, for causal evidence 
 
 `natex sweep` compares every column with every date and every measured column, for all rows
 and for each group. It reports where something changes abruptly although everything around it
-changes smoothly, from which date on an amount matters more or less (pay where wages were low), what
-an outcome does for every unit of an amount that units change in steps (a minimum wage, a tax, a
-price), and what happens at feasts whose date moves every year. You add what the data cannot say
-about themselves: what a row is, which columns are computed from others, what happened when, and
-whether a finding makes sense.
+changes smoothly, for good or for a while, from which date on an amount matters more or less (pay
+where wages were low), what an outcome does for every unit of an amount that units change in steps
+(a minimum wage, a tax, a price), and what happens at feasts whose date moves every year. You add
+what the data cannot say about themselves: what a row is, which columns are computed from others,
+what happened when, and whether a finding makes sense.
 
 ## 1. Look before you search
 
@@ -24,8 +24,10 @@ Open every table and answer these questions.
 - **Which dates or cutoffs are known in advance?** Laws, launches, eligibility limits. They go
   into `at` and need much less evidence than a searched one. Name only what you would have
   named without seeing the outcomes. With the name of the treated column as label
-  (`["points", 60, "insured"]`) the effect on those that switch there is told as well. If a limit
-  is for some rows only (help from 65 on, if the income is below 20,000), name these rows as well:
+  (`["points", 60, "insured"]`) the effect on those that switch there is told as well. What began
+  and ended (a lockdown, a strike, a sale) gets both days:
+  `["date", ["2020-03-16", "2020-05-31"], "first lockdown"]`. If a limit is for some rows only (help
+  from 65 on, if the income is below 20,000), name these rows as well:
   `"groups": ["income < 20000"]`.
 - **Was anything assigned?** A lottery, a trial arm, a setting at which the same model was run.
   It goes into `assigned` (`["arm"]`, `["effort within model"]`) and is then measured as an

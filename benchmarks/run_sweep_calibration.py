@@ -4,8 +4,8 @@
 Every world below makes a small table of the kind people have: a survey, dated
 records, a panel, monthly series, a field that grows exponentially. Five worlds
 contain curves, trends, groups, autocorrelation and missing values, but no break:
-every finding there is a false alarm. Fifteen more contain one planted break that the
-sweep has to find without being told anything.
+every finding there is a false alarm. Seventeen more contain one planted break that the
+sweep has to find without being told anything; two of them end again.
 
 The unit is the TABLE, because that is what a user runs: the share of break-free
 tables with at least one reported finding, and the share of tables in which the
@@ -280,6 +280,22 @@ def _dear_space(rng):
     return df.round({"price": 2})
 
 
+def _larger_for_a_while(rng):
+    df = _records(rng)
+    df.loc[df["day"].between("2017-04-01", "2017-06-30"), "size"] *= 1.6
+    return df
+
+
+def _rush(rng):
+    """Before a deadline twice as many sales as usual come on top of the others, in one month."""
+    df, more = _records(rng), _records(rng, 3000)
+    more = more[more["day"].dt.year == 2017]
+    more = more.iloc[rng.permutation(len(more))[:rng.poisson(2 * len(df) / 108)]]
+    april = pd.Timestamp("2017-04-01") + pd.to_timedelta(rng.integers(0, 30, len(more)), unit="D")
+    return pd.concat([df, more.assign(day=april)]).sort_values(
+        "day", kind="stable", ignore_index=True)
+
+
 def _tax_notch(rng):
     df = _survey(rng, 2500)
     x = df["income"].to_numpy(float)
@@ -303,6 +319,12 @@ def _corner(f: Finding, cutoff: float) -> bool:
     limit = float(group[2].replace(",", ""))
     age, income = (cutoff, limit) if f.test.running == "age" else (limit, cutoff)
     return 62 <= age <= 68 and 0.8 <= income / 28_000 <= 1.25
+
+
+def _until(target: str, design: str, end: float):
+    """The same for a change that ended again, by its shape and both of its ends."""
+    began = _at_date(target, design)
+    return lambda f, c: f.test.kind == "spell" and began(f, c) and abs(f.test.end - end) <= 2 / 12
 
 
 WORLDS = {
@@ -356,13 +378,17 @@ WORLDS = {
         _dear_space, "1,500 dated sales, from one day on twice the size costs twice as much",
         lambda f, c: f.test.design == "exposure" and abs(c - 2017.247) <= 2 / 12
         and {f.test.group, f.test.target} == {"size", "price"}),
+    "for a while": World(_larger_for_a_while, "sizes are 60% larger (0.9 SD) for three months",
+                         _until("size", "its did", 2017.496)),
+    "rush": World(_rush, "three times as many sales as usual in one month",
+                  _until("number of rows", "arrivals", 2017.329)),
 }
 
 
 # the tables of a world depend on its place here: new worlds go last and leave the others alone
 LATER = ("rule for one region", "allies", "moving holiday", "cutoff of each school",
          "two conditions", "two conditions, unrecorded", "tax in steps", "capped benefit",
-         "wage floor", "dear space")
+         "wage floor", "dear space", "for a while", "rush")
 PLACES = [*sorted(WORLDS.keys() - set(LATER)), *LATER]
 
 
