@@ -527,11 +527,18 @@ def _draw_did(plt, table, f: Finding):
             f"{int(s.n_control.sum()):,} others")
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
     base, drift = f.evidence["gap_line"]
-    smooth = _smooth(s.center, s.control, s.n_control)
-    after = s.start >= c
+    after, jump = s.start >= c, t.kind == "jump"
+    parts = (~after, after) if jump else (np.ones(after.size, dtype=bool),)
+    smooth = np.empty(after.size)  # the others may jump there as well
+    for m in parts:
+        smooth[m] = _smooth(s.center[m], s.control[m], s.n_control[m])
     u = s.center - c
     expected = smooth + base + drift * u
-    actual = expected + f.effect.estimate * (after if t.kind == "jump" else np.clip(u, 0, None))
+    actual = expected + f.effect.estimate * (after if jump else np.clip(u, 0, None))
+    for m in parts:  # the lines lie among the dots: on average they are what the sentence says
+        off = np.average((s.treated - actual)[m], weights=s.n_treated[m])
+        expected[m] += off
+        actual[m] += off
     share = v.kind == "binary"
     if share:
         expected, actual = np.clip(expected, 0, 1), np.clip(actual, 0, 1)
@@ -546,19 +553,20 @@ def _draw_did(plt, table, f: Finding):
     dots(ax, s.center, s.control, MUTED, 20)
     dots(ax, s.center[~after], s.treated[~after], SIDES[0], 26)
     dots(ax, s.center[after], s.treated[after], SIDES[1], 26)
-    ax.plot(s.center, smooth, color=MUTED, linewidth=2, label="all others", zorder=4)
+    for m, label in zip(parts, ("all others", None), strict=False):
+        ax.plot(s.center[m], smooth[m], color=MUTED, linewidth=2, label=label, zorder=4)
     ax.plot(s.center[~after], actual[~after], color=SIDES[0], linewidth=2.4, zorder=4,
             label=f"{who(g)}, before")
     ax.plot(s.center[after], actual[after], color=SIDES[1], linewidth=2.4, zorder=4,
             label=f"{who(g)}, after")
     ax.plot(s.center[after], expected[after], color=SIDES[0], linewidth=1.8, dashes=(3, 2),
-            zorder=4, label=f"{who(g)}, if parallel to the others")
+            zorder=4, label=f"{who(g)}, if " + (
+                "it had drifted on as before" if drift else "parallel to the others"))
     cut_line(ax, cut_place(r, t), cut_words(r, t))
     not_used(ax, t.between, t.outside)
     ax.set_ylim(*limits(np.r_[s.treated, s.control, beyond], expected, actual, share=share))
     ax.grid(True, axis="y")
-    ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
-              labelcolor=INK)
+    _legend_below(ax)
     format_axis(ax.xaxis, r, r.key)
     value_axis(ax.yaxis, v, table.rows_are)
     gap = s.treated - smooth
@@ -573,6 +581,13 @@ def _draw_did(plt, table, f: Finding):
     else:
         _placebo_panel(side, f, "bend", v)
     return fig
+
+
+def _legend_below(ax) -> None:
+    """A legend under the axis, where it covers no dot."""
+    ax.figure.subplots_adjust(bottom=0.24)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=2, fontsize=8.5, frameon=False,
+              labelcolor=INK, columnspacing=1.6, handlelength=2.2)
 
 
 def _smooth(x: np.ndarray, y: np.ndarray, w: np.ndarray) -> np.ndarray:

@@ -1436,6 +1436,14 @@ def season_words(every: str | None) -> str:
     return f" A pattern that repeats every {every} is taken out."
 
 
+def usual_words(table: ColumnTable, v: Variable) -> str:
+    """Said where the numbers of a sentence are not those of the table itself."""
+    if not v.levelled or table.panel is None:
+        return ""
+    return (f" Not every {table.panel.unit} is there all the time, so each is compared with its "
+            "usual level.")
+
+
 def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: float,
               rng: np.random.Generator) -> str:
     """Categories in which nothing happens at the cutoff are a comparison group: name them."""
@@ -1640,11 +1648,13 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         _one_group(drop), _size(gap.ci),
         *_in_percent(v, gap.estimate, in_logs),
     ]
-    treated = local_fit(s.center, s.treated, c, t.kind, weight=s.n_treated, rho=t.rho)
+    treated, after = sides.group, s.start >= c
     right = treated.right
-    if not np.isfinite(right):  # a few periods after the break: the line through all of them
+    if t.kind == "jump":  # what the group has from then on, as everybody finds it in the table
+        right = float(np.average(s.treated[after], weights=s.n_treated[after]))
+    elif not np.isfinite(right):  # a few periods after the break: the line through all of them
         whole = gap_effect(replace(s, control=0 * s.control), c, t.kind, rho=t.rho)
-        right = whole.line[t.kind == "kink"] + whole.estimate
+        right = whole.line[1] + whole.estimate
     e = Effect(gap.estimate, gap.se, gap.ci, right - gap.estimate, right,
                bandwidth=treated.bandwidth)
     the, not_here = _the(v, rows), f"{who(g)} {where}, compared with the others"
@@ -1695,9 +1705,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "
                     f"{who(g)} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
                     "the others")
-    sentence += season_words(v.season)
+    sentence += season_words(v.season) + usual_words(table, v)
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
-            f"moving in parallel with the other {rows}")
+            f"moving alongside the other {rows}, with the slight drift that it had before" if drift
+            else f"moving in parallel with the other {rows}")
     return Finding(t, e, checks, grade_of(checks, comparison=not drifting), headline, sentence,
                    f"{CAUSAL} {who(g)} would otherwise have kept {path}.",
                    comparison=not drifting,
