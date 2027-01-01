@@ -2,6 +2,7 @@
 found blind."""
 
 import sys
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -20,7 +21,8 @@ from natex.sweep.cuts import (
     limit_of,
     named_cut,
 )
-from natex.sweep.designs import plan, relations, run_job
+from natex.sweep.designs import Job, benjamini_hochberg, plan, relations, run_job
+from natex.sweep.runner import Event, _without_mirrors
 
 
 def _people(n=2000, seed=5, effect=6.0, **more):
@@ -496,6 +498,35 @@ def test_corners_change_nothing_about_the_other_questions():
                 for t in (both.tests[~corner], alone.tests))
     assert len(one) > 50
     pd.testing.assert_frame_equal(one, two)
+
+
+def test_what_else_changes_at_a_corner_is_corrected_apart_as_well():
+    """What else jumps where all rows break is no easier to believe because a corner was found."""
+    df = _people()
+    df["weight"] += 15 * (df.age >= 40)
+    tests = _sweep(df).tests
+    tests = tests[tests.stage == "linked"]
+    cut = tests.group.fillna("").str.contains("[<>]")  # from 65 on, or up to 20,000
+    assert cut.sum() > 2 and (~cut).sum() > 2
+    for part in (tests[cut], tests[~cut]):
+        np.testing.assert_allclose(part.q_value, benjamini_hochberg(
+            part.p_value.to_numpy(), part.design.to_numpy()))
+
+
+def test_a_corner_never_pushes_aside_what_all_rows_show():
+    """y jumps at x = 50 for everybody, so x jumps along y as well. The same jump among the rows with a
+    small z, however clear, is no reason to drop that."""
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame({"x": rng.uniform(0, 100, 1200).round(1), "z": rng.normal(0, 1, 1200)})
+    df["y"] = 10.0 * (df.x >= 50) + rng.normal(0, 1, 1200)
+    table = build_table(df)
+    part = cut(table, "z", "<=", 0.5, tried=10)
+    ask = np.random.default_rng(0)
+    one, all_ = (next(t for t in run_job(table, job, ask, replicas=199) if t.kind == "jump")
+                 for job in (Job("within", "x", ("y",), part.key), Job("rd", "y", ("x",))))
+    one, all_ = Event(replace(one, p_value=1e-9), [one]), Event(replace(all_, p_value=1e-3), [all_])
+    keep, dropped = _without_mirrors(table, [one, all_], ask)
+    assert dropped == 1 and keep[0] is all_
 
 
 @pytest.mark.parametrize("seed", range(3))

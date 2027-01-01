@@ -55,6 +55,7 @@ from natex.sweep.cuts import (
     Cut,
     columns_to_cut,
     corner_events,
+    cut_by_search,
     made_groups,
     named_cut,
     without_other_axis,
@@ -545,6 +546,8 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
             if not near and axes(one) & moved(all_) and _gone_without(
                     table, all_.lead, one.lead, rng):
                 return e is all_
+            if cut_by_search(table, one.lead.group):  # what all rows show is told about all rows
+                return e is one
         return o.lead.p_value < e.lead.p_value
 
     def changed_by(e: Event, o: Event) -> bool:
@@ -987,7 +990,8 @@ def sweep(
         jobs = [j for j in jobs if j.targets]
         follow += jobs
         owner += [e] * len(jobs)
-    linked = _with_q(_run(table, follow, rng, replicas, workers), lambda t: "linked", level)
+    linked = _with_q(_run(table, follow, rng, replicas, workers),
+                     lambda t: "corner" if cut_by_search(table, t.group) else "linked", level)
     by_place = {(j.design, j.running, j.group, j.label): e for j, e in zip(follow, owner)}
     for t in sorted(linked, key=lambda t: t.design == "within"):  # what all rows do comes first
         if t.clear:
