@@ -66,6 +66,19 @@ def test_the_places_come_from_the_calibrated_search(tmp_path):
     assert found["p_same_effect"] > 0.01
 
 
+@pytest.mark.parametrize("options", [[], ["--m-prime", "5"]])
+def test_it_is_said_which_number_counts_as_yes(options, tmp_path):
+    """Surveys write 1 for yes and 2 for no. The effect "of the grant" was then −1, that of having
+    none, without a word."""
+    df = rule(1200).rename(columns={"T": "grant"})
+    plain, _ = debias(df, tmp_path, *options, treatment="grant")
+    said, found = debias(df.assign(grant=2 - df["grant"]), tmp_path, *options, treatment="grant")
+    assert "In grant the value 2 counts as yes and 1 as no." in said
+    assert found["said"][0].startswith("In grant the value 2") and "counts as" not in plain
+    if not options:
+        assert found["average"]["ci_high"] < 0
+
+
 def test_where_nobody_below_the_cutoff_is_treated_there_is_no_error_below(tmp_path):
     """There is no plain comparison below, but it was said to be wrong by 1.1 there. Above, it is,
     and only rows above have a counterpart."""

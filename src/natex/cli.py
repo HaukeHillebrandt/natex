@@ -58,7 +58,7 @@ from natex.report.research_brief import research_brief
 from natex.scan.coarse import coarse_to_fine_scan, coarse_to_fine_search
 from natex.scan.geometry import build_geometry
 from natex.survey import survey as run_survey
-from natex.survey.families.common import size_text
+from natex.survey.families.common import codes, size_text, with_codes
 from natex.survey.families.dee import where_it_differs
 from natex.sweep.report import write_report
 from natex.sweep.runner import sweep as run_sweep
@@ -599,7 +599,7 @@ def _search_rdd(
     otherwise every one that the intake finds. ``covariates`` limits the table to the
     named columns.
     """
-    frame, _ = typed_frame(_read(csv))
+    frame, read_as = typed_frame(_read(csv))
     missing = [c for c in (treatment, outcome, *forcing, *covariates)
                if c and c not in frame.columns]
     if missing:
@@ -612,6 +612,7 @@ def _search_rdd(
                            if c in {treatment, outcome, *forcing, *covariates}]]
         ds = Dataset(frame, DatasetSpec(treatment=treatment, outcome=outcome, forcing=forcing,
                                         covariates=[]))
+        ds.read_as = read_as
     except ValueError as exc:
         typer.echo(str(exc))
         raise typer.Exit(code=2) from None
@@ -639,6 +640,7 @@ def _finish_discover(
 ) -> None:
     """Save the report and the results bundle that ``paper`` and ``brief`` read, and say
     what was found."""
+    rep.reason = rep.reason and with_codes(rep.reason, ds.read_as)
     path = rep.save(out)
     bundle_path = ResultsBundle.from_discover(
         rep, out, dataset=ds, intake=intake, seed=seed, params=params
@@ -1204,7 +1206,7 @@ def _places_at_cutoffs(
     rep, ds, intake = _search_rdd(csv, treatment=treatment, outcome=outcome, forcing=forcing,
                                   covariates=covariates, rng=rng)
     treatment, outcome = ds.spec.treatment, ds.spec.outcome
-    at = _Places(treatment, outcome, {"places": "search"}, [])
+    at = _Places(treatment, outcome, {"places": "search"}, codes((treatment, outcome), ds.read_as))
     usable = [d for d in rep.designs if d.status in USABLE]
     if not usable or not usable[0].yes_no:
         at.why_not = NOT_YES_NO.format(treatment) if usable else rep.reason
@@ -1242,7 +1244,7 @@ def _places_of_a_scan(
     keep = {"covariates": list(dict.fromkeys([*forcing, *covariates]))} if covariates else {}
     table = _dataset(csv, treatment=treatment, outcome=outcome, forcing=forcing or None, **keep)
     treatment = table.spec.treatment
-    said = []
+    said = codes((treatment, table.spec.outcome), table.read_as)
     if q_null is None:  # a number of candidates is what the test would choose
         q_null = 19 if m_prime is None else 0
     elif q_null and m_prime:
@@ -1250,7 +1252,7 @@ def _places_of_a_scan(
                     "candidates.")
     m_prime = m_prime or 25
     if not table.treatment_is_binary:
-        return _Places(treatment, table.spec.outcome, {"places": "scan"}, [],
+        return _Places(treatment, table.spec.outcome, {"places": "scan"}, said,
                        why_not=NOT_YES_NO.format(treatment))
     ds = _spread_ties(one_row_per_unit(table, rng), rng)
     if ds.n < table.n:

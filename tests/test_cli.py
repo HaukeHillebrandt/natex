@@ -114,6 +114,19 @@ def test_a_treatment_in_words_is_read_like_one_in_numbers(command, tmp_path):
         assert code == 2 and why in said, said
 
 
+def test_discover_says_which_number_counts_as_yes(tmp_path):
+    """With 1 for yes and 2 for no, "grant drops at score = 70 (100% just below)" is about those
+    without a grant."""
+    path = _exam_csv(tmp_path)
+    df = pd.read_csv(path)
+    df.assign(grant=2 - df["grant"]).to_csv(path, index=False)
+    done = CliRunner().invoke(app, ["discover", str(path), "--treatment", "grant", "--outcome",
+                                    "gpa", "--forcing", "score", "--out", str(tmp_path / "out")])
+    said = "In grant the value 2 counts as yes and 1 as no."
+    assert said in " ".join(done.output.split()), done.output
+    assert said in json.loads((tmp_path / "out" / "discover_report.json").read_text())["reason"]
+
+
 def test_discover_says_why_nothing_could_be_tested(tmp_path):
     done = CliRunner().invoke(app, ["discover", str(_exam_csv(tmp_path)), "--treatment", "grant",
                                     "--outcome", "gpa", "--forcing", "empty", "--out", str(tmp_path)])

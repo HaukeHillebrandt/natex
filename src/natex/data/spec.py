@@ -169,6 +169,7 @@ class Dataset:
             clean = clean.loc[np.isfinite(clean[num_cols].to_numpy(dtype=float)).all(axis=1)]
         self.df = clean.reset_index(drop=True)
         self.spec = spec
+        self.read_as: dict[str, str] = {}  # from a file: how a column became numbers
 
     @classmethod
     def from_csv(
@@ -181,7 +182,7 @@ class Dataset:
         time: str | None = None,
         unit: str | None = None,
     ) -> "Dataset":
-        df, _ = typed_frame(read_table(path))
+        df, read_as = typed_frame(read_table(path))
         treatment, outcome = (c and in_numbers(c, df) for c in (treatment, outcome))
         if covariates == "auto":
             covariates = [c for c in df.columns if c not in (treatment, outcome)]
@@ -197,7 +198,9 @@ class Dataset:
             time=time,
             unit=unit,
         )
-        return cls(df, spec)
+        dataset = cls(df, spec)
+        dataset.read_as = read_as
+        return dataset
 
     def with_outcome(self, outcome: str) -> "Dataset":
         """Row-aligned copy of this dataset with ``outcome`` as the outcome column.
