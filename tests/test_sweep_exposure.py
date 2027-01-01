@@ -34,9 +34,10 @@ def people(rng, n=900, at=4.0, effect=0.0, curve=0.0, later=0.0, noise=0.0, year
     return t, y + rng.normal(size=n) * np.exp(noise * a), a
 
 
-def counties(rng, units=40, periods=24, at=12, effect=0.0, persistence=0.0, load=0.0):
+def counties(rng, units=40, periods=24, at=12, effect=0.0, persistence=0.0, load=0.0, crisis=0.0):
     """(year, outcome, amount, unit) of units that keep their amount. ``load``: good and bad years
-    count more for units with a large amount."""
+    count more for units with a large amount. ``crisis``: from ``at`` on every unit is better or
+    worse off for good, by its own luck."""
     a = rng.gamma(2.0, 1.0, units)
     z = (a - a.mean()) / a.std()
     e = rng.normal(size=(units, periods))
@@ -45,6 +46,8 @@ def counties(rng, units=40, periods=24, at=12, effect=0.0, persistence=0.0, load
     common = np.cumsum(rng.normal(0, 0.3, periods))
     y = rng.normal(0, 3, (units, 1)) + 0.4 * a[:, None] + common + e + np.outer(
         z, load * rng.normal(size=periods) + effect * (np.arange(periods) >= at))
+    if crisis:
+        y += rng.normal(0, crisis, (units, 1)) * (np.arange(periods) >= at)
     unit = np.repeat(np.arange(units), periods)
     return np.tile(np.arange(periods), units).astype(float), y.ravel(), a[unit], unit
 
@@ -161,10 +164,11 @@ def test_rows_without_an_effect_are_rarely_clear(case):
 
 
 @pytest.mark.parametrize("case", [
-    dict(), dict(persistence=1.0), dict(load=0.4),
-], ids=["independent", "random walks", "good years help large ones"])
+    dict(), dict(persistence=1.0), dict(load=0.4), dict(crisis=1.5),
+], ids=["independent", "random walks", "good years help large ones", "a crisis hits each by luck"])
 def test_units_without_an_effect_are_rarely_clear(case):
-    """In the last case the amount does matter, but anew in every year: that is no break."""
+    """Where good years help large ones the amount does matter, but anew in every year: that is no
+    break. After a crisis the slope does break, but so it does for any other amount."""
     assert false_alarms(lambda rng: counties(rng, units=25, **case), range(40)) < 9 / 80
 
 

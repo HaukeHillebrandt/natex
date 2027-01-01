@@ -98,14 +98,15 @@ and "dearer flats became larger" are one fact and one question.
 In 2,000 made-up tables each of seven kinds without an effect p ≤ .05 comes up in 2.1% to 5.3% and
 p ≤ .01 in 0.4% to 1.1% (`benchmarks/run_test_calibration.py`): a curve with other rows later on,
 noise that grows with the amount, very skewed amounts with outliers, rare events, units whose years
-carry on, units whose trends grow with the amount, and twelve units. Harder are good and bad years
-that units with much of the amount feel more (9.7% and 2.8% of 1,000 tables). Where the slope goes
-up and down in waves most tables have p ≤ .05, for a jump as for a bend: only the checks "no wave"
-and "placebo dates" can tell then, and 5 of 200 such tables keep a moderate finding. If one standard
-deviation of the amount brings half a standard deviation of the noise more from some date on,
-p ≤ .01 in 76 of 100 tables with 400 to 1,600 rows and in 64 of 100 panels of 15 to 60 units over 18
-to 45 periods, in 32 where good years carry on, and in 4 with twelve units. A change that builds up
-slowly needs far more.
+carry on, units whose trends grow with the amount, and twelve units. In three times 1,000 panels
+where a crisis hits every unit by its own luck, p ≤ .05 comes up in 2.2% to 4.8%. Harder are good
+and bad years that units with much of the amount feel more (9.7%, and 2.8% for p ≤ .01). Where the
+slope goes up and down in waves most tables have p ≤ .05, for a jump as for a bend: only the checks
+"no wave" and "placebo dates" can tell then, and 5 of 200 such tables keep a moderate finding. If
+one standard deviation of the amount brings half a standard deviation of the noise more from some
+date on, p ≤ .01 in 76 of 100 tables with 400 to 1,600 rows and in 64 of 100 panels of 15 to 60
+units over 18 to 45 periods, in 32 where good years carry on, and in 4 with twelve units. A change
+that builds up slowly needs far more.
 
 **Feasts.** What happens at Christmas may be the winter. Easter, Ramadan, Diwali and the Chinese
 New Year follow the moon, so the same day of the year comes with the feast and without it, and
