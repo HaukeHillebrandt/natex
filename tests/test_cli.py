@@ -744,23 +744,25 @@ def test_debias_measures_places_along_whole_numbers(tmp_path):
 
 
 def test_debias_with_many_forcing_columns_asks_at_the_rows(tmp_path):
-    """25 points in each of 6 directions would be 244 million; the rows are enough. No place of
-    this scan has a clear jump, so nothing is predicted either."""
-    rng = np.random.default_rng(0)
-    x, trait = rng.normal(size=(600, 6)), rng.normal(size=600)
-    df = pd.DataFrame(x, columns=[f"x{j}" for j in range(6)])
-    df["treated"] = (2.5 * (x[:, 0] > 0) - 1.25 + trait > 0).astype(int)
+    """30 points in each of 3 directions would be 27,000; the rows are enough."""
+    rng = np.random.default_rng(3)
+    x, trait = rng.normal(size=(1500, 3)), rng.normal(size=1500)
+    df = pd.DataFrame(x, columns=["x0", "x1", "x2"])
+    df["treated"] = (3.4 * (x[:, 0] > 0) - 1.7 + trait > 0).astype(int)
     df["y"] = df["treated"] + trait
     df.to_csv(tmp_path / "wide.csv", index=False)
     result = CliRunner().invoke(
         app, ["debias", str(tmp_path / "wide.csv"), "--treatment", "treated", "--outcome", "y",
-              "--k", "40", "--k-prime", "100", "--t-side", "15", "--m-prime", "25",
-              "--grid", "25", "--out", str(tmp_path / "out")])
+              "--k", "40", "--k-prime", "150", "--t-side", "12", "--m-prime", "10",
+              "--grid", "30", "--out", str(tmp_path / "out")])
     assert result.exit_code == 0, result.output
     said = " ".join(result.output.split())
-    assert "25 points in each of 6 columns would be too many, so predictions are made for rows" in said
+    assert "30 points in each of 3 columns would be too many, so predictions are made for rows" in said
     grid = json.loads((tmp_path / "out" / "dee_result.json").read_text())["grid"]
-    assert len(grid["columns"]) == 6 and grid["query"] == []
+    rows = {tuple(row) for row in x.round(9)}
+    assert np.shape(grid["query"]) == (500, 3) and all(
+        tuple(np.round(q, 9)) in rows for q in grid["query"])
+    assert np.isfinite([grid["mixture"]["mean"], grid["cate_raw"]]).all()
 
 
 def test_debias_requires_outcome(tmp_path):

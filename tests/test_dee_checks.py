@@ -114,7 +114,7 @@ def test_a_single_failure_among_many_places_is_called_chance():
     ds, found, _ = table()
     checked = replace(check_places(ds, found, np.random.default_rng(0)), n=16, chosen=1, moved={},
                       rest={}, dropped=[{"place": "a", "reason": "rows may have chosen their side"}])
-    assert "1 of 16 places were left out" in checked.sentences("T")[0]
+    assert "1 of 16 places was left out" in checked.sentences("T")[0]
     assert "By chance alone, this happens" in checked.sentences("T")[0]
     many = replace(checked, chosen=0, moved={"trait": 4, "age": 1}, dropped=checked.dropped * 5)
     said = " ".join(many.sentences("T"))
@@ -129,6 +129,24 @@ def test_many_columns_that_jump_do_not_fill_the_page():
     said = " ".join(checked.sentences("T"))
     assert "at 8 c8 jumps, too; at 7 c7 jumps, too; at 6 c6 jumps, too; at some 5 more columns" in said
     assert "c5 jumps" not in said and "If c8, c7, c6 and 3 more are results of T" in said
+
+
+def test_one_place_is_not_called_places():
+    ds, found, _ = table()
+    checked = replace(check_places(ds, found, np.random.default_rng(0)), n=1, chosen=1, moved={},
+                      rest={}, few=1, dropped=[{}])
+    said = " ".join(checked.sentences("T"))
+    assert "1 of 1 place was left out" in said and "At 1 of 1 place there are too few rows" in said
+
+
+def test_a_column_that_mostly_states_the_rule_may_be_left_out():
+    """Two in a hundred entries are wrong, so it is no longer the rule itself. "If eligible is a
+    result of T, leave it out; if not, it may be what moves the outcome" named no way out."""
+    ds, found, rng = table()
+    ds.df["eligible"] = (ds.Z[:, 0] >= 0) ^ (rng.random(ds.n) < 0.02)
+    said = " ".join(check_places(ds, found, rng, columns=["eligible", "trait"]).sentences("T"))
+    assert ("If eligible only states the rule or is a result of T, leave it out; if not, it may be "
+            "what moves the outcome.") in said
 
 
 def test_the_tests_never_read_the_outcome():

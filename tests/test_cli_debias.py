@@ -178,7 +178,8 @@ def test_two_cutoffs_in_two_columns_are_compared(tmp_path):
     assert "The effect is" in said and "The cutoffs agree (p = " in said
     assert "All places lie at" not in said
     assert len(found["cutoffs"]) == 2 and found["cutoffs"][0]["places"] >= 3
-    assert found["average"]["ci_low"] < 0.94 < found["average"]["ci_high"] + 0.1
+    # the effect at s1 = 1 alone is 1.6; the average over the rows with a counterpart is 0.91
+    assert found["average"]["ci_low"] < 0.91 < found["average"]["ci_high"] < 1.4
 
 
 @pytest.mark.parametrize("option", [

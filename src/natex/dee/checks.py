@@ -37,10 +37,11 @@ class CheckedPlaces:
     rest: dict[str, int]  # why places without a fault of their own were left out -> their number
     few: int  # places with too few rows to notice if their number had doubled
     bare: int  # places at which no column was left to test
+    yes_no: list[str]  # the columns with two values: one may state the rule, with a few errors
 
     def sentences(self, treatment: str, hint: str = "") -> list[str]:
         """What a reader has to know about the tests. ``hint`` says how to leave out a column."""
-        often = Counter(self.moved).most_common()
+        often, places = Counter(self.moved).most_common(), f"{self.n} place{'s' * (self.n != 1)}"
         out, many = [], list(dict.fromkeys([
             *self.whole, *(name for name, k in often if self._beyond_chance(k))]))
         faults = [f"at {self.chosen} the number of rows jumps, too, so they may have chosen their "
@@ -52,18 +53,19 @@ class CheckedPlaces:
         if faults:
             chance = "" if self._beyond_chance(len(self.dropped), 2 * ALPHA) else (
                 " By chance alone, this happens at one or two places in twenty.")
-            out.append(f"{len(self.dropped)} of {self.n} places were left out: {'; '.join(faults)}."
-                       f"{chance}")
+            out.append(f"{len(self.dropped)} of {places} {'was' if len(self.dropped) == 1 else 'were'} "
+                       f"left out: {'; '.join(faults)}.{chance}")
         if many:
             one = len(many) == 1
-            out.append(f"If {listed(many)} {'is a result' if one else 'are results'} of "
+            rule = f"only state{'s' * one} the rule or " if set(many) & set(self.yes_no) else ""
+            out.append(f"If {listed(many)} {rule}{'is a result' if one else 'are results'} of "
                        f"{treatment}, leave {'it' if one else 'them'} out{hint}; if not, "
                        f"{'it' if one else 'they'} may be what moves the outcome.")
         if self.few:
-            out.append(f"At {self.few} of {self.n} places there are too few rows to notice if "
-                       "their number had doubled at the cutoff.")
+            out.append(f"At {self.few} of {places} there are too few rows to notice if their number "
+                       "had doubled at the cutoff.")
         if self.bare:
-            where = "" if self.bare == self.n else f" at {self.bare} of {self.n} places"
+            where = "" if self.bare == self.n else f" at {self.bare} of {places}"
             out.append(f"No other column could be tested{where}, so nothing shows that the two "
                        "sides are alike in anything else.")
         return out
@@ -116,4 +118,4 @@ def check_places(
          for e, why in zip(found.experiments, reasons, strict=True) if why],
         len(faults), chosen, dict(moved), sorted({name for _, names in whole for name in names}),
         dict(Counter(why for f, why in zip(faults, reasons, strict=True) if why and not f)),
-        few, bare)
+        few, bare, [name for name in columns if dataset.df[name].nunique() == 2])
