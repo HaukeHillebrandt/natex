@@ -278,7 +278,7 @@ def test_units_are_asked_about_what_they_keep(rng):
 
 
 def test_an_amount_that_changes_counts_as_it_was_at_first(rng):
-    """Later values may already answer what happened, and are never looked at."""
+    """Later values may already answer what happened. They only tell whether pay moves in percent."""
     df = by_county(rng)
     table = build_table(df)
     a = held(table, "year", "hourly pay", "county")
@@ -286,7 +286,8 @@ def test_an_amount_that_changes_counts_as_it_was_at_first(rng):
     assert np.isnan(a[early]).all() and np.isfinite(a[~early]).all()
     first = df[early].groupby("county")["hourly pay"].mean()
     np.testing.assert_allclose(a[~early], first[df.county[~early]])
-    df.loc[~early, "hourly pay"] = 7.0  # whatever comes later
+    later = df.loc[~early, "hourly pay"].to_numpy()
+    df.loc[~early, "hourly pay"] = rng.permutation(later) + 2.0
     np.testing.assert_array_equal(held(build_table(df), "year", "hourly pay", "county"), a)
 
 

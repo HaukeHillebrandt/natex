@@ -429,6 +429,8 @@ def gap_effect(
     d, w = s.difference, s.weights
     if kind == SPELL:
         line = Course(s.center, d, w, (s.start >= c) & (s.start < end))
+        if line.inside.all() or not line.inside.any():  # one of the sides has no rows then
+            return GroupEffect(kind, nan, nan, (nan, nan), nan, nan, nan, nan)
         e, (slope, pre_p, course_p) = spell_size(line, rho=rho), steady(line, rho)
         return GroupEffect(
             kind, e.estimate, e.se, e.ci, e.p_value, float(np.average(d[line.inside], weights=w[

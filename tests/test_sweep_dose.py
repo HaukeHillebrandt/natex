@@ -240,7 +240,8 @@ def test_a_tax_goes_up_by_points_and_a_price_by_percent():
         assert {a.key: a.transform for a in table.amounts} == {"tax": "identity", "price": "log10"}
         assert table["tax"].transform == "identity" and (table["tax"].values == tax).all()
     firms = build_table(d.rename(columns={"state": "firm"}).assign(minwage=tax))
-    assert firms["minwage"].outcome and firms["minwage"].transform == "log10"  # as an outcome has it
+    assert firms["minwage"].outcome and firms["minwage"].transform == "identity"
+    assert firms.amounts == [firms["minwage"]]  # the same column on both sides of a question
 
 
 def test_a_firm_sets_its_price_and_it_can_respond_to_something():
