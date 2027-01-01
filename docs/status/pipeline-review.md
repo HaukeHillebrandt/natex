@@ -86,9 +86,9 @@ and one does not, and 15 things had been missed. What mattered most, and what be
 ## The same tables, before and after
 
 Fresh draws of the reviewers' cases, each put through the whole survey: 42 kinds of tables, 6
-of each for version 0.3 (which needed a minute per table) and 12 of each for version 0.4
-(three seconds). Of 26 effects that should be found, version 0.3 found 4% and version 0.4
-finds 94%. Where nothing is to be found, version 0.3 reported something in 53% of the tables
+of each for version 0.3 (which needed a minute per table) and 12 to 40 of each for version 0.4
+(two seconds). Of 26 effects that should be found, version 0.3 found 4% and version 0.4
+finds 95%. Where nothing is to be found, version 0.3 reported something in 53% of the tables
 and version 0.4 in 1%. The cases are failures of version 0.3, so the first numbers say nothing
 about tables in general; the error rates of the new search on ordinary tables are in its
 [method card](../method_cards/sweep.md).
@@ -99,18 +99,18 @@ about tables in general; the error rates of the new search on ordinary tables ar
 |---|---|---|---|
 | Coin flips and unrelated numbers: a discontinuity is reported | 0% | 33% | 0% |
 | Membership rises and falls smoothly with age: a cutoff is reported | 0% | 100% | 0% |
-| A trial decided by coin flips: its own outcome is reported as the rule | 0% | 83% | 8% |
+| A trial decided by coin flips: its own outcome is reported as the rule | 0% | 83% | 0% |
 | A file sorted by trial arm: the row number is reported as the rule | 0% | 100% | 0% |
 | Whole schools drawn by coin flip: school size is reported as the rule | 0% | 33% | 0% |
-| A scholarship from 70 points on with a very large effect is found | 100% | 17% | 75% |
+| A scholarship from 70 points on with a very large effect is found | 100% | 17% | 92% |
 | ... when the treatment is written Yes and No | 100% | 0% | 100% |
-| ... when the running variable is called yearly_income | 100% | 0% | 75% |
+| ... when the running variable is called yearly_income | 100% | 0% | 92% |
 | ... next to e-mail addresses and columns with gaps | 100% | 0% | 100% |
 | ... next to the amount paid and the name of the group | 100% | 0% | 100% |
 | ... when the score has whole points (1,500 rows) | 100% | 0% | 100% |
-| A rule that raises take-up from 35% to 65% is found (2,000 rows) | 100% | 0% | 100% |
+| A rule that raises take-up from 35% to 65% is found (2,000 rows) | 100% | 0% | 75% |
 | A subsidy below an income of 30 is found next to a column that restates age | 100% | 0% | 75% |
-| Eligibility and take-up in one table: the jump of the take-up is found | 100% | 0% | 100% |
+| Eligibility and take-up in one table: the jump of the take-up is found | 100% | 0% | 92% |
 | An effect on a yes/no outcome (graduated) is measured, and the interval is right | 100% | 0% | 92% |
 | 60% of those just below pushed themselves over the cutoff: called usable | 0% | 67% | 0% |
 
@@ -130,26 +130,27 @@ about tables in general; the error rates of the new search on ordinary tables ar
 |---|---|---|---|
 | Pay follows a smooth curve of experience: a kink is reported at 20 years | 0% | 17% | 0% |
 | Accidents jump by 5 standard deviations at a named date: found | 100% | 0% | 100% |
-| Three named dates, all with a clear bend: found | 100% | 0% | 92% |
-| A bend in the last column of the table: found | 100% | 0% | 67% |
-| Ordinary incomes: bunching is reported at 40,000 | 0% | 100% | 8% |
-| Ages in whole years: bunching is reported at 40 | 0% | 67% | 0% |
+| Three named dates, all with a clear bend: found | 100% | 0% | 100% |
+| A bend in the last column of the table: found | 100% | 0% | 75% |
+| Ordinary incomes: bunching is reported at 40,000 | 0% | 100% | 10% |
+| Ages in whole years: bunching is reported at 40 | 0% | 67% | 5% |
 | One taxpayer in ten piles up around a kink of the tax schedule: found | 100% | 33% | 100% |
 | Rainfall by state, unrelated to anything, is reported as a valid instrument | 0% | 17% | 0% |
 | A lottery for insurance with an effect of 2: found, and within 1 of it | 100% | 0% | 92% |
 | Large families win more often, no effect: an effect is reported | 0% | 0% | 0% |
 | Distance to college as instrument for years of school: used | 100% | 0% | 100% |
-| Ambitious people get more grants: the plain comparison (2.7) is corrected to within 0.5 of the truth (1) | 100% | 60% | 92% |
+| Ambitious people get more grants: the plain comparison (2.7) is corrected to within 0.5 of the truth (1) | 100% | 60% | 100% |
 | Grants by coin flip, no cutoff at all: a corrected effect is reported | 0% | 17% | 0% |
 
 | Whole survey | Right | 0.3 | 0.4 |
 |---|---|---|---|
 | Doctor visits jump at age 65, no treatment column: found | 100% | 0% | 100% |
 | Accidents drop in month 72, no date given: found | 100% | 0% | 100% |
-| Sales collapse in one of 16 states, no policy column: found | 100% | 0% | 92% |
+| Sales collapse in one of 16 states, no policy column: found | 100% | 0% | 83% |
 | A table with real dates is answered at all | 100% | 0% | 100% |
 
-A share of 8% is one table in twelve. `benchmarks/run_review_cases.py` makes the tables.
+A share of 8% is one table in twelve, and one of 5% is one in twenty.
+`benchmarks/run_review_cases.py` makes the tables.
 
 Published effects are the harder test. In 150 tables that ship with textbooks, told nothing,
 natex finds 6 of 13 effects from the literature at the right place, among them a Senate seat
