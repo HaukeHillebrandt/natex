@@ -89,6 +89,14 @@ def test_a_lasting_and_a_temporary_change_of_one_date_are_one():
     assert one_story(table, [_finding(table, 2013.75, p=1e-6), spell])[0].also == [spell.headline]
 
 
+def test_a_rush_soon_after_a_lasting_change_is_another_event():
+    """Registrations doubled in January, and in April, when a deadline ended, came eight times as
+    many. The one lasts and the other does not."""
+    table = build_table(_output(False))
+    two = [_finding(table, 2013.75, p=1e-6), _finding(table, 2014.0, kind="spell", end=2014.08)]
+    assert one_story(table, two) == two
+
+
 def test_a_sweep_tells_neighbours_once():
     """A step in two halves, one month after the other."""
     rng, k = np.random.default_rng(3), np.arange(120) - 60

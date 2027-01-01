@@ -52,5 +52,7 @@ def _next_to(table: ColumnTable, a: Test, b: Test) -> bool:
     if a.group is not None:
         use &= table[a.group].values == 1
     at = bin_series(x[use]).start
-    return any(((at >= min(p[1], q[1])) & (at < max(p[0], q[0]))).sum() <= CLOSE
+    # a rush that is over again is another event than what lasts, unless both have one date
+    close = 1 if a.kind != b.kind and SPELL in (a.kind, b.kind) else CLOSE
+    return any(((at >= min(p[1], q[1])) & (at < max(p[0], q[0]))).sum() <= close
                for p in _spans(a) for q in _spans(b))
