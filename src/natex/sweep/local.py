@@ -318,8 +318,12 @@ def local_fit(
     robust = _estimate(x, y, c, kind, h, 2, unit, weight, rho)
     beta = _fit(x, y, c, kind, h, 1, unit, weight, rho)[2]
     level, slope = float(beta[0]), float(beta[1]) / h
-    lines = ((level, slope), (level + est, slope + float(beta[3]) / h)) if kind == "jump" else (
-        (level, slope), (level, slope + est))
+    if kind == "jump":  # 0 where nobody has any of it, and not what rounding leaves of that
+        near = 1e-12 * np.abs(y[np.isfinite(y)]).max()
+        left, right = (0.0 if abs(q) < near else q for q in (left, right))
+        lines = (left, slope), (right, slope + float(beta[3]) / h)
+    else:
+        lines = (level, slope), (level, slope + est)
 
     def interval(b, s, d):
         q = stats.t.ppf(1 - alpha / 2, d)

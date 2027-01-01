@@ -211,6 +211,20 @@ def test_an_outcome_that_is_constant_around_the_cutoff_has_no_effect(level):
         assert fit.estimate == 0 and np.isnan(fit.p_value) and "does not vary" in fit.reason
 
 
+def test_nobody_has_any_of_it_on_one_side():
+    """An aid that nobody gets below the limit "went from 4.5e-13 just below to 801"."""
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(0, 100, 2000).round(2)
+        y = np.where((x >= 60) & (rng.random(2000) < 0.5), rng.integers(5, 30, 2000) * 100.0, 0)
+        fit = local_fit(x, y, 60.0, "jump")
+        assert fit.left == fit.lines[0][0] == 0.0 and fit.right == pytest.approx(fit.estimate)
+        fit = local_fit(-x, y, -59.995, "jump")
+        assert fit.right == fit.lines[1][0] == 0.0 and fit.left == pytest.approx(-fit.estimate)
+        fit = local_fit(x, -5 + y, 60.0, "jump")
+        assert fit.left == pytest.approx(-5) and fit.right == pytest.approx(-5 + fit.estimate)
+
+
 def test_a_side_that_rests_on_too_few_units_has_no_error():
     """Three schools above the cutoff: a bent line runs through all three of them, so nothing
     is left to tell how far off it is. That used to count as no error at all."""
