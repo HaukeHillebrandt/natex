@@ -47,6 +47,7 @@ def test_an_amount_is_the_same_for_all_who_go_without_and_differs_among_the_othe
     assert amount_of(paid, yes) and amount_of(paid, 1 - yes)  # "goes without" is yes/no as well
     assert not amount_of(3000 * yes, yes)  # the same column in other words
     assert not amount_of(rng.normal(size=500), yes)
+    assert not amount_of(np.where(yes == 1, rng.integers(2, 6, 500), 1), yes)  # a region's number
     seldom = np.where(rng.random(500) < 0.1, 1.0 + rng.integers(0, 3, 500), 0.0) * yes
     assert not amount_of(seldom, yes)  # an accident that happens to few is an outcome
     paid[:20], yes[-20:] = np.nan, np.nan

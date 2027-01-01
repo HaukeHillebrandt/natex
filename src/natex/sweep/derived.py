@@ -230,13 +230,13 @@ def amount_of(x: np.ndarray, y: np.ndarray) -> bool:
     """Is x how much the yes/no column y is worth: a pension next to "retired", the size of a loan
     next to "approved"?
 
-    All who go without have one and the same value, mostly 0. Nearly all of the others have another
-    one, and not all of them the same. An outcome that is often 0 is no such amount, and what only
-    the old in the North get is not how much the North is worth."""
+    All who go without have 0. Nearly all of the others have more or less, and not all of them the
+    same. An outcome that is often 0 is no such amount, what only the old in the North get is not
+    how much the North is worth, and neither is the number of a region."""
     ok = np.isfinite(x) & np.isfinite(y)
     for side in (0, 1):
         none, some = np.unique(x[ok & (y == side)]), x[ok & (y == 1 - side)]
-        if none.size == 1 and np.unique(some).size > 1 and np.mean(some != none[0]) > 0.9:
+        if none.size == 1 and none[0] == 0 and np.unique(some).size > 1 and np.mean(some != 0) > 0.9:
             return True
     return False
 
