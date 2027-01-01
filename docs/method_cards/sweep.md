@@ -247,10 +247,10 @@ that, so it stands in the assumption of the finding, together with what else swi
 `findings.json` it is `effect.per_unit`, with `estimate`, `interval`, `of` (which column), `unit`
 and `holds_if`.
 
-In 200 made-up tables of each of ten kinds with a named cutoff the interval of the size per unit
-holds the truth in 93% to 99%: a grant for all or in unequal parts, a benefit with a cap, an
+In 200 made-up tables of each of ten kinds with a named cutoff the 95% interval of the size per
+unit holds the truth in 93% to 99.5%: a grant for all or in unequal parts, a benefit with a cap, an
 insurance that half of the people take up at the cutoff, all with straight and with curved
-outcomes. If only one row in eight switches, it holds in 98% of the tables, and in two of three it
+outcomes. If only one row in eight switches, it holds in 99% of the tables, and in two of three it
 has no end. But there the jump of the outcome is seen in one table in 25 only, when chance makes it
 larger, and then the interval holds in 13 of 16.
 
