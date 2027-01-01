@@ -1002,7 +1002,9 @@ def test_words_numbers_and_figure_name_the_date_you_named(change):
     y = 2 + 0.1 * t + later + np.random.default_rng(1).normal(size=56)
     named = read_value("2019-08-15")
     res, art = ask(table(quarter=quarter, chips=y), {"quarter": named}, 1)
-    assert res.status != "null" and "Aug 2019" in res.reason and "Oct" not in res.reason
+    told = "on 2019-08-15" if change == "jump" else "in Aug 2019"
+    assert res.status != "null" and told in res.reason and "2019-10" not in res.reason
+    assert "Oct" not in res.reason
     drawn = art["cutoffs"][0]
     assert res.key_numbers["cutoff"] == drawn["cutoff"] == drawn["finding"].test.cutoff == named
     assert drawn["at"] == "Aug 2019"

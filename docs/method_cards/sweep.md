@@ -215,7 +215,18 @@ in differently from then on.
 from the last one, so chance never cancels out, and a rate that doubles only bends the total. Such
 a column of a single series is examined by what comes on top in every period ("monthly rise of
 users"). A clock shows no chance at all and is left out, and a level that grows with little noise
-falls back after a high value, so it stays what it is.
+falls back after a high value, so it stays what it is. Where a table has several countries or
+firms, wages never fall in most of them either, and a law lifts their level once but not their
+yearly rise. There the name of a column has to say that it adds up ("total_cases", "cumulative
+units"), or the names of the rows do ("A100 cumulative to March 2024"), or it begins small and never
+falls in any of many units.
+
+**In percent or in units.** A wave brings 50 more cases in a small country and 5,000 more in a large
+one. Counted in cases every country leaves the path of the others, in percent none does. Logarithms
+are taken where the units of a panel move alike in percent, and not where they move alike in units of
+the table: the better scale leaves less over once every unit and every period has a level of its own
+(the likelihood of Box and Cox 1964). If one value in ten or fewer is zero, it counts as half of the
+smallest other value, and a note says so.
 
 **What is not asked.** Tables prepared for a regression repeat themselves, and every copy would
 ask every question again: a war is a jump in time, so it is a jump along the square of time too.
