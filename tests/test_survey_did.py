@@ -1334,6 +1334,27 @@ def test_what_became_of_a_declared_treatment_is_said(moved, words):
     assert ("moved there before" in r.reason) == moved
 
 
+@pytest.mark.parametrize("seed", [234, 151, 55, 94])
+def test_a_state_that_moves_no_more_than_the_others_is_no_evidence(seed):
+    """Capital stocks wander smoothly and apart. One state's turn can be sharp for its own
+    history and still be of a size that many states show."""
+    rng = np.random.default_rng(seed)
+    growth = 0.03 + 0.01 * rng.normal(size=(24, 1)) + np.cumsum(
+        0.004 * rng.normal(size=(24, 16)), axis=1)
+    d = panel()[["state", "year"]].assign(
+        capital=np.exp(np.cumsum(growth, axis=1) + rng.normal(9, 1, (24, 1))).ravel())
+    r = run_family(d, "did", q=None)
+    assert r.status == "null" and r.key_numbers["p_value"] <= 0.05
+    assert r.diagnostics["checks"]["placebo groups"]["passed"] is False
+    assert "left the path of the others in" in r.reason
+
+
+def test_groups_that_drift_apart_are_not_an_effect():
+    r = run_family(panel(effect=0.0, drift=0.3)[["state", "year", "law", "wage"]], "did")
+    assert r.status == "null", r.reason
+    assert "drifting away before" in r.reason
+
+
 def test_bad_years_for_everybody_leave_open_whose_take_up_changed():
     """Vouchers rise by half in six states, on top of ups and downs of that size everywhere."""
     d, rng = panel(effect=0.0), np.random.default_rng(1)
@@ -1381,27 +1402,6 @@ def test_a_take_up_that_could_not_be_searched_completely_says_so():
                    treatment="voucher", q=19)
     said = [c for c in r.diagnostics["caveats"] if "search not complete" in c]
     assert len(said) == 1 and said[0].startswith("voucher: search not complete: ")
-
-
-@pytest.mark.parametrize("seed", [234, 151, 55, 94])
-def test_a_state_that_moves_no_more_than_the_others_is_no_evidence(seed):
-    """Capital stocks wander smoothly and apart. One state's turn can be sharp for its own
-    history and still be of a size that many states show."""
-    rng = np.random.default_rng(seed)
-    growth = 0.03 + 0.01 * rng.normal(size=(24, 1)) + np.cumsum(
-        0.004 * rng.normal(size=(24, 16)), axis=1)
-    d = panel()[["state", "year"]].assign(
-        capital=np.exp(np.cumsum(growth, axis=1) + rng.normal(9, 1, (24, 1))).ravel())
-    r = run_family(d, "did", q=None)
-    assert r.status == "null" and r.key_numbers["p_value"] <= 0.05
-    assert r.diagnostics["checks"]["placebo groups"]["passed"] is False
-    assert "left the path of the others in" in r.reason
-
-
-def test_groups_that_drift_apart_are_not_an_effect():
-    r = run_family(panel(effect=0.0, drift=0.3)[["state", "year", "law", "wage"]], "did")
-    assert r.status == "null", r.reason
-    assert "drifting away before" in r.reason
 
 
 @pytest.mark.parametrize("n_units, words", [(12, "with so few units"), (6, "too few units")])

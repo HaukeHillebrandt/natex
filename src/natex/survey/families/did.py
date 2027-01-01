@@ -50,7 +50,7 @@ from natex.did.adoption import (
     unit_changes,
     unit_columns,
 )
-from natex.did.panel import fixed_attributes, left_out_notes, why_left_out
+from natex.did.panel import all_of, fixed_attributes, left_out_notes, why_left_out
 from natex.discover import discover
 from natex.intake.analyst import IntakeReport
 from natex.survey.applicability import FamilyPlan
@@ -81,7 +81,6 @@ from natex.sweep.findings import (
     same_place,
 )
 from natex.sweep.runner import sweep
-from natex.words import all_of
 
 UNRECORDED = "(none recorded)"
 LONG = 10  # periods the sweep needs to tell a break from ordinary movement
