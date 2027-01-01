@@ -141,7 +141,8 @@ uv run python benchmarks/run_interval_coverage.py 100
 `run_published.py` asks the hardest question: does `natex sweep` find effects from the
 literature when nobody tells it what to look for? The tables are the 150 CSV files that ship
 with five packages for textbooks and tutorials on PyPI. The search is told nothing about
-them. 13 effects in them were published and should show as an abrupt change.
+them. 15 effects in them were published: 13 should show as an abrupt change, and two were drawn by
+lot.
 
 ```sh
 uv run python benchmarks/run_published.py --workers 4     # downloads the tables once
@@ -150,33 +151,41 @@ uv run python benchmarks/run_published.py --only drinking injury
 
 | Published effect | Blind | With one hint | Source |
 |---|---|---|---|
-| A party that just wins a Senate seat gets 7.4 points more in the next election | strong: 7.26 [4.95, 9.58] |  | Cattaneo, Frandsen and Titiunik 2015 |
-| 4.5 more deaths in car accidents per 100,000 from the legal drinking age on | moderate: 4.56 [2.82, 6.31] | strong: 4.56 [2.82, 6.31] | Carpenter and Dobkin 2009 |
-| High earners stay away from work 21% longer after Kentucky raised their benefits | moderate, next to another outcome | moderate: 20.7% [6.64, 36.7] | Meyer, Viscusi and Durbin 1995 |
-| A training grant adds about 34 hours of training per employee in its year | strong: 33.7 [29, 38.5] |  | Holzer, Block, Cheatham and Knott 1993 |
-| More people die on the roads where the speed limit rises to 70 mph or more | moderate: 19.8% [12.8, 27.1] |  | Farmer, Retting and Lund 1999 |
-| California: more accidents, but fewer deaths per accident, after the seat belt law (month 61) | moderate: 3800 [2640, 4970] |  | McCarthy 1994 |
-| California: more accidents after the speed limit rose (month 65) | moderate: 1010 [660, 1350] |  | McCarthy 1994 |
-| Banks of the 8th Federal Reserve district fail in a panic, December 1930 | moderate: −27.7 [−101, 45.3] |  | Richardson and Troost 2009 |
+| A party that just wins a Senate seat gets 7.4 points more in the next election | strong: vote 7.26 [4.95, 9.58] |  | Cattaneo, Frandsen and Titiunik 2015 |
+| 7.7 more deaths per 100,000 from the legal drinking age on, 4.5 of them in car accidents | moderate: all 7.75 [3.21, 12.3] | strong: external 7.15 [3.8, 10.5] | Carpenter and Dobkin 2009 |
+| High earners stay away from work 21% longer after Kentucky raised their benefits | moderate, next to another outcome | moderate: durat 20.7% [6.64, 36.7] | Meyer, Viscusi and Durbin 1995 |
+| A training grant adds about 34 hours of training per employee in its year | strong: hrsemp 33.7 [29.1, 38.4] |  | Holzer, Block, Cheatham and Knott 1993 |
+| More people die on the roads where the speed limit rises to 70 mph or more | moderate: totfat 18.4% [11.8, 25.5] |  | Farmer, Retting and Lund 1999 |
+| California: more accidents, but fewer deaths per accident, after the seat belt law (month 61) | moderate: totacc 3930 [2450, 5420] |  | McCarthy 1994 |
+| California: more of the accidents are deadly after the speed limit rose (month 77) | not found |  | McCarthy 1994 |
+| Banks of the 8th Federal Reserve district fail in a panic, December 1930 | not found, only as weak: the trend in bio8 bends downward in Dec 1930 |  | Richardson and Troost 2009 |
 | Enterprise zones cut unemployment claims by 17% | not found |  | Papke 1994 |
 | Houses near a new garbage incinerator lose value | not found | not found | Kiel and McClain 1995 |
-| Cigarette sales fall in California after the tax of 1989 | not found | not found | Abadie, Diamond and Hainmueller 2010 |
+| Cigarette sales fall in California after the tax of 1989 | not found | not found, only as weak: the trend in value for California bends downward around 1987 | Abadie, Diamond and Hainmueller 2010 |
 | Fewer Californians register as organ donors when they are asked to choose | not found |  | Kessler and Roth 2014 |
-| Families just poor enough for a transfer support the government more | not found |  | Manacorda, Miguel and Vigorito 2011 |
+| Families just poor enough for a transfer support the government more | not found, only as weak: a jump in Support at Income_Centered = 0 |  | Manacorda, Miguel and Vigorito 2011 |
+| Job training drawn by lot raises earnings in 1978 by 1,794 dollars | not found | strong: re78 1.79 [0.474, 3.11] | LaLonde 1986; Dehejia and Wahba 1999 |
+| Legislators answer a letter less often if its sender, by lot, lives outside their district | not found | strong: responded −0.266 [−0.291, −0.241] | Broockman 2013 |
 
 Blind means that natex saw only the table. The hint is what a reader of the paper would name: the
-age of 21, or the outcome. All 150 tables together take 78,454 questions and 13 minutes on two
-cores. In 60 of them nothing is reported, not even as weak:
+age of 21, the outcome, or the column that was drawn by lot. Without a hint six of the 13 abrupt
+changes are found. Two more are seen, but graded weak. What was drawn by lot has no date and no
+threshold, so natex has to be told which column it is.
+
+All 150 tables together take 290,083 questions. In 46 of them nothing is reported, and in 54 only
+weak breaks:
 
 | Grade | Findings | Tables |
 |---|---|---|
-| strong | 5 | 5 |
-| moderate | 53 | 39 |
-| weak | 359 | 76 |
+| strong | 10 | 9 |
+| moderate | 85 | 45 |
+| weak | 858 | 87 |
 
-Most of the strong and moderate breaks outside the list above are real but not effects: a
-definition that changes in one year, one position in baseball that drops fewer balls, two years
-of college that end with a degree.
+Among the strong and moderate breaks outside the first list are events that everybody knows: the
+approval of the American president jumps in September 2001, share prices fall in October 1987,
+the output of Spain falls in early 2020. Some follow from a definition, such as more members over
+64 in households whose head is 65. Most of the others lie at places in small tables where nothing
+is known to happen. They are leads at best.
 
 # The review's cases, before and after
 

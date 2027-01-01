@@ -152,9 +152,9 @@ about tables in general; the error rates of the new search on ordinary tables ar
 A share of 8% is one table in twelve. `benchmarks/run_review_cases.py` makes the tables.
 
 Published effects are the harder test. In 150 tables that ship with textbooks, told nothing,
-natex finds 8 of 13 effects from the literature at the right place, among them a Senate seat
+natex finds 6 of 13 effects from the literature at the right place, among them a Senate seat
 won by a hair (7.3 points in the next election; published 7.4) and deaths at the drinking age
-of 21 (4.6 per 100,000; published 4.5). See [benchmarks](../../benchmarks/README.md).
+of 21 (7.8 per 100,000; published 7.7). See [benchmarks](../../benchmarks/README.md).
 
 ## 287 tables that nobody had searched
 

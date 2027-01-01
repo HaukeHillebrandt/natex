@@ -139,7 +139,7 @@ PUBLISHED = (
               _is("rd", "Support", near=(-0.002, 0.002))),
     Published("jtrain2", "Job training drawn by lot raises earnings in 1978 by 1,794 dollars",
               "LaLonde 1986; Dehejia and Wahba 1999", _is("trial", "re78", sign=1),
-              {"assigned": ["train"], "targets": ["re78"]}, {"re78": 1794}),
+              {"assigned": ["train"], "targets": ["re78"]}, {"re78": 1.794}),  # in thousands
     Published("black_politicians", "Legislators answer a letter less often if its sender, by lot, "
               "lives outside their district", "Broockman 2013",
               _is("trial", "responded", sign=-1),
