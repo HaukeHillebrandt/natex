@@ -160,7 +160,8 @@ The scan max-LLR was calibrated by randomization against replicas without a poli
 never an exact test — audit item 1).
 {% endif %}
 Composition check (pre/post unit-mix independence inside the window): {{ validation.composition }}.
-Anticipation placebo jumps before T0 (Holm across shifts): {{ validation.anticipation }}.
+Anticipation check (did the group leave the others in the last periods before T0; Holm across
+how many periods count as the last): {{ validation.anticipation }}.
 {% if validation.placebo %}
 Mix of the rows in the group by the columns that do not describe it (Holm across columns):
 {{ validation.placebo }}.

@@ -85,8 +85,8 @@ What mattered most, and what became of it:
 | DEE uses all places where the treatment jumps to correct the comparison of everybody | the cutoffs along one column, and one smooth correction | all usable cutoffs, and each side of a cutoff is corrected by its own error. In 40 tables with cutoffs in two columns the interval held the truth in 36 of 38 answers, with the best cutoff alone in 12 |
 
 natex's documents were wrong about the papers, too. They listed errors that the DEE paper does not
-have, and told some of LoRD3's tests and experiments wrongly. The
-[release notes](../release_notes/v0.4.0.md) name what was corrected.
+have and a misprint that the thesis does not have, and told some of the tests and experiments of
+LoRD3 and SuDDDS wrongly. The [release notes](../release_notes/v0.4.0.md) name what was corrected.
 
 ## The same tables, before and after
 
@@ -265,4 +265,8 @@ gave no number. A refusal did not say what was missing.
 - Three papers in `papers/` (the survey, the methods paper, the study of the reworded survey
   question) say that `natex discover` measured effects on rows that it had not searched. It took
   the same rows, then as now. Four others cite the KDD paper for SuDDDS, which is chapter 6 of the
-  thesis. No number depends on this, and the papers are left as they are.
+  thesis. The methods paper and the write-up of Proposition 99 say that the 5% of the thesis does
+  not survive natex's test. The thesis used another test, against random untreated groups. The
+  write-up also says that the thesis values stand for about five years; they are smaller than what
+  five years give. No number that natex measured depends on this, and the papers are left as they
+  are.

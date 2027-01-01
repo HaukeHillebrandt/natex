@@ -195,8 +195,9 @@ p = {{ validation.p_value | texesc }}; a simulation, never an exact test ---
 audit item 1).
 {% endif %}
 Composition check (pre/post unit-mix independence inside the window):
-{{ validation.composition | texesc }}. Anticipation placebo jumps before $T_0$ (Holm
-across shifts): {{ validation.anticipation | texesc }}.
+{{ validation.composition | texesc }}. Anticipation check (did the group leave the others in the
+last periods before $T_0$; Holm across how many periods count as the last):
+{{ validation.anticipation | texesc }}.
 {% if validation.placebo %}
 Mix of the rows in the group by the columns that do not describe it (Holm across columns):
 {{ validation.placebo | texesc }}.

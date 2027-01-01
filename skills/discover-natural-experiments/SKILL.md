@@ -198,8 +198,9 @@ Inference notes. State these ONCE, in a closing paragraph, not after every numbe
   (`--design lord3`) gets its p-value from a **fitted-null Monte Carlo** (a parametric bootstrap).
   The panel search (`--design did`) gets it from tables in which every unit keeps its own history,
   but at other dates (`null_kind` = `shifted`), or in which single people trade what is unusual
-  about them (`rows`). All use the **+1-rank** correction. They are **not exact** and must not be
-  described as exact. Only a policy that switches once per unit has an exact p-value (`order`).
+  about them (`rows`). All use the **+1-rank** correction; a panel search that stops its draws
+  early divides ten by the number drawn. They are **not exact** and must not be described as exact.
+  Only a policy that switches once per unit has an exact p-value (`order`).
 - The panel search can name a group whose change its test cannot judge: one unit alone, a few
   units, or units that changed at different dates. Then `summary.not_tested` of its entry in
   `configs` says why (`did.scan.not_tested` in the `results.json` of `--design did`). Report the

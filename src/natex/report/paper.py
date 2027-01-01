@@ -58,11 +58,12 @@ _CORRECTIONS_NOTE = (
     "formulas wherever the two-model math audit found errors — "
     "`docs/math_audit_final.md` is the authoritative document (it wins every "
     "conflict) and the README section \"Corrections vs the papers\" lists the "
-    "headline repairs. In particular, a search is calibrated by Monte Carlo "
-    "against a fitted null (a parametric bootstrap); its p-value is never an "
+    "headline repairs. In particular, the scan for a cutoff is calibrated by Monte "
+    "Carlo against a fitted null (a parametric bootstrap); its p-value is never an "
     "exact randomization p-value (audit item 1)."
 )
-_BY_RANK = "+1-rank Monte Carlo estimates against fitted-null replicas."
+_BY_RANK = "+1-rank Monte Carlo estimates against"
+_NULLS = {"rdd": "fitted-null replicas", "did": "tables drawn without a policy"}
 _BY_TAIL = (
     "The p-value of a cutoff compares the best place with the best places of treatments drawn "
     "from the fitted background: by its rank, or, where hardly any of them come close, by an "
@@ -581,8 +582,11 @@ def _p_note(configs: list[dict]) -> str:
     ranks = [c for c in with_p if c.get("p_corrected") is None and c not in exact]
     tails = len(with_p) - len(exact) - len(ranks)
     notes = [_BY_TAIL] if tails else []
-    if ranks or not with_p:
-        notes.append(f"{'The other' if tails or exact else 'All'} p-values are {_BY_RANK}")
+    if ranks:
+        nulls = (_NULLS.get((c.get("candidate") or {}).get("design"), "drawn tables")
+                 for c in ranks)
+        notes.append(f"{'The other' if tails or exact else 'All'} p-values are {_BY_RANK} "
+                     f"{' and '.join(dict.fromkeys(nulls))}.")
     if exact:
         notes.insert(0, "P-values marked as exact are counted, not simulated.")
     return " ".join(notes)

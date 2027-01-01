@@ -371,6 +371,25 @@ def test_a_tiny_p_value_is_not_called_a_rank(fmt, tmp_path):
     assert "+1-rank" not in search and "+1-rank Monte Carlo p = 0.02" in scan
 
 
+@pytest.mark.parametrize("fmt", ["md", "latex"])
+def test_the_draft_of_a_group_search_tells_its_own_tests(fmt, tmp_path):
+    """It told those of a cutoff: replicas of a "fitted null", and "placebo jumps" before the
+    date. A policy is moved to other dates, and the last periods are compared with earlier ones."""
+    pytest.importorskip("jinja2")
+    texts = []
+    for design in ("did", "rdd"):
+        (tmp_path / design).mkdir()
+        render_paper(make_scan_payload_bundle(tmp_path / design, design=design)[0], fmt)
+        (path,) = (tmp_path / design).rglob("paper.md" if fmt == "md" else "paper.tex")
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        texts.append(text[text.index("Discovery scan"):text.index("These checks replace")
+                          if design == "did" else None])
+    did, rdd = texts
+    assert "estimates against tables drawn without a policy" in did and "fitted-null" not in did
+    assert "the last periods before" in did and "jumps before" not in did
+    assert "estimates against fitted-null replicas" in rdd
+
+
 def test_a_missing_slope_is_explained_and_the_plain_ratio_takes_its_place(tmp_path):
     """The paper's scan on whole years: only 14 on one side, so there is no 2SLS estimate.
     The draft called that "weak IV (first-stage t = —)" and showed no effect at all."""
