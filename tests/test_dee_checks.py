@@ -40,6 +40,25 @@ def test_sound_places_stay():
     assert dropped / (kept + dropped) < 0.15  # two tests at a level of 5%
 
 
+@pytest.mark.parametrize("name", ["trait", "group"])
+def test_a_column_that_bends_does_not_jump(name):
+    """One line per side went through all rows of a place, here through the whole table. A trait
+    that rises and falls again was said to jump at 8 of 8 places, and no place was left."""
+    def checked(seed, jump):
+        ds, found, rng = table(seed)
+        x0, noise = ds.Z[:, 0], rng.normal(size=ds.n)
+        curve = np.sin(3 * x0) + jump * (x0 >= 0)
+        ds.df["trait"] = 1.5 * curve + noise
+        ds.df["group"] = np.where(2 * curve + noise > 0, "a", "b")
+        return check_places(ds, found, rng, columns=[name], whole=[("x0 = 0", [])])
+
+    sound = [checked(seed, 0.0) for seed in range(4)]
+    assert sum(c.moved.get(name, 0) for c in sound) <= 0.15 * sum(c.n for c in sound)
+    assert min(c.kept.n_places for c in sound) >= 3
+    spoilt = checked(0, 1.2)
+    assert spoilt.moved[name] >= spoilt.n - 2 and spoilt.kept.experiments == []
+
+
 @pytest.mark.parametrize("fault", [{"trait": 1.5}, {"moved": 0.8}])
 def test_no_place_stays_when_most_fail(fault):
     ds, found, rng = table(**fault)

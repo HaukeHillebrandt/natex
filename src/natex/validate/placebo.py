@@ -53,6 +53,25 @@ def perfect_split(
                                                    - gammaln(a + b + 1))))
 
 
+def _shares(s, x: np.ndarray) -> np.ndarray:
+    """A text in numbers: for every frequent value a column with 1 in its rows and 0 in others."""
+    known = s.notna().to_numpy()
+    top = s[known & np.isfinite(x)].value_counts().index[:MOST_LEVELS]
+    return np.array([np.where(known, (s == level).astype(float), np.nan)
+                     for level in top]).reshape(len(top), len(s)).T
+
+
+def straight_width(x: np.ndarray, covariate, c: float) -> float:
+    """How far from the cutoff a column still follows a straight line on both sides; for a text,
+    the shares of its values."""
+    import pandas as pd
+
+    s = pd.Series(covariate).reset_index(drop=True)
+    columns = s.to_numpy(dtype=float, na_value=np.nan)[:, None] if (
+        pd.api.types.is_numeric_dtype(s)) else _shares(s, x)
+    return float(np.median([pick_bandwidth(x, v, c, "jump") for v in columns.T] or [np.nan]))
+
+
 def covariate_jump(
     x: np.ndarray, covariate, c: float, unit: np.ndarray | None = None,
     window: float | None = None,
@@ -88,17 +107,14 @@ def covariate_jump(
             return found.robust_p, found.reason
         columns = y[:, None]
     else:
-        known = s.notna().to_numpy()
-        top = s[known & np.isfinite(x)].value_counts().index[:MOST_LEVELS]
-        if s.nunique() > 0.5 * known.sum() or len(top) < 2:
+        shares = _shares(s, x)
+        if s.nunique() > 0.5 * s.notna().sum() or shares.shape[1] < 2:
             return nan, "a text with hardly any repeated values"
-        shares = np.stack([np.where(known, (s == level).astype(float), np.nan) for level in top],
-                          axis=1)
-        h = window or float(np.median([pick_bandwidth(x, v, c, "jump") for v in shares.T]))
+        h = window or straight_width(x, s, c)
         near = np.where(np.abs(x - c) < h, x, np.nan)
         splits = [v for v in (perfect_split(near, v, c, unit) for v in shares.T) if v is not None]
         if splits:  # one level fills a side and stops there
-            return min(1.0, len(top) * min(p for *_, p in splits)), None
+            return min(1.0, shares.shape[1] * min(p for *_, p in splits)), None
         columns = shares[:, :-1]  # they add up to one
     fit = jumps(x, columns, c, h, 1 if window else 2, unit, flat=window is not None)
     if fit is None:

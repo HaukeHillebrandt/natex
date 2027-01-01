@@ -19,7 +19,7 @@ from natex.data.spec import Dataset
 from natex.dee.cutoffs import listed
 from natex.dee.vknn import QuasiExperiment, VKNNResult
 from natex.validate.density import row_jump
-from natex.validate.placebo import _holm, across, covariate_jump
+from natex.validate.placebo import _holm, across, covariate_jump, straight_width
 
 ALPHA = 0.05
 
@@ -75,6 +75,19 @@ class CheckedPlaces:
         return stats.binom.sf(k - 1, self.n, level) < ALPHA
 
 
+def _straight(
+    dataset: Dataset, places: list[QuasiExperiment], columns: list[str],
+) -> dict[str, float]:
+    """How far from a known cutoff every column follows straight lines, from the rows of all
+    places along it: a single place has too few to tell a bend from noise, but a bend that is not
+    seen looks like a jump."""
+    x = np.full(dataset.n, np.nan)
+    for e in places:
+        s, cutoff = across(dataset, e)
+        x[e.members] = s[e.members] - cutoff
+    return {name: straight_width(x, dataset.df[name], 0.0) for name in columns}
+
+
 def check_places(
     dataset: Dataset, found: VKNNResult, rng: np.random.Generator,
     columns: Iterable[str] | None = None,
@@ -87,12 +100,15 @@ def check_places(
     all rows along it are taken together. Never reads the outcome."""
     columns = dataset.spec.covariates if columns is None else list(columns)
     faults, moved, chosen, few, bare = [], Counter(), 0, 0, 0
+    straight = [_straight(dataset, [e for e in found.experiments if e.cutoff == i], columns)
+                for i in range(len(whole))]
     for place in found.experiments:
         s, cutoff = across(dataset, place)
         rows = row_jump(s, cutoff, rng)
         reach = 1.001 * float(np.nanmax(np.abs(s[place.members] - cutoff)))
-        p = _holm({name: covariate_jump(s, dataset.df[name], cutoff, window=reach)[0]
-                   for name in columns})
+        width = straight[place.cutoff] if whole else {}
+        p = _holm({name: covariate_jump(s, dataset.df[name], cutoff, window=float(np.fmin(
+            reach, width.get(name, reach))))[0] for name in columns})
         jumps = [name for name, q in p.items() if q <= ALPHA]
         few += rows.passed is None
         bare += not np.isfinite(list(p.values())).any()
