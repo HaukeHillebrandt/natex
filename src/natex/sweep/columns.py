@@ -122,6 +122,7 @@ class Variable:
     short: str | None = None  # what sentences call a group whose key names every member
     members: tuple[str, ...] = ()  # the units or categories that were put together to this group
     without: tuple[str, ...] = ()  # those that are neither in it nor compared with it
+    levelled: bool = False  # the usual level of every unit is taken out, see ``_follow``
 
     @property
     def n(self) -> int:
@@ -213,6 +214,7 @@ class ColumnTable:
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
     whole: ColumnTable | None = None  # the table of which this one is a stretch, see ``between``
     ends: tuple[float, float] = (-np.inf, np.inf)  # its first and its last place in that table
+    unit_names: dict[str, str | None] = field(default_factory=dict, repr=False)  # see ``comparable``
     _cycles: dict[str, list[Cycle]] = field(default_factory=dict, repr=False)
     _along: dict[tuple, Variable] = field(default_factory=dict, repr=False)
 
@@ -549,7 +551,7 @@ def _follow(v: Variable, unit: np.ndarray, t: np.ndarray, flag: np.ndarray | Non
     usual = np.bincount(side, level[u]) / np.maximum(np.bincount(side), 1)
     values = v.values.copy()
     values[ok] = y - level[u] + usual[side]
-    return replace(v, values=values)
+    return replace(v, values=values, levelled=True)
 
 
 def _top(name: str, v: np.ndarray, signs: bool = False) -> float | None:

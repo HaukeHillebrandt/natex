@@ -28,7 +28,7 @@ looks like people who stay below a limit.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -37,6 +37,7 @@ from natex.data.parse import decimal_year_to_date, name_parts, name_words, tells
 from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, steps_at
+from natex.sweep.comparable import nobody_else
 from natex.sweep.corners import Made
 from natex.sweep.cuts import Cut
 from natex.sweep.designs import (
@@ -74,6 +75,7 @@ from natex.sweep.did import (
 )
 from natex.sweep.dose import DoseEffect
 from natex.sweep.feasts import FEASTS, Moved, around, calendars, course, days_of
+from natex.sweep.labels import adds_up, in_words, moved, periods, plain
 from natex.sweep.local import (
     ITSELF,
     LeaveOut,
@@ -91,6 +93,7 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
+from natex.sweep.sides import Restless, Sides, restless, who_moved
 from natex.sweep.spells import SPELL, during
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
 from natex.words import (
@@ -975,8 +978,9 @@ def _placebo(p: float, k: int, what: str, larger: int | None = None, why: str = 
     if larger is None and np.isfinite(p):
         larger = round(p * (k + 1)) - 1
     share = f"{k - larger}" if larger else "all"
+    most = 0.05 if what == "groups" else 0.10
     return _verdict(
-        f"placebo {what}", p, p <= max(0.10, 1.001 / (k + 1)),
+        f"placebo {what}", p, p <= max(most, 1.001 / (k + 1)),
         f"larger than at {share} of {k} other {what} (p = {p:.2g}{why})",
         f"{larger} of {k} other {what} show a change at least as large (p = {p:.2g}{why})",
         f"too few other {what} to compare with",
@@ -1057,6 +1061,54 @@ def _against(table: ColumnTable, g: Variable) -> np.ndarray | None:
     labels[np.isnan(g.values)] = None
     labels[g.values == 1] = ITSELF
     return labels
+
+
+def _stay_calm(w: Sides, many: Restless, whose: str, kind: str, rows: str, size: str) -> Check:
+    """Did the others stay calm? The headline says about them what this check finds."""
+    name, others, story = CALM, f"all other {rows}", w.story
+    change, size = ("change", f" ({size})") if kind == "jump" else ("change course", "")
+    if many.many:
+        down = many.jump - many.up
+        ways = "some up and some down: probably something is counted in another way since then" \
+            if min(many.up, down) >= many.jump / 5 else "so it is not about one group alone"
+        return Check(name, False, f"{many.jump} of {many.of} other groups jump at that moment as "
+                     f"well, {ways}", decisive=True)
+    if story == "neither":
+        return Check(name, False, f"neither {whose} nor {others} {change} abruptly at that moment "
+                     "when one looks at them alone: the distance between them may have grown slowly",
+                     decisive=True)
+    return _verdict(name, w.others.p_value, story not in ("both", "others", "against"), {
+        "group": f"{others} hardly {change} at that moment",
+        "more": f"{others} {change} as well at that moment, but less{size}",
+    }.get(story, f"{others} {change} less at that moment, or not at all"), {
+        "others": f"it is {others} that {change} at that moment{size}, and not {whose}",
+        "against": f"{others} {change} in the other direction at that moment{size}: what one side "
+                   "loses, the other may have got",
+    }.get(story, f"{others} {change} at the same moment{size}: something happened to everybody"),
+        f"too few periods to see what {others} do")
+
+
+def _in_percent(v: Variable, effect: float, in_logs: Callable[[np.ndarray], float]) -> list[Check]:
+    """Of two sides with different levels the one may gain more, and the other more in percent.
+    Then nobody can say which of them rose: that is said where it happens."""
+    y = v.values[np.isfinite(v.values)]
+    if v.kind != "numeric" or logs_of(v) is not None or not y.size or y.min() <= 0:
+        return []
+    ratio = in_logs(np.log10(v.values))
+    if not np.isfinite(ratio) or ratio * effect >= 0:
+        return []
+    return [Check("in percent, too", False, "in percent it is the other way round: which side "
+                  "changes more depends on how one counts", decisive=True)]
+
+
+def _other_label(table: ColumnTable, g: Variable, x: np.ndarray, amount: np.ndarray,
+                 edges: np.ndarray, c: float, what: str) -> tuple[list[Check], str]:
+    """Did rows only change their label? That is said where it seems so, in a sentence too."""
+    found = moved(table, g, x, amount, edges, c)
+    if found is None:
+        return [], ""
+    detail, sentence = in_words(found, called(g), g.source, what)
+    return [Check("not another label", False, detail, decisive=True)], sentence
 
 
 def _others(name: str, ratios: dict[str, float], what: str) -> tuple[Check, str | None]:
@@ -1234,6 +1286,9 @@ def measured_again(f: Finding, v: Variable | None) -> str:
 def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: bool,
                treatment: Sequence[str]) -> Finding:
     r = table[test.running]
+    if test.design == "did" and (
+            why := nobody_else(table, test.running, test.group, test.target)):
+        return _by_itself(table, test, r, rng, why)
     if test.kind == SPELL:
         from natex.sweep.spell_findings import tell  # it is written with the words of this module
 
@@ -1376,6 +1431,19 @@ def _along(
                              "season": v.season, "groups": each, "mix": kept})
 
 
+def _by_itself(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator, why: str
+               ) -> Finding:
+    """A group that cannot be compared with anybody: its own course is all there is, and a
+    headline must not say what the others do."""
+    f = _by_design(table.within(t.group), replace(t, design="its", group=None), rng, False, ())
+    g, where = table[t.group], _where(r, t)
+    f.test, f.evidence["alone"] = t, True
+    f.headline = f"{f.headline.removesuffix(f' {where}')} for {who(g)} {where}"
+    f.sentence = (f"For {called(g)}, {f.sentence[0].lower()}{f.sentence[1:]} There is nobody to "
+                  f"compare with: {why}.")
+    return f
+
+
 def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[Check, LocalFit]:
     """Is a break in one group its own? At the same cutoff all other rows must not move the same
     way, or less than half as much, and the two must differ clearly. Also what the others do."""
@@ -1443,6 +1511,14 @@ def season_words(every: str | None) -> str:
     if every == "year":
         return " The season, a pattern that repeats every year, is taken out."
     return f" A pattern that repeats every {every} is taken out."
+
+
+def usual_words(table: ColumnTable, v: Variable) -> str:
+    """Said where the numbers of a sentence are not those of the table itself."""
+    if not v.levelled or table.panel is None:
+        return ""
+    return (f" Not every {table.panel.unit} is there all the time, so each is compared with its "
+            "usual level.")
 
 
 def _for_whom(table: ColumnTable, t: Test, r: Variable, v: Variable, width: float,
@@ -1614,6 +1690,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         return float("nan") if part is None else gap_effect(
             part, c, t.kind, drift=drift).estimate
 
+    def in_logs(z: np.ndarray) -> float:
+        q = group_series(x, z, flag, split=borders(t, c), panel=panel)
+        return float("nan") if q is None else gap_effect(q, c, t.kind, drift=drift).estimate
+
     everyone = np.isfinite(x) & np.isfinite(y) & np.isfinite(flag)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source, g.source)}
     if own is not None:
@@ -1622,8 +1702,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     # a gap that drifted steadily is extended at its own pace: that finds an abrupt change, but
     # the others no longer show what would have happened
     drifting = drift and gap.pretrend_p <= 0.05
-    both = local_fit(s.center, s.control, c, t.kind, weight=s.n_control, rho=t.rho)
-    together = both.p_value <= 0.01 and abs(both.estimate) >= abs(gap.estimate)
+    sides = who_moved(s, c, t.kind, gap.estimate, rng.spawn(1)[0])
+    many = Restless() if own is None or t.kind != "jump" else restless(  # also those left out
+        s, x, y, np.where(flag == 1, ITSELF, table.labels(g.source)), ITSELF, c, gap.estimate)
+    both, story = sides.others, sides.story
     common = _change(v, Effect(both.estimate, both.se, both.ci, both.left, both.right))[0]
     where, rows = _where(r, t), table.rows_are
     at = where.partition(" ")[2]
@@ -1639,36 +1721,53 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                  "too few earlier periods to check the trend"),
         # "but not for the others": the others have to stay calmer than this group
         replace(_placebo(p_space, rivals.size, "groups"), decisive=True),
-        _verdict(CALM, both.p_value, not together,
-                 f"all other {rows} change less at that moment, or not at all",
-                 f"all other {rows} change at the same moment"
-                 f"{f' ({common})' if t.kind == 'jump' else ''}: something happened to everybody",
-                 f"too few periods to see what all other {rows} do"),
+        _stay_calm(sides, many, who(g), t.kind, rows, common),
         _sharp(t, r.kind == "time"),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
         _held_out(held.confirmed, held.n_halves, held.effect),
         _one_group(drop, gap), _size(gap.ci),
+        *_in_percent(v, gap.estimate, in_logs),
     ]
-    treated = local_fit(s.center, s.treated, c, t.kind, weight=s.n_treated, rho=t.rho)
+    treated, after = sides.group, s.start >= c
     right = treated.right
-    if not np.isfinite(right):  # a few periods after the break: the line through all of them
+    if t.kind == "jump":  # what the group has from then on, as everybody finds it in the table
+        right = float(np.average(s.treated[after], weights=s.n_treated[after]))
+    elif not np.isfinite(right):  # a few periods after the break: the line through all of them
         whole = gap_effect(replace(s, control=0 * s.control), c, t.kind, rho=t.rho)
-        right = whole.line[t.kind == "kink"] + whole.estimate
+        right = whole.line[1] + whole.estimate
     e = Effect(gap.estimate, gap.se, gap.ci, right - gap.estimate, right,
                bandwidth=treated.bandwidth)
     the, not_here = _the(v, rows), f"{who(g)} {where}, compared with the others"
+    if story == "group" and (many.many or not np.all(np.abs(rivals) < abs(gap.estimate))):
+        story = "unclear"  # some other group changes by as much
+    beside = {"group": "but not for the others", "more": "more than for the others"}.get(
+        story, "compared with the others")
     if t.kind == "jump":
         told, average = _told(v, e), f"From {at} on, {_average(v, rows)} for {called(g)}"
-        headline = _title(t, f"A {_jump(e, told)} in {the} for {who(g)} {where}, but not for the "
-                          "others", f"jump in {the} for {not_here}")
+        other_way = "drop" if e.estimate > 0 else "jump"
+        headline = _title(t, {
+            "against": f"A {_jump(e, told)} in {the} for {who(g)} {where}, and a {other_way} for "
+                       "the others",
+            "others": f"A {other_way} in {the} for the others {where}, but not for {who(g)}",
+            "neither": f"The distance between {who(g)} and the others in {the} changes {where}",
+        }.get(story, f"A {_jump(e, told)} in {the} for {who(g)} {where}, {beside}"),
+            f"jump in {the} for {not_here}")
         sentence = _answer(
             t, e, told, f"{average} is {told.right} instead of {told.the_left} that all other "
             f"{rows} imply{told.both}.",
             f"{average} is {told.right}, and all other {rows} imply {told.left}", "jump")
     else:
         told, slope = _told_bend(v, r, e), f"After {at} the slope of {the} for {called(g)}"
-        headline = _title(t, f"The trend in {the} for {who(g)} bends {_bend(e)} {where}, but not "
-                          "for the others", f"bend in the trend of {the} for {not_here}")
+        other_way = "downward" if e.estimate > 0 else "upward"
+        headline = _title(t, {
+            "against": f"The trend in {the} bends {_bend(e)} for {who(g)} and {other_way} for the "
+                       f"others {where}",
+            "others": f"The trend in {the} for the others bends {other_way} {where}, but not for "
+                      f"{who(g)}",
+            "neither": f"The distance between {who(g)} and the others in {the} changes its course "
+                       f"{where}",
+        }.get(story, f"The trend in {the} for {who(g)} bends {_bend(e)} {where}, {beside}"),
+            f"bend in the trend of {the} for {not_here}")
         sentence = _answer(
             t, e, told, f"{slope} is {told.right} instead of the {told.left} that all other "
             f"{rows} imply (95% interval {told.interval}).",
@@ -1681,14 +1780,20 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         sentence += _left_out(here - int(n.sum()), here, these, f"there are no {those} from the same "
                               "period")
     sentence += changed_elsewhere(t)
-    if together and t.clear:
+    if story == "both" and t.clear:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
         headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "
                     f"{who(g)} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
                     "the others")
-    sentence += season_words(v.season)
+    sentence += season_words(v.season) + usual_words(table, v)
+    if t.kind == "jump" and adds_up(raw := table[t.target]):
+        change, said = _other_label(table, g, x, plain(raw), periods(
+            x, lambda u: count_grid(u, True)), c, raw.source)
+        checks += change
+        sentence += said
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
-            f"moving in parallel with the other {rows}")
+            f"moving alongside the other {rows}, with the slight drift that it had before" if drift
+            else f"moving in parallel with the other {rows}")
     return Finding(t, e, checks, grade_of(checks, comparison=not drifting), headline, sentence,
                    f"{CAUSAL} {who(g)} would otherwise have kept {path}.",
                    comparison=not drifting,
@@ -1781,6 +1886,11 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
             f"the number of all other {rows} changes less at that moment, or not at all",
             f"the number of all other {rows} changes at the same moment, too ({size})",
             f"too few periods to see what all other {rows} do"))
+    relabelled = ""
+    if group is not None and timed and t.kind == "jump":
+        change, relabelled = _other_label(
+            table, table[group], r.values, np.ones(table.n), edges, t.cutoff, table.rows_are)
+        checks += change
     step = step_name(float(edges[1] - edges[0]), r)
     unit = f"per {step}"
     up = e.estimate > 0
@@ -1798,7 +1908,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         seen = (f"The number of {of} {unit} changes by {told.left} before and by {told.right} "
                 "after")
         sentence = _answer(t, e, told, f"{seen} (95% interval {told.interval}).", seen, "bend")
-    sentence += season_words(season)
+    sentence += season_words(season) + relabelled
     first, last = t.between or EVERYWHERE
     known = x if keep is None else x[keep]
     sentence += what.why(all_, known.size)
@@ -2081,6 +2191,8 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
         _one_group(drop, e),
         same,
         _size(e.ci),
+        *_in_percent(v, e.estimate, lambda z: two_periods(
+            z, a, on, table.pairs, towns).estimate),
     ]
     m = e.means
     eff = Effect(e.estimate, e.se, e.ci, float(m[1, 1] - e.estimate), float(m[1, 1]))

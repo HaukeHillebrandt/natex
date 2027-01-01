@@ -37,6 +37,8 @@ IMPLIED = "what the time before and after implies"
 
 def draw(plt, table: ColumnTable, f: Finding):
     """The lead figure of a spell: of all rows, of one group, or of the number of rows."""
+    if f.evidence.get("alone"):  # a group without others to compare with
+        return _of_all(plt, table.within(f.test.group), f)
     return {"did": _of_a_group, "arrivals": _of_counts}.get(f.test.design, _of_all)(plt, table, f)
 
 

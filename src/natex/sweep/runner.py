@@ -29,7 +29,7 @@ import contextlib
 import json
 import os
 import shlex
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
@@ -593,6 +593,14 @@ def _ask_at(table: ColumnTable, t: Test, rng, replicas: int = 199, **other) -> T
     return next(a for a in run_job(table, job, rng, replicas=replicas) if a.kind == t.kind)
 
 
+def _still(table: ColumnTable, t: Test, rng, **other) -> Test:
+    """``t`` asked once more of other rows, where the answer is whether it is still there. Close to
+    the limit of 0.05 it takes more than a hundred random series to tell: else it hangs on luck."""
+    own = rng.spawn(1)[0]
+    again = _ask_at(table, t, own, 99, **other)
+    return _ask_at(table, t, own, 999, **other) if 0.015 < again.p_value < 0.15 else again
+
+
 def _found_by(t: Test, again: Test, **its: object) -> Test:
     """The break of ``t`` as other rows show it. The evidence stays that of the search."""
     return replace(again, p_value=t.p_value, q_value=t.q_value, level=t.level, named=t.named, **its)
@@ -737,7 +745,7 @@ def _inside(table: ColumnTable, e: Event, part: ColumnTable, rel: Relations) -> 
 def _gone_without(table: ColumnTable, m: Test, o: Test, rng) -> bool:
     """Is a break among all rows gone without those of the group that ``o`` is about?"""
     rest = table.blank(m.target, _leavers(table, o))
-    return not _ask_at(rest, m, rng.spawn(1)[0], 99).p_value <= 0.05
+    return not _still(rest, m, rng).p_value <= 0.05
 
 
 def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list[Event], int]:
@@ -975,7 +983,8 @@ def _same_time(a: Test, b: Test) -> bool:
 def _told_by(table: ColumnTable, t: Test, e: Event, rng) -> bool:
     """Is ``t``, the break of a part of the group of ``e``, told with it? A part has a second
     break of its own only if it shows among the rows on that side of the first, and without the
-    time of what ended again for the whole group."""
+    time of what ended again for the whole group. Where the search has found it among just those,
+    between two others of the same group perhaps, that is answered."""
     same = [m for m in e.members if m.target == t.target]
     if not same or any(_same_time(t, m) for m in (e.lead, *same)):
         return bool(same)
@@ -985,8 +994,14 @@ def _told_by(table: ColumnTable, t: Test, e: Event, rng) -> bool:
         return False
     theirs = Known.by_series([replace(m, group=t.group) for m in same]).get(series_of(t), Known())
     part, out = theirs.rows_for(t)
-    return (part, out) == (None, ()) or not _ask_at(
-        table, t, rng.spawn(1)[0], 99, between=part, outside=out).p_value <= 0.05
+    if (part, out) == (None, ()):
+        return True
+    (first, last), (a, b) = part or EVERYWHERE, t.between or EVERYWHERE
+    if first <= a and b <= last and {*out} <= {*t.outside}:
+        return False
+    rows = max(first, a), min(last, b)
+    return not _still(table, t, rng, between=None if rows == EVERYWHERE else rows,
+                      outside=tuple(sorted({*out, *t.outside}))).p_value <= 0.05
 
 
 def _by_law(table: ColumnTable, t: Test, law: Test) -> bool:
@@ -1082,8 +1097,8 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
                             return True
                         alone = m.group is not None and not np.any(
                             (table[m.group].values == 0) & ~theirs)
-                        p = float("nan") if alone else _ask_at(table.blank(
-                            m.target, theirs), m, rng.spawn(1)[0], 99).p_value
+                        p = float("nan") if alone else _still(
+                            table.blank(m.target, theirs), m, rng).p_value
                         both = m.design in LAWS and o.lead.design in LAWS
                         return p <= 0.05 or np.isnan(p) and not alone and not both
 
@@ -1141,7 +1156,7 @@ def _second_laws(table: ColumnTable, events: list[Event], kept: list[Event], rng
             for o in [o for o, known in told if m.target in known]:
                 rest = table.while_it_stays(o.lead.group, m.unit, m.running) if (
                     o.lead.design in LAWS) else table.blank(m.target, _leavers(table, o.lead))
-                if not _ask_at(rest, m, rng.spawn(1)[0], 99).p_value <= 0.05:
+                if not _still(rest, m, rng).p_value <= 0.05:
                     return o, 1.0
                 if len(e.members) > 1:
                     p = _ask_at(rest, m, rng.spawn(1)[0]).p_value
@@ -1687,8 +1702,7 @@ def sweep(
     events, shadowed = _without_shadows(table, events, rng)
     events, no_more = _without_each_other(table, events, rng)
     shadowed += no_more
-    events, once_more = amount_or_group(table, events, lambda other, t: _ask_at(
-        other, t, rng.spawn(1)[0], 99))
+    events, once_more = amount_or_group(table, events, lambda other, t: _still(other, t, rng))
     told = sum(_told_by_all(t, events) for t in common)
     shadowed += len(common) - told + once_more
     if told:
@@ -1701,9 +1715,7 @@ def sweep(
         [t for t in (*searched, *further) if t.clear and _nobody_knows(table, t)], rng, workers,
         max_findings, notes, targets)
     if shadowed := shadowed - sum(n for e, n in behind if not e.hides):  # it is no finding itself
-        notes.append(f"{_count(shadowed, 'break is', 'breaks are')} a finding seen from another "
-                     "side (the other groups, a part of the group, or the total): only listed in "
-                     "tests.csv")
+        notes.append(_seen_otherwise(table, events, shadowed))
     members = {v.key: v.members for v in (*table.variables, *table.combined) if v.members}
     tests = pd.DataFrame([{**t.row(), "stage": stage, "moved": () if t.design == "corner" else
                            t.moved or members.get(_group_of(t), ())} for stage, group in
@@ -1715,6 +1727,33 @@ def sweep(
     if not result.asked and not any(n.startswith((NO_ANSWER, NOTHING)) for n in notes):
         notes.append(unanswered(table, [*ruled, *named, *signs, *searched], designs))
     return result
+
+
+def _seen_otherwise(table: ColumnTable, events: list[Event], n: int) -> str:
+    """Which ``n`` breaks are not told since another one explains them, and how that is known."""
+    def below(e: Event, o: Event) -> Iterator[tuple[Test, str]]:
+        """What ``o`` hides, and what that had hidden before, is hidden by ``e``."""
+        for t in (h.lead for h in o.hides):
+            name = called(table[e.lead.group])
+            part = t.group is not None and not np.any(_leavers(table, t) & ~_leavers(table, e.lead))
+            yield t, f"gone once {name} is taken into account" if e.lead.design in LAWS else (
+                f"a part of {name}" if part else f"gone without the rows of {name}")
+        for h in o.hides:
+            yield from below(e, h)
+
+    hidden = sorted((k for e in events if e.lead.group is not None for k in below(e, e)),
+                    key=lambda k: k[0].p_value)[:6]
+    told: dict[str, list[str]] = {}
+    for t, why in hidden:
+        whose = f" for {called(table[t.group])}" if t.group is not None else (
+            " for all rows" if t.target in table else "")
+        told.setdefault(why, []).append(
+            f"{_listed(table, t.target)}{whose} {_where(table[t.running], t)}")
+    which = "; ".join(f"{' and '.join(names)} ({why})" for why, names in told.items())
+    more = f", and {n - len(hidden)} more" if n > len(hidden) else ""
+    return (f"{_count(n, 'break is', 'breaks are')} a finding seen from another side"
+            + (f": {which}{more}" if which else " (the other groups, a part of the group, or the "
+               "total)") + f". {'It is' if n == 1 else 'They are'} only listed in tests.csv")
 
 
 def _ended_together(events: list[Event]) -> list[Event]:

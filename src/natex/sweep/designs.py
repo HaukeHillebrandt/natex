@@ -66,6 +66,7 @@ from natex.sweep.columns import (
     rows_needed,
     steps_at,
 )
+from natex.sweep.comparable import nobody_else, stays, unanswerable
 from natex.sweep.cuts import columns_to_cut, corner_tests
 from natex.sweep.derived import amount_of, raw, schedule
 from natex.sweep.did import (
@@ -1287,6 +1288,11 @@ def run_job(
     table: ColumnTable, job: Job, rng: np.random.Generator, *, replicas: int = 499
 ) -> list[Test]:
     """Run one job: one running variable (and group) against all of its targets."""
+    if mixed := unanswerable(table, job):
+        left = tuple(k for k in job.targets if k not in mixed)
+        return [*(run_job(table, replace(job, targets=left), rng, replicas=replicas) if left else ()),
+                *(a for k, why in mixed.items() for a in failed_tests(
+                    replace(job, targets=(k,)), why))]
     table = part_of(table, job)
     r = table[job.running]
     x, timed = r.values, r.kind == "time"
@@ -1315,6 +1321,13 @@ def run_job(
         out: list[Test] = []
         g, made = table[job.group].values, ({}, Scanners(job.ends))
         for key in job.targets:
+            if stays(table[key].values[(g == 1) & np.isfinite(x)]):
+                out += failed_tests(replace(job, targets=(key,)),
+                                    f"{key} hardly ever changes in this group")
+                continue
+            if nobody_else(table, r.key, job.group, key):
+                out += _by_itself(table, job, key, rng, replicas, timed)
+                continue
             y = table.along(r.key, key, job.group).values
             independent = table.dependent(r.key, key) is None and all(
                 independent_rows(x, y, places, g) for places in table.units.values())
@@ -1342,6 +1355,17 @@ def run_job(
         return out
     return [a for key, tests in _break_tests(table, job, rng, replicas).items()
             for t in tests.values() for a in _told(job, key, t, timed=timed)]
+
+
+def _by_itself(table: ColumnTable, job: Job, key: str, rng: np.random.Generator, replicas: int,
+               timed: bool) -> list[Test]:
+    """A group that cannot be compared with anybody has its own course only. That has to break
+    as the course of a single series does."""
+    part = table.within(job.group)
+    if key not in part:
+        return failed_tests(replace(job, targets=(key,)), "too few rows with the rarer value")
+    tests = _break_tests(part, replace(job, design="its", targets=(key,), group=None), rng, replicas)
+    return [a for t in tests[key].values() for a in _told(job, key, t, timed=timed)]
 
 
 def _series(table: ColumnTable, job: Job, bins: int = MAX_BINS) -> Iterator[
@@ -1600,6 +1624,8 @@ def _pile_test(table, job, rng, replicas) -> Test:
 
 def _waves_test(table, job, key) -> Test:
     late, group = table[job.running], table[job.group]
+    if nobody_else(table, job.running, job.group, key):
+        return failed_tests(replace(job, targets=(key,)), "there is nobody to compare with")[0]
     e = two_periods(table[key].values, late.values, group.values, table.pairs,
                     table.made_of(group, late))
     nan = float("nan")
