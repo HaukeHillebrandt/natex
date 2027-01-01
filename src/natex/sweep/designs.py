@@ -43,6 +43,7 @@ from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
 import pandas as pd
+from scipy.special import gammaln
 
 from natex.data.parse import dates_to_decimal_years, day_numbers, even_dates, name_words
 from natex.data.records import nobody_knows
@@ -95,6 +96,8 @@ REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 SMOOTH = 0.02  # p-value of "the gap to the others is a smooth curve" up to which it broke
 FEWEST_ROWS = 20  # of a unit whose rows are counted
 MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
+ROWS_A_STEP = 20  # that a rule has for each of its limits
+BY_LUCK = 0.001  # how often rows in any order may look like a rule
 AXIS = 10  # distinct values a variable needs before a break along it can be searched
 # complete rows, when not 20: two curves through a cloud, not a series
 ROWS_NEEDED = {"rd": 40, "within": 100}
@@ -258,6 +261,28 @@ def _steps(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
     return None if tied.any() or change.size > most else xs[change]
 
 
+def _by_luck(x: np.ndarray, y: np.ndarray) -> bool:
+    """Is y a step function of x as columns are that only go along with it, or not even that?
+
+    A rule is one limit, or two or three, with many rows for each. Answers that get better with the
+    number of examples also stand in some order: sorted by them the examples were 0, 1, 0, 5, 1 and
+    5. So where there are more limits no value comes back, except on the way down of a benefit that
+    rises and falls once; or every stretch is long, as between two lockdowns. And rows in any order
+    must hardly ever have as few steps: with R runs of L values there are at most
+    L (L - 1)^(R - 1) n^(R - L) of the n! / (n1! n2! ...) orders.
+    """
+    y = y[np.lexsort((y, x))]
+    first = np.r_[0, np.flatnonzero(y[1:] != y[:-1]) + 1]
+    way, steps = np.diff(np.sign(np.diff(y[first]))), first.size - 1
+    if y.size < ROWS_A_STEP * steps or steps > 3 and np.count_nonzero(way) > 1 and (
+            np.diff(np.r_[first, y.size]).min() < ROWS_A_STEP):
+        return True
+    size = np.unique(y, return_counts=True)[1]
+    log = np.log(size.size) + steps * np.log(max(size.size - 1, 1)) + (
+        first.size - size.size) * np.log(y.size) - gammaln(y.size + 1) + gammaln(size + 1).sum()
+    return bool(log > np.log(BY_LUCK))
+
+
 def _names_a_value(x: np.ndarray, y: np.ndarray, distinct: int) -> bool:
     """Is y 1 (or 0) in rows that share one value of x, or two, and hardly anywhere else?
 
@@ -413,6 +438,8 @@ def relations(table: ColumnTable) -> Relations:
                     continue  # where the schools of district 82010 lie is no rule
                 if a.kind == "numeric" and steps.size > 2 * (levels - 1):
                     continue  # a rule goes up and down again at most, and not back and forth
+                if a.key != table.series and _by_luck(x, y):
+                    continue
                 if a.kind == "numeric" and b.kind == "binary" and (
                         _names_a_value(x, y, _distinct(a))):
                     rel.same.add((a.key, b.key))
@@ -665,6 +692,7 @@ def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]
 
 # the same question along a measured variable and along time
 ON_A_MAP = {"lat", "latitude", "lon", "lng", "longitude", "easting", "northing"}  # towns pile up
+A_RANK = {"rank", "ranks", "ranking"}  # everybody has a place: who is missing says how rows were chosen
 TWIN = {"rd": "its", "its": "rd", "density": "arrivals", "arrivals": "density", "within": "did",
         "did": "within"}
 
@@ -834,7 +862,7 @@ def plan(
             if one_series or table.cells or targets is not None and wanted is None:
                 pass
             elif not timed:
-                if wanted is not None or not name_words(r.source) & ON_A_MAP:
+                if wanted is not None or not name_words(r.source) & (ON_A_MAP | A_RANK):
                     add("density", r, [ROWS])
             else:
                 add("arrivals", r, [ROWS, *(f"{ROWS}: {g.key}" for g in _apart_from(rel, r, [
@@ -1569,8 +1597,10 @@ def _pile_test(table, job, rng, replicas) -> Test:
     x = values_once(table, r.key)
     e = find_pile(x, rng, replicas=min(replicas, 199)) if job.at is None else excess_mass(
         x, natural(r, job.at), rng, replicas=replicas)
-    if e.reason is not None:
-        return _record(job, ROWS, untestable("pile", e.reason, x.size))
+    why = "more than half of the rows lie there: that is where the table is, and no pile" if (
+        e.rows > 0.5 * e.n) else e.reason
+    if why is not None:
+        return _record(job, ROWS, untestable("pile", why, x.size))
     below, above = x[x < e.threshold], x[x >= e.threshold]
     place = e.place[0], max(e.place[1], e.threshold)
     if r.transform == "log10":

@@ -235,7 +235,8 @@ orders of magnitude). At each the rows are compared with a smooth curve through 
 to it, and the p-value counts all values tried. A hump of the distribution looks like a wide
 pile, so without a named limit only piles of up to a fifth of a standard deviation count. Where
 one value holds most of the extra rows it is compared with the other values that are as round:
-people round their pay to thousands everywhere. In nine kinds of columns without a pile, 0 to 8
+people round their pay to thousands everywhere. Where more than half of all rows lie at a value,
+that is where the table is, and no pile. And nobody counts rows along a rank. In nine kinds of columns without a pile, 0 to 8
 of 100 had p ≤ .05 and 0 to 3 had p ≤ .01. When 30% of those who would earn up to 12% more
 than a limit of 40,000 stay just below it, p ≤ .05 in 99 of 100 columns with 3,000 rows and in
 32 of 100 with 800 rows; when they report exactly 40,000, in 100 and in 66. The test itself is
@@ -310,7 +311,12 @@ has to be paid for the search. They are tested as a family of their own:
   are the variable itself, not a rule. A name is no rule either: forty copies of one machine have
   one efficiency, and "machine = X" only says which rows lie there. Classes follow a rule all
   together (micro, small and large firms by size) or not at all. And along a measured variable a
-  rule goes up and down again at most: what comes, goes and comes again follows something else;
+  rule goes up and down again at most: what comes, goes and comes again follows something else.
+  Outside of a single series a rule is one limit, or two or three, with some 20 rows for each. If
+  there are more, no value may come back except on the way down of a benefit that rises and falls
+  once, or every stretch has 20 rows, as between two lockdowns. A new model comes out in all sizes
+  at once, so "maker = X" begins and ends at many dates, and none of them is a rule. And what rows in
+  any order would show in 1 of 1,000 tries is none either;
 - *natural thresholds*: zero for what can be positive or negative (a vote margin, a profit), one
   half for shares (nobody is half an age). A break there counts only if the free search does not
   find a clearly better one elsewhere (6 BIC points, 20 times as likely).
