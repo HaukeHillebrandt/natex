@@ -24,11 +24,13 @@ from natex.sweep.findings import (
     _plain,
     _told,
     _where,
+    called,
     logs_of,
     name_of,
     than,
     who,
 )
+from natex.sweep.local import MIN_SIDE
 from natex.sweep.nearest import LONGEST, steps_of
 from natex.words import apart, capitalized
 
@@ -45,8 +47,9 @@ TOLD = ("its", "rd", "within", "did")  # designs with rows before and after, or 
 
 def _rows(table: ColumnTable, t: Test, units: bool = False) -> tuple[np.ndarray, ...]:
     """Place and outcome of the rows that changed: all, or those of the group. With ``units`` also
-    whose they are, if the table follows several units; else all are of one."""
-    part = part_of(table, t)
+    whose they are, if the table follows several units; else all are of one. Those of one launch
+    may count for less in the test, but here they are what everybody finds in the table."""
+    part = part_of(table, t, events=False)
     x, y = part[t.running].values, part[t.target].values
     ok = np.isfinite(x) & np.isfinite(y)
     if t.group is not None:
@@ -235,6 +238,31 @@ def in_counts(table: ColumnTable, f: Finding) -> None:
         f.add(Check("there before", False, f"no row of the table has {v.key} before that: "
                     "something new came out, or was entered for the first time. That is no effect "
                     "on what was there", decisive=True))
+
+
+def in_few_rows(table: ColumnTable, f: Finding) -> None:
+    """How many rows carry a change of a group that ended again, if they are few. Of one launch or
+    two, all is known but whether the next one would have been like that as well."""
+    t, count = f.test, f.evidence.get("carried")  # as many as they count for
+    if count is None or count >= 3 * MIN_SIDE:
+        return
+    x = _rows(table, t)[0]
+    there, mine = int(((x >= t.cutoff) & (x < t.end)).sum()), (
+        f"{table.rows_are} with {called(table[t.group])}")
+    _say(f, f"There are {there} {mine} at that time.")
+    if count < MIN_SIDE:
+        f.add(Check("enough rows", None, f"only {there} {mine} at that time" if there == count else
+                    f"the {there} {mine} at that time count as {count}", needed=True))
+
+
+def or_smooth(f: Finding) -> None:
+    """A jump that a steep curve describes almost as well is told with that, not only in the list
+    of checks: "just before" and "just after" promise more than is known."""
+    t = f.test
+    if t.kind == "jump" and "climb" not in f.evidence and any(
+            c.name == "sharp" and c.passed is False for c in f.checks):
+        _say(f, "A steep but smooth curve describes this almost as well" + (
+            ", so it may have taken a while." if t.design in ("its", "did") else "."))
 
 
 def in_the_table(table: ColumnTable, f: Finding) -> None:

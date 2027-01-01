@@ -7,8 +7,8 @@ time of their own. In the shops the change also ends again after 45 days. One se
 which every day takes after the day before (an autocorrelation of 0.6), with a change that lasts or
 ends after 90 days. And cutoffs along what is measured: a score, ages in years, amounts that are
 written with two digits, such amounts in papers with several rows that are alike, and incomes with
-a few far out. Counted are the tables in which the change is clear (p at most 0.01), for the others
-get no place.
+a few far out; last, a score from which on there are more rows. Counted are the tables in which the
+change is clear (p at most 0.01), for the others get no place.
 Usage: uv run python benchmarks/run_date_coverage.py [tables per kind, default 100] [design]
 """
 
@@ -20,7 +20,7 @@ import pandas as pd
 from scipy.signal import lfilter
 
 from natex.sweep.columns import build_table
-from natex.sweep.designs import Job, run_job
+from natex.sweep.designs import ROWS, Job, run_job
 from natex.sweep.runner import _in_units
 
 KINDS = {  # design, kind of change, first time or value with the change, its size
@@ -39,11 +39,16 @@ KINDS = {  # design, kind of change, first time or value with the change, its si
     "an amount of 60 million or more, 400 rows": ("rd", "jump", 6e7, 1.5),
     "the same, in 130 papers with rows that are alike": ("rd", "jump", 6e7, 1.5),
     "an income of 30,000 or more, 800 rows": ("rd", "jump", 3e4, 0.8),
+    "1.6 times as many rows from 57.3 on, 2,000 rows": ("density", "jump", 57.3, 1.6),
 }
 
 
 def measured(name: str, rng: np.random.Generator) -> pd.DataFrame:
-    _, _, since, size = KINDS[name]
+    design, _, since, size = KINDS[name]
+    if design == "density":
+        low = rng.random(2000) < since / (since + (100 - since) * size)
+        x = np.where(low, rng.uniform(0, since, 2000), rng.uniform(since, 100, 2000))
+        return pd.DataFrame({"place": x})
     if since == 57.3:
         x = rng.uniform(0, 100, 600)
         y = 0.01 * x + rng.normal(0, 1, x.size)
@@ -65,7 +70,7 @@ def measured(name: str, rng: np.random.Generator) -> pd.DataFrame:
 
 def table(name: str, rng: np.random.Generator) -> pd.DataFrame:
     design, kind, since, size = KINDS[name]
-    if design == "rd":
+    if design in ("rd", "density"):
         return measured(name, rng)
     if "such" in name or "carries on" in name:
         t = np.arange(900)
@@ -93,8 +98,9 @@ def one(job: tuple[str, int]) -> tuple | None:
     name, seed = job
     design, kind, since, _ = KINDS[name]
     rng = np.random.default_rng([seed, list(KINDS).index(name)])
-    along = "place" if design == "rd" else "time"
-    asked = Job(design, along, ("y",), group="own" if design == "did" else None, only=(kind,))
+    along, target = "time" if design in ("its", "did") else "place", (
+        ROWS if design == "density" else "y")
+    asked = Job(design, along, (target,), group="own" if design == "did" else None, only=(kind,))
     built = build_table(table(name, rng))
     found = [t for t in run_job(built, asked, rng, replicas=99)
              if t.kind == kind and t.p_value <= 0.01]

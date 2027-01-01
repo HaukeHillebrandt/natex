@@ -782,6 +782,28 @@ def test_what_rests_on_a_few_rows_is_not_strong_and_says_so(rows, strong):
         assert few[0].detail == "only 4 visits with kind = picture at that time"
 
 
+def test_rows_of_a_few_launches_are_told_as_rows_and_count_as_launches():
+    """Thirty models of five launches, all alike: "there are 5 models" was wrong, and that thirty
+    speak for the change would be as wrong."""
+    rng, n = np.random.default_rng(1), 170
+    day, size = np.sort(rng.integers(0, 1400, n)), rng.integers(1, 8, n)
+    kind = rng.choice(["text", "picture"], n, p=[0.6, 0.4])
+    firm = np.where((rng.random(n) < 0.06) & (kind == "text"), "G", rng.choice(list("ABCDEF"), n))
+    usual = np.flatnonzero(~((day >= 690) & (day < 724) & (kind == "picture")))
+    k = np.repeat(usual, size[usual])
+    frame = pd.DataFrame({"day": np.r_[day[k], np.repeat(700 + 6 * np.arange(5), 6)],
+                          "kind": np.r_[kind[k], ["picture"] * 30],
+                          "firm": np.r_[firm[k], ["G"] * 30]})
+    date = pd.Timestamp("2021-01-01") + pd.to_timedelta(frame.pop("day"), unit="D")
+    f = _finding(frame.assign(date=date.dt.strftime("%Y-%m-%d")), "did", "firm = G",
+                 "kind = picture")
+    assert f.test.p_value < 0.001
+    assert "There are 30 visits with kind = picture at that time." in f.sentence
+    assert _check(f, "enough rows").detail == (
+        "the 30 visits with kind = picture at that time count as 5")
+    assert f.grade != "strong"
+
+
 def test_a_finding_about_the_number_of_rows():
     df = _visits(during=("2019-09-01", "2019-10-01"), rush=2.5)
     f = _finding(df, "arrivals", ROWS)

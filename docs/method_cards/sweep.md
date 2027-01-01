@@ -810,7 +810,7 @@ discoveries they would make the other designs less careful.
 | the other edge | where the second condition ends, the change does not turn back. Stays open if too few rows show it, or if a corner that no column records fades out there instead of stopping | rules with two conditions, corners |
 | same days without it | these days are unusual in years without the feast too: by more than half of the effect, or for numbers of rows by more than 1.4 times | `feast` |
 | year after year | the years that go the other way count for more than a third of the others, or most of the effect is gone without one year | `feast` |
-| no single day | at a feast: the size depends on a few days with very many rows. For a temporary change: most of it is gone without the day that has the most rows, although other periods have rows on several days. All sizes of a new model and all tables of one paper are one event. Decides on its own | `feast` (numbers of rows), temporary changes |
+| no single day | at a feast: the size depends on a few days with very many rows. For a temporary change: most of it is gone without the day that has the most rows, although other periods have rows on several days. For a jump: most of it is gone without one of the days that brought three rows or more, such as three models of one paper right after the date. All sizes of a new model and all tables of one paper are one event. Decides on its own | `feast` (numbers of rows), temporary changes, jumps in `its` and `did` where every row is an event |
 | not only a season | next to the time around it there is no change, only the lack of what other years have at that time: a summer without the usual peak. Then four other years or more have to be known, and alike. Decides on its own | temporary changes, where a season was taken out |
 | held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits). Rows that lie where the first half has none, right beside the change, count on neither side. Decides on its own at a place that only the search has found, but not where somebody named the place or a rule explains it. Stays open if there are too few independent rows to split; a corner that no column records fails then, because twenty people under four contracts are only four cases | `rd`, `within`, `its`, `did`, `exposure`, `trial` |
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
@@ -831,7 +831,7 @@ discoveries they would make the other designs less careful.
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
 | possible levels | one of the two levels is a share below 0% or above 100%, and more than a fifth of the change lies there (a straight line may end a little beyond) | shares and percentages |
-| enough rows | never fails, and is listed where the group has fewer than ten rows during a temporary change: four models of one launch are "100% instead of 0%". Never strong then. Below thirty the sentence says how many there are | temporary changes in `did`, where rows do not depend on each other |
+| enough rows | never fails, and is listed where the group has fewer than ten rows during a temporary change: four models of one launch are "100% instead of 0%". Never strong then. Rows of one launch that are alike count together. Below thirty the sentence says how many there are | temporary changes in `did`, where rows do not depend on each other |
 | same start | next to units that started at the same level most of the change is gone (60% or more, and the interval includes zero): who is low or high by chance comes back by itself. Open if only the interval includes zero. Decides on its own | `waves`, where units are seen twice, and `did` where the units decide and only one period lies before the date |
 | parallel before | the gap to the others already changed course before; for `policy`, `dose`, or where no drift had to be modelled, any drift counts. Cannot be run for `waves`, and stays open where too few earlier periods show a drift: nothing is strong then | `did`, `exposure`, `policy`, `dose` |
 | no wave | a smooth course that goes up and down describes the slopes as well as the jump does, or nearly: there are good and bad times for those with much of the amount | jumps in `exposure` |
@@ -962,19 +962,37 @@ interval twice as wide as it had to be, and zero lay inside.
 almost as well (Hansen 2000). Where one bin of the search holds several days, the place is sought
 once more day by day. Rows of one day count through their average: that shops differ from each
 other says nothing about when they all changed. In a panel every day is compared with the others on
-that day, so the weather that moves all of them does not blur the date either.
-`benchmarks/run_date_coverage.py` asks about one outcome that changes at an unknown date:
+that day, so the weather that moves all of them does not blur the date either. Where a day takes
+after the day before, a hundred days say less than a hundred numbers of their own: their scatter
+counts (1 + r) / (1 − r) times, with r the correlation of what is left from one day to the next. And
+single days do not show every doubt. The bins were fitted together with a curve and with the scatter
+of the comparison group, so where they leave room for places further away, these belong to the
+interval as well. The same holds for the start of a change that ends again, for a cutoff along a
+measured column, and for one in the number of rows. `benchmarks/run_date_coverage.py` asks about one
+outcome that changes at an unknown place:
 
-| Table | Change is clear | The interval holds the date | Its median width |
+| Table | Change is clear | The interval holds the place | Its median width |
 |---|---|---|---|
 | seven of 30 towns jump, 22 years | 197 of 200 | 100% | 1 year |
 | all 30 towns jump, 22 years | 170 of 200 | 100% | 1 year |
 | new people every year, a third of them jump | 136 of 200 | 99% | 2 years |
-| four of 12 shops jump, 300 days with weather | 200 of 200 | 99% | 4 days |
+| four of 12 shops jump, 300 days with weather | 200 of 200 | 100% | 5 days |
 | all 12 shops jump, 300 days | 200 of 200 | 100% | 2 days |
-| customers with a time of their own, a third jump | 184 of 200 | 93% | 9.5 days |
+| customers with a time of their own, a third jump | 184 of 200 | 95% | 11 days |
 | four of 12 shops change for 45 days | 143 of 200 | 99% | 4 days |
 | all 12 shops change for 45 days | 199 of 200 | 100% | 1 day |
+| a series that carries on, 900 days | 169 of 200 | 97% | 40 days |
+| such a series changes for 90 days | 82 of 200 | 96% | 17 days |
+| a score of 57.3 or more, 600 rows | 184 of 200 | 99% | 4 points |
+| 65 years or older, 2,000 rows | 162 of 200 | 99% | 2 years |
+| an amount of 60 million or more, 400 rows | 200 of 200 | 100% | 9 million |
+| the same, in 130 papers with rows that are alike | 196 of 200 | 99% | 10 million |
+| an income of 30,000 or more, 800 rows | 183 of 200 | 98% | 3,900 |
+| 1.6 times as many rows from 57.3 on, 2,000 rows | 188 of 200 | 92% | 3.3 points |
+
+In the series of 900 days the correlation from one day to the next is 0.6. Where a series hardly
+forgets, the range is still too narrow: with 0.8 the same change was clear in only 18 of 100 tables,
+and in 72% of these the interval held the day.
 
 Along an amount the slopes are measured in the same way. Where units keep their amount, what
 differs from one period to the next is not all: a county that lost its mine and never recovered
@@ -989,11 +1007,13 @@ that were not used to find it.
 For a series the averages of the three values on each side stand beside it, and elsewhere those of
 the 20 nearest rows if they lie far from the lines. Where the interval of the size includes no
 change, the two levels are left out. A share comes with its counts ("0 of 38 rows before and 8 of
-11 in the 12 months after"). Where one side has none of them, or all, the finding says what begins
-or ends there, from its first or last row on, and no jump. If no row lies near the date, or if the
-date hangs on the rows of one day, both ends are named between which the change lies. If a series
-goes back later and most of its jump is gone, the sentence says by when. Breaks of one series next
-to each other are told once (`beside.py`, `nearest.py`, `lasts.py`, `story.py`).
+11 in the 12 months after"). These are the rows of the table, also where rows of one launch count
+together. Where one side has none of them, or all, the finding says what begins or ends there, from
+its first or last row on, and no jump. If no row lies near the date, or if the date hangs on the
+rows of one day, both ends are named between which the change lies. Where a steep but smooth curve
+describes the data almost as well, the sentence says that the change may have taken a while. If a
+series goes back later and most of its jump is gone, the sentence says by when. Breaks of one
+series next to each other are told once (`beside.py`, `nearest.py`, `lasts.py`, `story.py`).
 
 **In the files.** `findings.json` has every finding with its numbers. `effect.scale` names their
 scale; `effect.levels` and `effect.percent` give them as rows, dollars or percent. `test.counts`

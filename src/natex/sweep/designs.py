@@ -1352,10 +1352,11 @@ def _told(job: Job, target: str, t: BreakTest, **kw) -> list[Test]:
     return out
 
 
-def part_of(table: ColumnTable, t: Job | Test) -> ColumnTable:
+def part_of(table: ColumnTable, t: Job | Test, events: bool = True) -> ColumnTable:
     """The rows that count for a question: those up to the next break of the same series, without
     the values during something that ended again. Rows that are counted, not averaged, are left
-    aside period by period (see ``periods_of``)."""
+    aside period by period (see ``periods_of``). Rows of one event count for less than one each, by
+    an average of them; without ``events`` all are there as they stand in the table."""
     if t.design in ("density", "arrivals"):
         return table
     targets = t.targets if isinstance(t, Job) else (t.target,)
@@ -1369,7 +1370,7 @@ def part_of(table: ColumnTable, t: Job | Test) -> ColumnTable:
     along = [t.running] if t.design in ("its", "did", "subset", "feast") else [] if (
         t.design != "waves" or table.pairs is not None) else [
         v.key for v in table.of_kind("time") if v.transform == "date"][:1]
-    for key in along:  # rows of one launch are one event
+    for key in along if events else []:  # rows of one launch are one event
         table = by_event(table, key, targets, None if t.design == "subset" else t.group,
                          t.unit if t.design == "subset" else None)
     return table

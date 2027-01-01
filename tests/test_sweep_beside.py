@@ -56,6 +56,30 @@ def test_a_share_stands_beside_the_rows_that_it_counts():
         assert abs(a - k) <= 2 and abs(b - n) <= 3  # a day more or less at the ends
 
 
+def _in_lots(seed, before, after, n=260):
+    """Launches of one to seven chips, all open or none."""
+    rng = np.random.default_rng(seed)
+    day, size = np.sort(rng.choice(3000, n, replace=False)), rng.integers(1, 8, n)
+    opened, k = rng.random(n) < np.where(day < 1500, before, after), np.repeat(np.arange(n), size)
+    return pd.DataFrame({"date": _dates(day[k]), "open": np.where(opened[k], "yes", "no"),
+                         "price": rng.normal(100, 20, k.size)})
+
+
+def test_rows_of_one_launch_are_counted_as_they_stand_in_the_table():
+    """Chips of one launch are alike, so they count for less in the test. The sentence speaks of
+    the table, though, and it said 20 of 31 rows where anybody finds 38 of 42."""
+    df = _in_lots(4, 0.85, 0.3)
+    f = _found(df, "its", "open")
+    assert f"the {len(df):,} rows with a value count as 260." in f.sentence
+    said = re.search(r"In the table that is (\d+) of (\d+) rows in the 3 months before and (\d+) of "
+                     r"(\d+) in the 3 months after\.", f.sentence)
+    away = build_table(df)["date"].values - f.test.cutoff
+    opened = df.open.to_numpy() == "yes"
+    sides = (away < 0) & (away > -0.25), (away >= 0) & (away < 0.25)
+    assert [int(q) for q in said.groups()] == [
+        int(n) for side in sides for n in (opened[side].sum(), side.sum())]
+
+
 def test_what_nobody_had_before_begins_and_does_not_jump():
     df = _chips(0.0, 0.7)
     f = _found(df, "its", "open")
@@ -299,3 +323,40 @@ def test_rows_beside_a_cutoff_are_told_where_they_lie_far_from_the_lines():
                      r"just above (\S+)\.", f.sentence)
     near = [df.pay[df.score < f.test.cutoff].tail(20), df.pay[df.score >= f.test.cutoff].head(20)]
     assert [float(q) for q in said.groups()] == pytest.approx([q.mean() for q in near], abs=0.06)
+
+
+def _runs(seed, step=0.0, one_day=0.0):
+    """The computing power of 120 models, as powers of ten: it grows by 0.6 a year and scatters by
+    one. From the middle on it is ``step`` higher, or only for the four models of one paper."""
+    rng = np.random.default_rng(seed)
+    day = np.sort(np.r_[rng.integers(0, 2200, 120), [1100] * 4])
+    flops = 18 + 0.6 * day / 365 + rng.normal(0, 1, day.size) + step * (day >= 1100)
+    return pd.DataFrame({"date": _dates(day), "flops": 10 ** (flops + one_day * (day == 1100)),
+                         "maker": rng.choice(list("abcd"), day.size)})
+
+
+def _single(f):
+    return [(c.passed, c.detail) for c in f.checks if c.name == "no single day"]
+
+
+def test_a_jump_that_hangs_on_one_day_is_no_change():
+    """Three giant models of one paper, on the first day after the cut, were a jump of computing
+    power to 29 times as much, and moderate. One day later most of it was gone."""
+    at = 2017 + 3.5 / 365  # the night before
+    for seed in range(3):
+        f = _found(_runs(seed, one_day=4), "its", "flops", at=at)
+        assert f.grade == "weak" and _single(f) == [(False, "mostly gone without the 4 rows of 2017-01-05: this may be "
+                               "one event that fills many rows")]
+        f = _found(_runs(seed, step=2), "its", "flops", at=at)
+        assert _single(f) == [(True, "remains without any one day with 3 rows or more")]
+        assert f.grade != "weak"
+
+
+def test_a_jump_that_may_have_been_a_steep_climb_says_so():
+    """The sentence told of "just before" and "just after", and only the list of checks that a
+    smooth curve would do as well."""
+    told = "A steep but smooth curve describes this almost as well, so it may have taken a while."
+    for after, smooth in ((0.0, False), (0.3, True)):
+        f = _found(_chips(0.8, after), "its", "open")
+        assert next(c.passed for c in f.checks if c.name == "sharp") is not smooth
+        assert (told in f.sentence) is smooth

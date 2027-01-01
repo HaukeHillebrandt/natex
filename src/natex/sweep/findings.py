@@ -68,6 +68,7 @@ from natex.sweep.designs import (
 from natex.sweep.did import (
     BESIDE,
     AdoptionEffect,
+    GroupEffect,
     GroupSeries,
     adoption_effect,
     from_the_same_start,
@@ -83,6 +84,7 @@ from natex.sweep.feasts import FEASTS, Moved, around, calendars, course, days_of
 from natex.sweep.labels import adds_up, in_words, moved, periods, plain
 from natex.sweep.local import (
     ITSELF,
+    QUICK,
     LeaveOut,
     LocalFit,
     Placebo,
@@ -90,6 +92,7 @@ from natex.sweep.local import (
     halves,
     held_out_check,
     leave_one_group_out,
+    local_effect,
     local_fit,
     measure,
     placebo_cutoffs,
@@ -128,6 +131,7 @@ KEPT, FILLED = "table kept alike", "the world, not the table"
 SAME_NUMBER, SISTERS = "same number of rows", "other tables"
 CALM, ONE_GROUP, MIX, POSSIBLE = ("others stay calm", "no single group", "mix of rows",
                                   "possible levels")
+ONE_DAY, SEVERAL = "no single day", 3  # rows of one day
 LISTED = "who is listed"  # see :mod:`natex.sweep.listed`
 HALVES = "held-out halves"
 BEGINS = "inside the table"
@@ -1143,26 +1147,56 @@ def _held_out(share: float, k: int, effect: float) -> Check:
     )
 
 
-def _one_group(result: LeaveOut, size=None) -> Check:
+def _by_chance(result: LeaveOut, size: LocalFit | GroupEffect) -> bool:
+    """Is so much of the estimate ``size`` gone because so many rows are? Without a part p of the
+    rows it moves by about its error times the root of p / (1 - p), whoever was in that part."""
+    p = result.share
+    return A_QUARTER < p < 1 and (
+        abs(size.estimate - result.smallest) < 2 * size.se * np.sqrt(p / (1 - p)))
+
+
+def _one_group(result: LeaveOut, size: LocalFit | GroupEffect | None = None) -> Check:
     """Chance halves an effect without half of the rows, but hardly ever without a quarter of them:
     then only that group changed, and the story is about the others or about everybody by mistake.
-
-    ``size`` is the estimate with all rows, and its error. Without a part p of the rows it moves by
-    about the error times the root of p / (1 - p), whoever was in that part."""
+    ``size`` is the estimate with all rows, and its error."""
     who = "" if result.worst is None else f"{result.worst[0]} = {result.worst[1]}"
     if result.n_checked and np.isnan(result.smallest):
         return Check(ONE_GROUP, False, f"nothing is left to compare with without {who}")
-    p = result.share
-    if size is not None and not result.stable and A_QUARTER < p < 1 and (
-            abs(size.estimate - result.smallest) < 2 * size.se * np.sqrt(p / (1 - p))):
-        return Check(ONE_GROUP, None, f"mostly gone without {who}, but that is {p:.0%} of the "
-                     "rows: chance can do as much")
+    if size is not None and not result.stable and _by_chance(result, size):
+        return Check(ONE_GROUP, None, f"mostly gone without {who}, but that is {result.share:.0%} "
+                     "of the rows: chance can do as much")
     return replace(_verdict(
         ONE_GROUP, result.smallest if result.n_checked else None, result.stable,
         f"remains without any one of {result.n_checked} groups",
         f"mostly gone without {who}",
         "only one group to compare with" if who else "no categories to leave out",
     ), decisive=result.share <= A_QUARTER)
+
+
+def _one_day(table: ColumnTable, t: Test, near: np.ndarray, size: LocalFit | GroupEffect,
+             effect: Callable[[np.ndarray], float]) -> list[Check]:
+    """Does a jump hang on one day on which several rows came at once, such as the three models of
+    one paper? What lasts is still there without that day. Asked where every row is something that
+    happened. ``near`` are the rows around the jump, and ``effect(keep)`` measures it with some of
+    them."""
+    day, rows = days_of(table[t.running], few=True), table.rows_are
+    if t.kind != "jump" or day is None or table.panel or table.series or table.cells:
+        return []
+    days, n = np.unique(day[near], return_counts=True)
+    large = np.argsort(-n, kind="stable")[: int(np.clip(QUICK / near.size, 8, 200))]
+    large, whole = large[n[large] >= SEVERAL], effect(np.ones(day.size, dtype=bool))
+    left = np.array([_over(effect(day != d), whole) for d in days[large]])
+    if not np.isfinite(left).any():
+        return []
+    k = int(np.nanargmin(left))
+    without = LeaveOut(left[k] * whole, None, left[k] > 0.4, left.size, n[large[k]] / near.sum())
+    if without.stable or _by_chance(without, size):
+        return [Check(ONE_DAY, True, f"remains without any one day with {SEVERAL} {rows} or more",
+                      decisive=True)]
+    return [Check(ONE_DAY, False, (
+        f"mostly gone without the {n[large[k]]} {rows} of "
+        f"{np.datetime64(int(days[large[k]]), 'D')}: this may be one event that fills many rows"),
+        decisive=True)]
 
 
 def _against(table: ColumnTable, g: Variable) -> np.ndarray | None:
@@ -1302,7 +1336,7 @@ def examine(
         _same_number(table, found, rng.spawn(1)[0])
     for check in _possible(table, found) if test.clear else ():
         found.add(check)
-    from natex.sweep.beside import in_between, in_counts, in_the_table
+    from natex.sweep.beside import in_between, in_counts, in_few_rows, in_the_table, or_smooth
     from natex.sweep.lasts import gone_again
 
     gone = gone_again(table, found) if test.clear else ""
@@ -1310,6 +1344,9 @@ def examine(
         in_between(table, found)
         in_the_table(table, found)
     in_counts(table, found)
+    in_few_rows(table, found)
+    if test.clear:
+        or_smooth(found)
     found.effect = _on_a_scale(table, found)
     found.sentence += _left_aside(table, found, rule) + gone
     part = part_of(table, test)
@@ -1524,6 +1561,8 @@ def _along(
         checks.append(in_most_groups(r, each, fit.estimate))
         others.setdefault(r.by, r.groups())
     checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others), fit))
+    checks += _one_day(table, t, near, fit, lambda keep: local_effect(
+        x[keep], y[keep], c, t.kind, h)) if timed else []
     raw, kept = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan)), {}
     if timed:
         kept = {k: _over(with_categories(x, y, c, t.kind, h, a), raw) for k, a in others.items()
@@ -1945,6 +1984,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         _held_out(held.confirmed, held.n_halves, held.effect),
         _one_group(drop, gap), _size(gap.ci),
         *_in_percent(v, gap.estimate, in_logs),
+        *_one_day(table, t, everyone & (flag == 1), gap, effect),
     ]
     treated, after = sides.group, s.start >= c
     right = treated.right

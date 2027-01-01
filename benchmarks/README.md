@@ -148,9 +148,10 @@ one CPU for 100 series of each of the 640 settings.
 uv run python benchmarks/run_interval_coverage.py 100
 ```
 
-`run_date_coverage.py` asks the same of dates: a change at a date that nobody names, in panels of
-towns and shops, among new people every year and among customers that come at any time. About ten
-minutes of one CPU for 200 tables of each of the eight kinds.
+`run_date_coverage.py` asks the same of the place of a change that nobody names: dates in panels of
+towns and shops, among new people every year, among customers that come at any time and in a series
+that carries on from day to day, and cutoffs along a score, an age and an amount, or in the number
+of rows. About twelve minutes of one CPU for 200 tables of each of the 16 kinds.
 
 ```sh
 uv run python benchmarks/run_date_coverage.py 200

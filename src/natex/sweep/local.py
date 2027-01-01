@@ -578,12 +578,14 @@ def leave_one_group_out(
 ) -> LeaveOut:
     """Drop each large category in turn: does one group carry the whole effect?"""
 
-    def effect(keep: np.ndarray) -> float:
-        fit = _estimate(x[keep], y[keep], c, kind, h, 1)
-        return float("nan") if fit is None else float(fit[0])
-
     near = np.isfinite(x) & np.isfinite(y) & (np.abs(x - c) < h)
-    return drop_groups(effect, near, categories)
+    return drop_groups(lambda keep: local_effect(x[keep], y[keep], c, kind, h), near, categories)
+
+
+def local_effect(x: np.ndarray, y: np.ndarray, c: float, kind: str, h: float) -> float:
+    """The size of a jump or bend at ``c`` by straight lines within ``h``; NaN without rows."""
+    fit = _estimate(x, y, c, kind, h, 1)
+    return float("nan") if fit is None else float(fit[0])
 
 
 def drop_groups(effect, near: np.ndarray, categories: dict[str, np.ndarray]) -> LeaveOut:

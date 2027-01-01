@@ -49,6 +49,10 @@ does not know at all.
 | See two kinds of rows behind one average | The speed of AI chips "jumps" because the slow kind leaves the list |
 | Ask whether a label changed its company | "Speech" models sold through an interface were chat models that can also hear |
 | Count launches, not rows, when one firm's share is compared | Two launches made Google DeepMind the only maker for two weeks |
+| Tell the change also without the two rows near the break that matter most, and next to a column with the same unit that moves with it | The base clock of chips rose by 49 percent in spring 2016, by 32 without two boards that carry two slow chips each, and the boost clock by 26 |
+| Name the one maker that nearly all rows come from, and a column that switches completely at the same date | All chips around that date were NVIDIA's, and all later ones were made in a finer process |
+| Look at the end of a temporary change as at its start: was the table kept alike when it went back? | The share of language models fell for ten months and came back when the list stopped taking in picture and video models without a compute figure |
+| Move the largest rows after a break back by some months, where the date is that of a paper or an entry | The compute for training "jumps" in September 2019. Five of the systems had been shown weeks or months before their papers, and by those days hardly any jump is left |
 | Hold out whole families of rows together | A step in training epochs was the upper end of one family of papers with one recipe |
 | Split a rise in rows into units under way and rows per unit | Entries on data centres tripled: twice as many sites, each looked at more often |
 | Know that a column was computed when its rule is not in the table | The type of chip followed from the opening day |

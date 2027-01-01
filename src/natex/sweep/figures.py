@@ -335,11 +335,13 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
     center, mean = b.center, b.mean(y)
     if binary:
         mean = np.clip(mean, 0, 1)  # without its season a share can leave 0 to 1
-    what = f"every dot is one of the {rows}" if np.all(b.count == 1) else (
+    what = f"every dot is one of the {rows}" if np.all(b.count == 1) and not v.rows else (
         f"dots are averages of {rows}")
+    many = f"{x.size:,} {rows}" if not v.rows or others is not None else (
+        f"{v.rows:,} {rows}, counted as {x.size:,}")  # those of one event are alike
     whose = whose if others is None else f" in {others[0]}"
     fig, (ax, side) = canvas(plt, title, textwrap.shorten(
-        f"{method} · {x.size:,} {rows}{whose} · {what}", 130, placeholder=" ..."))
+        f"{method} · {many}{whose} · {what}", 130, placeholder=" ..."))
     place, (first, last) = c if place is None else place, between
     left_x = np.linspace(max(c - h, x.min(), first), place, 50)
     right_x = np.linspace(place, min(c + h, x.max(), last), 50)
@@ -536,8 +538,10 @@ def _draw_did(plt, table, f: Finding):
     t = f.test
     r, v, g = table[t.running], f.evidence["values"], table[t.group]
     s, c = f.evidence["series"], t.cutoff
-    note = (f"{_design(f)} · {int(s.n_treated.sum()):,} {table.rows_are} with {called(g)}, "
-            f"{int(s.n_control.sum()):,} others")
+    own, rest, rows = int(s.n_treated.sum()), int(s.n_control.sum()), table.rows_are
+    many = f"{own:,} {rows} with {called(g)}, {rest:,} others" if not v.rows else (
+        f"{v.rows:,} {rows}, counted as {own:,} with {called(g)} and {rest:,} others")
+    note = f"{_design(f)} · {many}"
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
     base, drift = f.evidence["gap_line"]
     after, jump = s.start >= c, t.kind == "jump"

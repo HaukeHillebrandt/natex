@@ -76,7 +76,7 @@ from natex.sweep.findings import (
     step_name,
     who,
 )
-from natex.sweep.local import ITSELF, MIN_SIDE, HeldOut, drop_groups
+from natex.sweep.local import ITSELF, HeldOut, drop_groups
 from natex.sweep.sides import MOVED, calm
 from natex.sweep.spells import (
     SPELL,
@@ -467,8 +467,6 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         *_not_only_a_season(r, seen, None if v.taken is None else spell_size(course(group_series(
             x, y + v.taken[everyone], flag, split=borders(t, first, end), panel=panel)),
             width=n.width)), _size(n.ci),
-        *([Check("enough rows", None, f"only {there} {rows} with {called(g)} at that time",
-                 needed=True)] if alone and there < MIN_SIDE else ()),
     ]
     level = float(np.average(s.treated[during_it], weights=s.n_treated[during_it]))
     e = Effect(n.estimate, n.se, n.ci, level - n.estimate, level, bandwidth=n.width)
@@ -489,8 +487,6 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         f"imply {told.left}",
         WHAT)
     mine, rest = f"{rows} with {called(g)}", f"other {rows}"
-    if alone and there < 3 * MIN_SIDE:
-        sentence += f" There are {there} {mine} at that time."
     for one, used, these, those in ((1, s.n_treated, mine, rest), (0, s.n_control, rest, mine)):
         here = int((flag == one).sum())
         sentence += _left_out(here - int(used.sum()), here, these, f"there are no {those} from the "
@@ -505,7 +501,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         evidence=seen.evidence | {
             "placebo_groups": rivals, "series": s, "gap_line": n.line, "held_out": held.cutoffs,
             "held_out_effect": held.effect, "parallel": gap.parallel, "values": v,
-            "season": v.season})
+            "season": v.season, "carried": there if alone else None})
 
 
 # ---------------------------------------------------------------------------------------

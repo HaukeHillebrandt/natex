@@ -135,14 +135,14 @@ def starts(feast: Feast, first: int, last: int) -> np.ndarray:
     return np.array([d for y in years for d in feast.of(y) if first <= d <= last], dtype=int)
 
 
-def days_of(v: Variable) -> np.ndarray | None:
+def days_of(v: Variable, few: bool = False) -> np.ndarray | None:
     """The day of every row, counted from 1 January 1970 (NaN unknown); None for a column that
-    knows months or years only."""
+    knows months or years only, and unless ``few`` are enough also for one with few days."""
     if v.kind != "time" or v.transform != "date":
         return None
     day = day_numbers(v.values)
     seen = np.unique(day[np.isfinite(day)])
-    if seen.size < 60 or np.median(np.diff(seen)) > 10:
+    if not few and (seen.size < 60 or np.median(np.diff(seen)) > 10) or not seen.size:
         return None
     dates = seen.astype("datetime64[D]")
     return None if np.mean(dates == dates.astype("datetime64[M]")) > 0.5 else day
