@@ -1,0 +1,133 @@
+"""Who moved: the group, all others, or both? (natex.sweep.sides and what findings say about it)"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from natex.sweep.columns import build_table
+from natex.sweep.designs import Job, run_job
+from natex.sweep.findings import examine
+
+
+def _states(own: float, others: float, *, states: int = 20, years: int = 30, seed: int = 0,
+            noise: float = 1.0, course=lambda u: 0 * u, flat: bool = False) -> pd.DataFrame:
+    """A panel in which S00 changes by ``own`` in 1985 and all others by ``others``."""
+    rng = np.random.default_rng(seed)
+    u = np.arange(years) - years // 2
+    y = 50 + rng.normal(0, noise, (states, years)) + rng.normal(0, 2, states)[:, None] + course(u)
+    y[0] += own * (u >= 0)
+    y[1:] += others * (u >= 0)
+    if flat:
+        y[0] = 50 + rng.normal(0, 0.1, years)
+    return _long(y)
+
+
+def _long(y: np.ndarray) -> pd.DataFrame:
+    states, years = y.shape
+    return pd.DataFrame({"state": np.repeat([f"S{i:02d}" for i in range(states)], years),
+                         "year": np.tile(1985 - years // 2 + np.arange(years), states),
+                         "y": y.ravel()})
+
+
+def _examined(df: pd.DataFrame, target: str = "y", group: str = "state = S00", at: float = 1985.0,
+              running: str = "year", kind: str = "jump"):
+    """What the sweep says about one group at a date that is known, as if it were clear."""
+    table, rng = build_table(df), np.random.default_rng(0)
+    test = next(t for t in run_job(table, Job("did", running, (target,), group=group, at=at), rng,
+                                   replicas=199) if t.kind == kind)
+    assert np.isfinite(test.p_value), test.reason
+    return examine(table, replace(test, q_value=0.001), rng)
+
+
+def _check(f, name: str):
+    return next(c for c in f.checks if c.name == name)
+
+
+def test_only_others_that_do_nothing_are_called_calm():
+    f = _examined(_states(4.0, 0.0))
+    assert f.headline == "A jump in y for state = S00 in 1985, but not for the others"
+    assert _check(f, "others stay calm").passed
+    assert "hardly change" in _check(f, "others stay calm").detail
+
+
+def test_others_that_change_less_are_said_to_change():
+    # an amount that matters from a date on: nearly everybody falls, one county falls most
+    f = _examined(_states(-5.0, -1.8))
+    assert f.headline == "A drop in y for state = S00 in 1985, more than for the others"
+    calm = _check(f, "others stay calm")
+    assert calm.passed and "change as well at that moment, but less (" in calm.detail
+    assert "lower)" in calm.detail
+
+
+def test_others_that_go_the_other_way_are_said_to():
+    f = _examined(_states(2.5, -2.5))
+    assert f.headline == "A jump in y for state = S00 in 1985, and a drop for the others"
+    assert _check(f, "others stay calm").passed is False
+
+
+def test_a_group_that_stays_what_it_is_does_not_drop():
+    f = _examined(_states(0.0, 4.0, noise=0.6, seed=1))
+    assert f.headline == "A jump in y for the others in 1985, but not for state = S00"
+    assert "and not state = S00" in _check(f, "others stay calm").detail
+    assert f.grade != "strong"
+
+
+@pytest.mark.parametrize("seed", [0, 2, 3, 4])
+def test_a_slow_rise_of_the_others_is_no_drop_of_the_group(seed):
+    f = _examined(_states(0.0, 0.0, seed=seed, noise=0.5, flat=True,
+                          course=lambda u: 6 / (1 + np.exp(-u / 5))))
+    assert "drop" not in f.headline and "jump" not in f.headline
+    assert f.headline.startswith("The distance between state = S00 and the others in y changes")
+    calm = _check(f, "others stay calm")
+    assert calm.passed is False and calm.decisive and "may have grown slowly" in calm.detail
+    assert f.grade == "weak"
+
+
+def test_good_and_bad_years_of_all_hide_who_moved():
+    # only the comparison can show the break, and that is what it is for
+    shared = np.random.default_rng(5).normal(0, 3, 30).cumsum()
+    f = _examined(_states(5.0, 0.0, seed=2, course=lambda u: shared))
+    calm = _check(f, "others stay calm")
+    assert "may have grown slowly" not in calm.detail and not calm.decisive
+    assert f.effect.estimate == pytest.approx(5.0, abs=1.2)
+
+
+def _recounted(share: float, seed: int = 0) -> pd.DataFrame:
+    """Many states are counted in another way from 1985 on, and S00 changes most."""
+    rng = np.random.default_rng(seed)
+    y = 50 + rng.normal(0, 0.5, (30, 30)) + rng.normal(0, 2, 30)[:, None]
+    after = np.arange(30) >= 15
+    moved = rng.permutation(np.arange(1, 30))[:round(share * 29)]
+    y[moved] += (rng.choice([-1, 1], moved.size) * rng.uniform(1.5, 3.5, moved.size))[:, None] * after
+    y[0] -= 5 * after
+    return _long(y)
+
+
+def test_a_date_at_which_many_others_jump_up_and_down_is_no_news_of_one():
+    f = _examined(_recounted(0.5))
+    calm = _check(f, "others stay calm")
+    assert calm.passed is False and calm.decisive and f.grade == "weak"
+    assert "of 29 other groups jump at that moment as well, some up and some down" in calm.detail
+    assert "counted in another way" in calm.detail
+    assert "but not for the others" not in f.headline
+
+
+def test_few_others_that_jump_are_no_other_way_of_counting():
+    f = _examined(_recounted(0.07))
+    assert _check(f, "others stay calm").passed
+    assert f.headline == "A drop in y for state = S00 in 1985, compared with the others" or (
+        f.headline == "A drop in y for state = S00 in 1985, but not for the others")
+
+
+def test_one_of_thirty_others_with_as_large_a_change_is_one_too_many():
+    df = _states(3.0, 0.0, states=31, seed=3)
+    late = df["year"] >= 1985
+    df.loc[(df["state"] == "S07") & late, "y"] -= 5.0
+    f = _examined(df)
+    places = _check(f, "placebo groups")
+    assert places.passed is False and "p = 0.065" in places.detail
+    assert "but not for the others" not in f.headline

@@ -89,6 +89,7 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
+from natex.sweep.sides import Restless, Sides, restless, who_moved
 from natex.sweep.spells import SPELL, during
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
 from natex.words import MINUS, any_of, apart, capitalized, format_number, one_of, value_text
@@ -933,8 +934,9 @@ def _placebo(p: float, k: int, what: str, larger: int | None = None, why: str = 
     if larger is None and np.isfinite(p):
         larger = round(p * (k + 1)) - 1
     share = f"{k - larger}" if larger else "all"
+    most = 0.05 if what == "groups" else 0.10
     return _verdict(
-        f"placebo {what}", p, p <= max(0.10, 1.001 / (k + 1)),
+        f"placebo {what}", p, p <= max(most, 1.001 / (k + 1)),
         f"larger than at {share} of {k} other {what} (p = {p:.2g}{why})",
         f"{larger} of {k} other {what} show a change at least as large (p = {p:.2g}{why})",
         f"too few other {what} to compare with",
@@ -1007,6 +1009,31 @@ def _against(table: ColumnTable, g: Variable) -> np.ndarray | None:
     labels[np.isnan(g.values)] = None
     labels[g.values == 1] = ITSELF
     return labels
+
+
+def _stay_calm(w: Sides, many: Restless, whose: str, kind: str, rows: str, size: str) -> Check:
+    """Did the others stay calm? The headline says about them what this check finds."""
+    name, others, story = "others stay calm", f"all other {rows}", w.story
+    change, size = ("change", f" ({size})") if kind == "jump" else ("change course", "")
+    if many.many:
+        down = many.jump - many.up
+        ways = "some up and some down: probably something is counted in another way since then" \
+            if min(many.up, down) >= many.jump / 5 else "so it is not about one group alone"
+        return Check(name, False, f"{many.jump} of {many.of} other groups jump at that moment as "
+                     f"well, {ways}", decisive=True)
+    if story == "neither":
+        return Check(name, False, f"neither {whose} nor {others} {change} abruptly at that moment "
+                     "when one looks at them alone: the distance between them may have grown slowly",
+                     decisive=True)
+    return _verdict(name, w.others.p_value, story not in ("both", "others", "against"), {
+        "group": f"{others} hardly {change} at that moment",
+        "more": f"{others} {change} as well at that moment, but less{size}",
+    }.get(story, f"{others} {change} less at that moment, or not at all"), {
+        "others": f"it is {others} that {change} at that moment{size}, and not {whose}",
+        "against": f"{others} {change} in the other direction at that moment{size}: what one side "
+                   "loses, the other may have got",
+    }.get(story, f"{others} {change} at the same moment{size}: something happened to everybody"),
+        f"too few periods to see what {others} do")
 
 
 def _others(name: str, ratios: dict[str, float], what: str) -> tuple[Check, str | None]:
@@ -1553,8 +1580,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     # a gap that drifted steadily is extended at its own pace: that finds an abrupt change, but
     # the others no longer show what would have happened
     drifting = drift and gap.pretrend_p <= 0.05
-    both = local_fit(s.center, s.control, c, t.kind, weight=s.n_control, rho=t.rho)
-    together = both.p_value <= 0.01 and abs(both.estimate) >= abs(gap.estimate)
+    sides = who_moved(s, c, t.kind, gap.estimate, rng.spawn(1)[0])
+    many = restless(s, x, y, own, ITSELF, c, gap.estimate) if own is not None and (
+        t.kind == "jump") else Restless()
+    both, story = sides.others, sides.story
     common = _change(v, Effect(both.estimate, both.se, both.ci, both.left, both.right))[0]
     where, rows = _where(r, t), table.rows_are
     at = where.partition(" ")[2]
@@ -1570,11 +1599,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                  "too few earlier periods to check the trend"),
         # "but not for the others": the others have to stay calmer than this group
         replace(_placebo(p_space, rivals.size, "groups"), decisive=True),
-        _verdict("others stay calm", both.p_value, not together,
-                 f"all other {rows} change less at that moment, or not at all",
-                 f"all other {rows} change at the same moment"
-                 f"{f' ({common})' if t.kind == 'jump' else ''}: something happened to everybody",
-                 f"too few periods to see what all other {rows} do"),
+        _stay_calm(sides, many, who(g), t.kind, rows, common),
         _sharp(t, r.kind == "time"),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
         _held_out(held.confirmed, held.n_halves, held.effect),
@@ -1588,18 +1613,36 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     e = Effect(gap.estimate, gap.se, gap.ci, right - gap.estimate, right,
                bandwidth=treated.bandwidth)
     the, not_here = _the(v, rows), f"{who(g)} {where}, compared with the others"
+    if story == "group" and (many.many or not np.all(np.abs(rivals) < abs(gap.estimate))):
+        story = "unclear"  # some other group changes by as much
+    beside = {"group": "but not for the others", "more": "more than for the others"}.get(
+        story, "compared with the others")
     if t.kind == "jump":
         told, average = _told(v, e), f"From {at} on, {_average(v, rows)} for {called(g)}"
-        headline = _title(t, f"A {_jump(e, told)} in {the} for {who(g)} {where}, but not for the "
-                          "others", f"jump in {the} for {not_here}")
+        other_way = "drop" if e.estimate > 0 else "jump"
+        headline = _title(t, {
+            "against": f"A {_jump(e, told)} in {the} for {who(g)} {where}, and a {other_way} for "
+                       "the others",
+            "others": f"A {other_way} in {the} for the others {where}, but not for {who(g)}",
+            "neither": f"The distance between {who(g)} and the others in {the} changes {where}",
+        }.get(story, f"A {_jump(e, told)} in {the} for {who(g)} {where}, {beside}"),
+            f"jump in {the} for {not_here}")
         sentence = _answer(
             t, e, told, f"{average} is {told.right} instead of {told.the_left} that all other "
             f"{rows} imply{told.both}.",
             f"{average} is {told.right}, and all other {rows} imply {told.left}", "jump")
     else:
         told, slope = _told_bend(v, r, e), f"After {at} the slope of {the} for {called(g)}"
-        headline = _title(t, f"The trend in {the} for {who(g)} bends {_bend(e)} {where}, but not "
-                          "for the others", f"bend in the trend of {the} for {not_here}")
+        other_way = "downward" if e.estimate > 0 else "upward"
+        headline = _title(t, {
+            "against": f"The trend in {the} bends {_bend(e)} for {who(g)} and {other_way} for the "
+                       f"others {where}",
+            "others": f"The trend in {the} for the others bends {other_way} {where}, but not for "
+                      f"{who(g)}",
+            "neither": f"The distance between {who(g)} and the others in {the} changes its course "
+                       f"{where}",
+        }.get(story, f"The trend in {the} for {who(g)} bends {_bend(e)} {where}, {beside}"),
+            f"bend in the trend of {the} for {not_here}")
         sentence = _answer(
             t, e, told, f"{slope} is {told.right} instead of the {told.left} that all other "
             f"{rows} imply (95% interval {told.interval}).",
@@ -1612,7 +1655,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         sentence += _left_out(here - int(n.sum()), here, these, f"there are no {those} from the same "
                               "period")
     sentence += changed_elsewhere(t)
-    if together and t.clear:
+    if story == "both" and t.clear:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
         headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "
                     f"{who(g)} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
