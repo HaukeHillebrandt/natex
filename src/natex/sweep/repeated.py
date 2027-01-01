@@ -31,16 +31,18 @@ from natex.words import format_number
 CARRIED = "measured again"
 BY_CHANCE = 0.001  # how often as many values that are measured anew would come out the same
 ROUGHER = (125, 25, 5, 2)  # eighths, quarters, halves and fifths: steps that are no power of ten
+DAY = 1 / 365
 
 
-def _rounded_to(y: np.ndarray) -> float:
-    """The step of a scale: one tenth, or one half if so many different values are halves that it
-    is no accident."""
+def _rounded_to(y: np.ndarray, moves: int) -> float:
+    """The step of a scale: one tenth, or one half if the values have moved so often between halves
+    that it is no accident. A price that went from 50 to 75 says nothing of a scale of 25: people
+    like round numbers."""
     step = _step(y)
-    if step == 0:
+    if step == 0 or moves <= LAST:
         return step
     n = np.unique(np.round(y[y != 0] / step))
-    return step * next((k for k in ROUGHER if k ** -float(n.size) <= 0.01 and not (n % k).any()), 1)
+    return step * next((k for k in ROUGHER if k ** -float(moves) <= 0.01 and not (n % k).any()), 1)
 
 
 def readings(y: np.ndarray, top: float | None = None, at: int | None = None) -> np.ndarray | None:
@@ -57,7 +59,7 @@ def readings(y: np.ndarray, top: float | None = None, at: int | None = None) -> 
     usual = np.median(moves) if moves.size else np.ptp(y)
     if 2 * again <= n or usual == 0:
         return None
-    unit = _rounded_to(y)
+    unit = _rounded_to(y, moves.size)
     chance = unit / usual
     if unit >= 1 and y.min() >= 0:  # two counts that are both about 9 are equal in 1 of 11 cases
         chance = max(chance, float(ive(0, 2 * y[1:][asked]).mean()))
@@ -85,6 +87,18 @@ def _different(period: np.ndarray, y: np.ndarray, unit: np.ndarray, side: np.nda
     return len({(k, f"{q:.9g}") for k, q in zip(when, each.to_numpy()[new])})
 
 
+def _follow_each_other(when: np.ndarray) -> bool:
+    """Are these periods, such as quarters of which some are missing, and not the days on which
+    something happened to appear? Then most gaps are one step long, or several whole steps."""
+    gaps = np.diff(when)
+    if not gaps.size:
+        return False
+    steps = gaps / np.median(gaps[gaps < 1.2 * gaps.min()])
+    one = np.abs(gaps / np.median(gaps) - 1) < 0.2
+    whole = np.abs(steps - np.round(steps)) < 0.1  # any two days are whole days apart
+    return bool(one.mean() >= 0.75 or gaps.min() > 2 * DAY and whole.mean() >= 0.75)
+
+
 def counted_once(table: ColumnTable, f: Finding) -> Check | None:
     """Where the numbers of a series are carried on: are there enough of them on both sides of the
     date, or within and beside the time that was different? (A whole number that seldom moves in a
@@ -95,9 +109,7 @@ def counted_once(table: ColumnTable, f: Finding) -> Check | None:
         return None
     v, (x, each, unit) = table[t.target], _rows(table, t, units=True)
     when, row = np.unique(x, return_inverse=True)
-    gaps = np.diff(when)
-    regular = gaps.size > 0 and (np.abs(gaps / np.median(gaps) - 1) < 0.2).mean() >= 0.75
-    if table.panel is None and not regular:
+    if table.panel is None and table.series is None and not _follow_each_other(when):
         return None
     y = _in_the_table(v, np.bincount(row, each) / np.bincount(row))
     at = int(np.searchsorted(when, t.cutoff - 1e-9))
@@ -109,8 +121,9 @@ def counted_once(table: ColumnTable, f: Finding) -> Check | None:
         inside = (when >= t.cutoff - 1e-9) & (when < t.end - 1e-9)
         sides = ((inside, 2, "at that time"), (~inside, LAST + 1, "before and after it"))
     else:
-        wide = f.effect.bandwidth  # unknown where the units are compared, each with itself
-        near = np.abs(when - t.cutoff) < (wide if np.isfinite(wide) else np.inf)
+        # a group is compared with the others in all periods, a series with itself near the date
+        every = not {"series", "adoption"}.isdisjoint(f.evidence)
+        near = np.abs(when - t.cutoff) < (np.inf if every else f.effect.bandwidth)
         before = when < f.evidence.get("climb", (t.cutoff,))[0] - 1e-9
         sides = ((near & before, LAST + 1, "before that date"),
                  (near & (when >= t.cutoff - 1e-9), LAST + 1, "after that date"))
@@ -120,7 +133,7 @@ def counted_once(table: ColumnTable, f: Finding) -> Check | None:
             number, k = format_number(float(y[side][0])), int(side.sum())
             what = (f"there is one number only, {number}" if k == 1 else
                     f"one and the same number, {number}, stands in {k} periods" if n == 1 else
-                    f"only {n} different numbers stand in {k} periods")
+                    f"only {n} numbers stand in {k} periods")
             return Check(CARRIED, False, (
                 f"{where} {what}: most numbers of this series are carried on from one period to "
                 "the next, or set, and each of them counts once"), decisive=True)

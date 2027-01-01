@@ -1987,10 +1987,13 @@ def _in_rows(e: Effect, level: float) -> Effect:
                    right=each * e.right, ci=(each * e.ci[0], each * e.ci[1]))
 
 
-def _inside(x: np.ndarray, t: Test, up: bool, rows: str, unit: np.ndarray | None) -> Check:
+def _inside(x: np.ndarray, t: Test, size: float, rows: str, unit: np.ndarray | None) -> Check:
     """Where hardly any row lies on one side, a list begins or ends: with its own limit for who is
     listed, or with a limit in the world, such as a minimum wage. Only a rule tells them apart.
     Where units are counted, those with a row on that side."""
+    if not np.isfinite(size):
+        return Check(BEGINS, None, "the size of the jump is unknown")
+    up = size > 0
     thin, side = (x < t.cutoff) == up, "below" if up else "above"
     share = float(np.mean(thin if unit is None else np.isin(np.unique(unit), unit[thin])))
     return Check(BEGINS, share > FEW_THERE, f"{share:.0%} of all {rows} lie "
@@ -2061,7 +2064,7 @@ def _count(table: ColumnTable, t: Test, r: Variable, window: float | None = None
     per_step = f"per {step}"
     up = e.estimate > 0
     if t.kind == "jump" and not timed:
-        checks.append(_inside(known, t, up, all_, whose))
+        checks.append(_inside(known, t, e.estimate, all_, whose))
     if t.kind == "jump":
         told = _told(None, e)
         headline = _title(t, f"The number of {of} {'jumps' if up else 'drops'} {where}",

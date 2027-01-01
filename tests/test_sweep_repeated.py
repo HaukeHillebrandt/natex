@@ -38,6 +38,14 @@ def test_a_scale_of_halves_or_quarters_is_as_rough_as_one_of_whole_numbers(unit)
     assert readings(y * unit, None, 9) is None
 
 
+@pytest.mark.parametrize("before, after", [(51, 76), (50, 75), (125, 150), (7.25, 8.5)])
+def test_two_round_prices_are_no_scale_of_round_numbers(before, after):
+    """Whoever sets a price likes round numbers. Two of them do not show that it was measured in
+    steps of 25."""
+    y = np.repeat([before, after], 12).astype(float)
+    assert readings(y, None, 12).sum() == 2
+
+
 def _quarters(**columns) -> pd.DataFrame:
     n = len(next(iter(columns.values())))
     days = pd.date_range("2018-01-01", periods=n, freq="QS").strftime("%Y-%m-%d")
@@ -46,8 +54,8 @@ def _quarters(**columns) -> pd.DataFrame:
 
 @pytest.mark.parametrize("robots, words", [
     ([138] * 7 + [1205] * 7, "before that date one and the same number, 138, stands in 7 periods"),
-    ([40] * 4 + [44] * 4 + [610] * 5 + [655] * 4, "only 2 different numbers stand in"),
-    ([41.5] * 4 + [44.25] * 4 + [610.5] * 5 + [655.75] * 4, "only 2 different numbers stand in"),
+    ([40] * 4 + [44] * 4 + [610] * 5 + [655] * 4, "only 2 numbers stand in"),
+    ([41.5] * 4 + [44.25] * 4 + [610.5] * 5 + [655.75] * 4, "only 2 numbers stand in"),
 ])
 def test_a_step_between_repeated_numbers_is_weak(robots, words):
     r = sweep(_quarters(robots=robots), rng=np.random.default_rng(0), replicas=199)
@@ -76,6 +84,41 @@ def test_what_appears_one_by_one_carries_nothing_on(days, weak):
     r = sweep(df, rng=g, replicas=199)
     assert r.found[0].headline.startswith("A drop in price")
     assert (r.found[0].grade == "weak") is weak
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("gone", ["numbers", "rows"])
+def test_quarters_of_which_some_are_missing_are_quarters(gone, seed):
+    """Two numbers before and two after, and six of the 24 quarters are empty or not listed."""
+    df = _quarters(robots=np.repeat([912.4, 947.1, 2731.9, 2688.3], [7, 5, 6, 6]),
+                   staff=np.round(np.random.default_rng(9).normal(50, 5, 24), 1))
+    empty = np.random.default_rng(seed).choice(24, 6, replace=False)
+    df = df.drop(empty) if gone == "rows" else df.assign(
+        robots=df.robots.mask(df.index.isin(empty)))
+    r = sweep(df, rng=np.random.default_rng(0), replicas=199, targets=["robots"])
+    assert r.found and {f.grade for f in r.found} == {"weak"}
+    assert any(c.name == CARRIED and "only 2 numbers stand in" in c.detail
+               for f in r.found for c in f.checks)
+
+
+def test_a_group_has_the_numbers_of_all_periods_its_change_is_measured_with():
+    """Ten firms over 40 quarters. The robots of one are counted anew about every third quarter:
+    only three of its six numbers before the change lie right beside it."""
+    g, n = np.random.default_rng(6), 40
+
+    def wave():
+        return 6 * np.sin(np.arange(n) / 4) + g.normal(0, 2, n)
+
+    others = [_quarters(robots=np.round(100 + 5 * k + wave(), 1)).assign(firm=f"firm {k}")
+              for k in range(9)]
+    fresh, new = np.where(np.arange(n) < 20, 110, 150) + wave(), g.random(n) < 0.36
+    new[[0, 20]] = True
+    last = np.maximum.accumulate(np.where(new, np.arange(n), 0))
+    df = pd.concat([*others, _quarters(robots=np.round(fresh[last], 1)).assign(firm="Zeta")])
+    best = sweep(df, rng=np.random.default_rng(0), replicas=199, designs=["did"],
+                 groups=["firm = Zeta"]).found[0]
+    said = next(c for c in best.checks if c.name == CARRIED)
+    assert said.passed and "6 of them before that date and 7 after" in said.detail, said
 
 
 def test_one_period_cannot_show_the_same_number_twice():

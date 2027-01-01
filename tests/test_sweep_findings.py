@@ -617,6 +617,7 @@ def test_a_place_right_beside_another_break_is_no_number_and_no_warning():
         warnings.simplefilter("error")
         f = examine(table, test, rng)
     assert np.isnan(f.effect.estimate)
+    assert {c.name: c.passed for c in f.checks}["inside the table"] is None  # unknown, not fine
 
 
 @pytest.mark.parametrize("column, level, said", [
