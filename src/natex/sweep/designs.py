@@ -121,13 +121,14 @@ class Job:
     without: tuple[str, ...] = ()  # units that are known to change at another date (subset)
     barred: tuple[tuple[str, str], ...] = ()  # (column, target): one says something of the other
     end: float | None = None  # with ``at``: a change that ends again, at this first value after it
+    only: tuple[str, ...] = ()  # of the kinds of changes, if not all of them are asked for
 
     @property
     def kinds(self) -> tuple[str, ...]:
         """What is asked. One place that is fixed in advance stands for a change that lasts, and
         two of them for one that ends."""
-        if self.end is not None:
-            return (SPELL,)
+        if self.end is not None or self.only:
+            return self.only or (SPELL,)
         kinds = KINDS_OF.get(self.design, KINDS)
         return kinds if self.at is None else tuple(k for k in kinds if k != SPELL)
 

@@ -183,7 +183,7 @@ def test_a_state_that_leaves_the_others_and_comes_back_has_two_dates():
             and p["corrected_p"] < 0.05}
     assert told["1980"]["ci_low"] < 3 < told["1980"]["ci_high"]
     assert told["1995"]["ci_low"] < -3 < told["1995"]["ci_high"]
-    assert r.key_numbers["n_pairs"] == 16  # eight states, each with a jump and a bend
+    assert r.key_numbers["n_pairs"] == 24  # eight states, each with a jump, a bend and a spell
 
 
 def test_two_states_that_change_together_are_told_together():
@@ -192,7 +192,7 @@ def test_two_states_that_change_together_are_told_together():
         np.isin(unit, (2, 5)) & (year >= 1985))), "did")
     k = r.key_numbers
     assert (r.status, k["group"], k["date"]) == ("credible", "state = Idaho or Utah", "1985")
-    assert k["ci_low"] < 3 < k["ci_high"] and (k["n_treated"], k["n_pairs"]) == (2, 16)
+    assert k["ci_low"] < 3 < k["ci_high"] and (k["n_treated"], k["n_pairs"]) == (2, 24)
 
 
 def test_a_state_that_reacts_differently_to_a_change_for_everybody_is_no_natural_experiment():

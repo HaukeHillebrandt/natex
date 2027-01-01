@@ -48,9 +48,11 @@ from natex.sweep.again import (
     beyond,
     clearest,
     ended_again,
+    hide_each_other,
     in_stretches,
     look_again,
     other_groups,
+    place_of,
     rows_of,
     series_of,
     strays,
@@ -1084,13 +1086,16 @@ def sweep(
     clear = [t for t in clear if not _told_by_a_pile(t, clear)]
     places = [*ruled, *named, *signs]
     fixed = [t for tests in (ruled, named, signs) for t in held(tests)]
+    hidden, without_it = hide_each_other(searched, {series_of(t) for t in (
+        *fixed, *(t for t in clear if t.kind == SPELL))}, ask, opposite, level)
+    clear += hidden
     odd = strays([t for t in (*clear, *places) if t.clear], searched)
     hits = _one_story_per_series([t for t in clear if series_of(t) not in odd], fixed)
     sure = {id(t) for t in fixed}
     now, more, further = look_again(
         [*fixed, *hits], [t for t in places if id(t) not in sure], ask, ROUNDS if search else 0,
         odd.values(), opposite)
-    further += asked_again
+    further += asked_again + without_it
     ruled, named, signs, hits = (
         [u for t in tests for u in [now.get(id(t), t)] if u is not None]
         for tests in (ruled, named, signs, hits))
@@ -1194,6 +1199,7 @@ def sweep(
                     continue
                 e.members = [m for m in e.members if m.target != t.target]
             e.members.append(t)
+    events = _ended_together(events)
 
     events = _who_moved(table, events, rng)
     events, mirrored = _without_mirrors(table, events, rng)
@@ -1224,6 +1230,28 @@ def sweep(
                            ("linked", linked))
                           for t in group])
     return SweepResult(table, tests, findings, events, rel.rules, notes, name, about, two)
+
+
+def _ended_together(events: list[Event]) -> list[Event]:
+    """Without what seemed to last in one column, and ended when another one shows it clearly.
+
+    Asked about those two dates only, the column may say so as well. What somebody named stays."""
+    brief = {(series_of(t), rows_of(t)): t for e in events for t in e.members if t.kind == SPELL}
+
+    def lasts(t: Test) -> bool:
+        o = brief.get((series_of(t), rows_of(t)))
+        return o is None or t.kind == SPELL or o.gain <= t.gain or not (
+            _near_place(t, o.cutoff) or _near_place(t, o.end))
+
+    for e in events:
+        if not (e.rule or e.given):
+            e.members = [t for t in e.members if lasts(t)]
+    return [e for e in events if e.members]
+
+
+def _near_place(t: Test, at: float) -> bool:
+    first, last = place_of(t)
+    return first <= at <= last
 
 
 def _count(n: int, one: str, many: str) -> str:

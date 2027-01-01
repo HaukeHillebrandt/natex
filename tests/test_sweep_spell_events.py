@@ -9,7 +9,15 @@ import pandas as pd
 import pytest
 
 from natex.data.parse import dates_to_decimal_years
-from natex.sweep.again import CLEARER, best_story, ended_again, look_again, strays
+from natex.sweep.again import (
+    CLEARER,
+    best_story,
+    ended_again,
+    hide_each_other,
+    look_again,
+    series_of,
+    strays,
+)
 from natex.sweep.columns import build_table
 from natex.sweep.designs import Job, _series, failed_tests, plan
 from natex.sweep.figures import lead_figure
@@ -134,6 +142,40 @@ def _twice(seed, one, two):
     return pd.concat([first[first.date < "2020-09-01"], second[second.date >= "2020-09-01"]])
 
 
+def test_two_lockdowns_that_are_alike():
+    """Each of them is noise to the other one, so no test of all the time shows either of them."""
+    out = _swept(_twice(8, 9, 9), "its")
+    first = out.tests[(out.tests.stage == "search") & (out.tests.kind == "spell")]
+    assert first.q_value.min() > 0.05
+    a, b = sorted(_told(out), key=lambda f: f.test.cutoff)
+    assert a.headline.endswith(" from 2020-03-16 to 2020-06-02")
+    assert b.headline.endswith(" from 2021-01-09 to 2021-03-10")
+    assert a.test.outside == ((b.test.cutoff, b.test.end),)
+    assert b.test.outside == ((a.test.cutoff, a.test.end),)
+    assert "from 2021-01-09 to 2021-03-10 are left out: what was different then ended again" in (
+        a.sentence)
+    for f in (a, b):
+        assert f.effect.ci[0] < 9 * {"minutes": 1, "cost": 3}[f.test.target] < f.effect.ci[1]
+
+
+def test_bends_in_the_middle_of_two_lockdowns_are_none():
+    """A bend in each of them fits better than nothing, and both were clear. Without the time of
+    the lockdowns nothing bends."""
+    told = _told(_swept(_twice(3, 9, 9), "its"))
+    assert [f.test.kind for f in told] == ["spell", "spell"]
+
+
+def test_three_months_with_more_rows():
+    rng = np.random.default_rng(4)
+    rate = np.full(96, 25.0)
+    rate[[20, 47, 75]] = 60
+    month = np.repeat(pd.date_range("2012-01-01", periods=96, freq="MS"), rng.poisson(rate))
+    df = pd.DataFrame({"filed": month + pd.to_timedelta(rng.integers(0, 28, month.size), "D")})
+    told = sorted(_told(_swept(df, "arrivals")), key=lambda f: f.test.cutoff)
+    assert [f.headline.removeprefix("A temporary rise in the number of visits in ") for f in told
+            ] == ["Sep 2013", "Dec 2015", "Apr 2018"]
+
+
 def test_a_second_lockdown():
     a, b = sorted(_told(_swept(_twice(5, 9, 5), "its")), key=lambda f: f.test.cutoff)
     assert " from 2020-03-" in a.headline and " from 2021-01-" in b.headline
@@ -145,14 +187,15 @@ def test_a_second_lockdown():
 
 def test_one_month_that_stands_out_does_not_hide_what_lasts():
     """Registrations double when a rule is announced, and in the month of its deadline there are
-    ten times as many. Nobody knows how much a month can vary, so the rush is no event here. What
-    lasts is, and the rush must not make it look larger."""
+    eight times as many. The other months say how much a month can vary. What lasts is another
+    event, and the rush must not make it look larger."""
     rng = np.random.default_rng(1)
     level = np.where(np.arange(120) < 60, 200, 500) * np.exp(rng.normal(0, 0.15, 120))
     level[63] = 4000
     df = pd.DataFrame({"month": pd.date_range("2001-01-01", periods=120, freq="MS"),
                        "registered": level.round()})
-    f, = _told(sweep(df, rng=np.random.default_rng(1), replicas=99, rows="months"))
+    f, rush = _told(sweep(df, rng=np.random.default_rng(1), replicas=99, rows="months"))
+    assert rush.headline == "A temporary rise in registered in Apr 2006"
     assert f.test.kind == "jump" and "in Jan 2006" in f.headline
     assert f.sentence.endswith("The values in Apr 2006 are left out: what was different then "
                                "ended again.")
@@ -210,7 +253,7 @@ def test_a_figure_says_what_was_left_out():
 def test_no_average_is_made_of_rows_before_and_after_what_was_left_out():
     """Its dot would lie in the middle of a time from which no row was used."""
     df = _twice(3, 9, 9)
-    f, = _told(out := _swept(df, "its"))
+    f = _told(out := _swept(df, "its"))[0]
     (a, b), = f.test.outside
     assert not [x for x in f.evidence["course"].at if a < x < b]
     table = build_table(df)
@@ -509,3 +552,80 @@ def test_few_rows_say_why(n):
 def test_a_change_that_ends_is_planned_blind_and_without_a_name():
     jobs = plan(build_table(_visits()))
     assert {j.design for j in jobs if "spell" in j.kinds} == {"its", "did", "arrivals"}
+
+
+# ---------------------------------------------------------------------------------------
+# changes that hide each other
+# ---------------------------------------------------------------------------------------
+
+
+class _Series:
+    """Stands for a series with some ``events``, (first value, first value after it) -> how clear
+    each one is, by the number of the others that are still in the data."""
+
+    def __init__(self, events):
+        self.events, self.asked = events, []
+
+    def __call__(self, jobs):
+        out = []
+        for job in jobs:
+            self.asked.append(job.outside)
+            left = [e for e in self.events if e not in job.outside]
+            p = [self.events[e][len(left) - 1] for e in left]
+            best = min(zip(p, left), default=(1.0, (2010.0, 2010.1)))
+            t = replace(_answer("spell", *best[1], p=best[0]), outside=job.outside)
+            out.append([replace(t, q_value=0.5)])  # no single question is clear after the search
+        return out
+
+
+A, B, C = (2012.0, 2012.2), (2015.0, 2015.2), (2018.0, 2018.2)
+ALL_OF_IT = Job("its", "date", ("cost",), only=("spell",))
+
+
+@pytest.mark.parametrize("events, told", [
+    ({A: (1e-5, 0.03), B: (1e-4, 0.04)}, {A: (B,), B: (A,)}),
+    ({A: (1e-5, 0.03, 0.08), B: (1e-5, 0.07, 0.3), C: (1e-4, 0.2, 0.4)},
+     {A: (B, C), B: (A, C), C: (A, B)}),
+    # no third one, and no second one
+    ({A: (1e-5, 1e-3, 0.03), B: (1e-5, 1e-3, 0.04), C: (0.2, 0.3, 0.4)}, {A: (B,), B: (A,)}),
+    ({A: (0.02, 0.03), B: (0.2, 0.3)}, {}),
+    ({A: (0.03,)}, {}),
+    ({A: (1.0, 1.0), B: (1e-5, 1.0)}, {}),  # nothing says that there is anything
+])
+def test_temporary_changes_that_hide_each_other(events, told):
+    ask = _Series(events)
+    first, = ask([ALL_OF_IT])[0]
+    found, _ = hide_each_other([first], set(), ask, lambda *_: False)
+    assert {(t.cutoff, t.end): t.outside for t in found} == told
+    assert len({t.p_value for t in found}) <= 1 and all(t.p_value <= 1e-3 for t in found)
+    assert len(best_story(found)) == len(found)  # they are one story, and each of them is told
+    assert hide_each_other([first], {series_of(first)}, ask, lambda *_: False) == ([], [])
+
+
+def test_one_of_two_that_is_not_clear_without_the_other_one():
+    ask = _Series({A: (0.2, 0.01), B: (1e-5, 0.02)})
+    told, answers = hide_each_other(ask([ALL_OF_IT])[0], set(), ask, lambda *_: False)
+    assert not told and [(t.p_value, t.clear) for t in answers[-2:]] == [(0.2, False)] * 2
+
+
+def test_every_series_counts_in_the_search_for_what_is_hidden():
+    ask = _Series({A: (1e-3, 0.03), B: (1e-3, 0.04)})
+    first, others = ask([ALL_OF_IT])[0], [
+        _answer("spell", *A, target=f"c{k}", p=1.0) for k in range(99)]
+    told, answers = hide_each_other([*first, *others], set(), ask, lambda *_: False)
+    assert not told and [round(t.q_value, 6) for t in answers[-2:]] == [0.1, 0.1]
+    assert ask.asked == [(), (A,), (A, B), (B,)]  # and of those only one is asked for more
+
+
+def test_the_usual_level_between_two_changes_that_hide_each_other():
+    long, between = (2012.0, 2016.0), (2013.0, 2015.0)
+
+    def ask(jobs):
+        return [[replace(_answer("spell", *(long if j.outside else between),
+                                 p=1e-5 if j.outside else 0.03), outside=j.outside, q_value=0.5)]
+                for j in jobs]
+
+    first = ask([ALL_OF_IT])[0]
+    (t,), _ = hide_each_other(first, set(), ask, lambda *_: True)
+    assert ((t.cutoff, t.end), t.outside) == (long, (between,)) and t.clear
+    assert hide_each_other(first, set(), ask, lambda *_: False)[0] == []

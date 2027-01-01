@@ -19,6 +19,10 @@ for a while and then returned (:mod:`natex.sweep.spells`). From there the search
 Breaks that lie so close together that they may be one are told as one. What is left of a change
 that ended, its first days or a level that takes its time to return, is no second one.
 
+Two lockdowns are alike. Each of them is noise to the other one, so neither is clear, and nothing
+says where to look again; or a pair of bends seems to last. So where no change that ended is
+clear, the series is asked without the time of the best one (``hide_each_other``).
+
 A question about several groups is answered by the group that breaks most clearly, and one about
 units that change together by the clearest set of them. Once that is known, the others are asked
 again without it (``other_groups``): each region may have its limit, and a law comes in waves.
@@ -26,17 +30,19 @@ again without it (``other_groups``): each region may have its limit, and a law c
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Container, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from natex.sweep.designs import EVERYWHERE, LEVEL, Job, Test
+from natex.sweep.designs import EVERYWHERE, LEVEL, Job, Test, benjamini_hochberg
+from natex.sweep.spell_events import same_spell
 from natex.sweep.spells import SPELL
 
 AGAIN = ("rd", "within", "its", "did", "density", "arrivals")  # searched along one axis
 ROUNDS = 5  # so often the search goes on between the breaks it has found
 CLEARER = 6.0  # BIC points (20 times as likely) by which another place or shape must win
+MOST_SPELLS = 4  # of one series that hide each other; what happens more often is no event
 APART = 3.5  # periods: two breaks that are nearer are not looked for, as no line fits in between
 Stretch = tuple[float, float]
 Rows = tuple[Stretch | None, tuple[Stretch, ...]]  # which count: ``between`` and ``outside``
@@ -86,7 +92,8 @@ def best_story(hits: list[Test]) -> list[Test]:
     spell = max((t for t in hits if t.kind == SPELL), key=lambda t: t.gain, default=None)
     if spell is None or len(lasting) > 1 and lasting[0].gain > spell.gain + CLEARER:
         return lasting
-    return [spell]
+    return [t for t in hits if t is spell or t.kind == SPELL and (spell.cutoff, spell.end) in
+            t.outside]  # the others hid it, and it hid them
 
 
 def _by_series(tests: Iterable[Test]) -> dict[tuple, list[Test]]:
@@ -336,6 +343,62 @@ def look_again(
     for (t, _), a in zip(again, _asked_there(again, ask)):
         now[id(t)] = a
     return now, [now[id(t)] for _, t in kept if id(t) not in old], answers
+
+
+def hide_each_other(
+    tests: Iterable[Test], settled: Container[tuple], ask: Ask,
+    opposite: Callable[[Test, Test], bool], level: float = LEVEL,
+) -> tuple[list[Test], list[Test]]:
+    """Changes that ended again and hide each other, and all answers on the way there.
+
+    Where the best one is not clear, the series is asked without it, and then without both, as
+    long as another one describes best what is left. Then each of them is asked for without the
+    others. All have to be clear, so the largest p-value counts for all of them. Every series
+    among the ``tests`` is one question, whether it came so far or not. ``settled`` are those in
+    which such a change is clear by now: ``look_again`` goes on from there."""
+    first = {series_of(t): t for t in tests if t.kind == SPELL and t.design in AGAIN
+             and t.label is None and np.isfinite(t.p_value)}
+    chains = {k: [t] for k, t in first.items() if k not in settled and not t.clear
+              and t.p_value < 1}
+    answers: list[Test] = []
+
+    def best(asked: list[tuple[tuple, list[Test]]]) -> list[Test]:
+        """What describes each of these series best without the time of some others."""
+        jobs = [_about(first[k], (None, _time_of(others)), only=(SPELL,)) for k, others in asked]
+        found = [some[0] for some in (ask(jobs) if jobs else ())]
+        answers.extend(found)
+        return found
+
+    grows = list(chains)
+    for _ in range(MOST_SPELLS - 1):
+        asked, grows = grows, []
+        for k, t in zip(asked, best([(k, chains[k]) for k in asked])):
+            near = [o for o in chains[k] if not _back_between(t, o)]
+            if t.p_value < 1 and not near:
+                chains[k].append(t)
+                grows.append(k)
+            elif t.p_value <= LEVEL and len(chains[k]) == 1 and t.cutoff < near[0].cutoff and (
+                    near[0].end < t.end) and opposite(t, near[0]):
+                chains[k] = [t]  # what stood out was the usual level between two changes
+    for some in chains.values():
+        while len(some) > 1 and not some[-1].p_value <= LEVEL:
+            some.pop()
+    chains = {k: some for k, some in chains.items() if len(some) > 1 or some[0] is not first[k]}
+    # the last one was found without the others, and now they are asked for in the same way
+    rest = [(k, i) for k, some in chains.items() for i in range(len(some) - 1)]
+    for (k, i), t in zip(rest, best([(k, chains[k][:i] + chains[k][i + 1:]) for k, i in rest])):
+        chains[k][i] = t if same_spell(t, chains[k][i]) else replace(chains[k][i], p_value=1.0)
+    p = np.array([max((t.p_value for t in chains.get(k, ())), default=1.0) for k in first])
+    q = benjamini_hochberg(p, np.array([t.design for t in first.values()]))
+    out = [replace(t, p_value=float(at), q_value=float(v), level=level, outside=tuple(sorted({
+        *_time_of([o for o in chains[k] if o is not t]),
+        *(s for s in t.outside if t.cutoff < s[0] and s[1] < t.end)})))
+        for k, at, v in zip(first, p, q) for t in chains.get(k, ())]
+    return [t for t in out if t.clear], answers + out
+
+
+def _time_of(spells: Iterable[Test]) -> tuple[Stretch, ...]:
+    return tuple(sorted((t.cutoff, t.end) for t in spells))
 
 
 def other_groups(
