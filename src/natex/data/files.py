@@ -73,7 +73,6 @@ def _below_titles(rows: list[list[str]], size: int, prose: list[bool]) -> int:
     filled = [sum(bool(cell.strip()) for cell in r) for r in rows]
     alone = [n == 1 and bool(r[0].strip()) for r, n in zip(rows, filled, strict=True)]
     told = _with_numbers(rows, size)
-
     units = {c: {_letters(r[c]) for r in rows[len(rows) // 2:] if len(r) >= size} for c in told}
 
     def numbers(i: int) -> list[bool]:

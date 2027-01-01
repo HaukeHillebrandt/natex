@@ -1333,13 +1333,12 @@ def read_value(raw: object, date: bool = False) -> float:
     """
     try:
         value = float(raw)  # type: ignore[arg-type]
-        read = [_coded_dates(np.array([value]))] if date else []
+        when = _coded_dates(np.array([value])) if date else None
     except (TypeError, ValueError):
-        value, cell = np.nan, pd.Series([str(raw)])
-        read = [parse_dates(cell), parse_numbers(cell)]
-        if read == [None, read[1]] and read[1] is not None:
-            value, read = read[1][0] * _times(str(raw)), []
-    value = next((float(x[0]) for x in read if x is not None), value)
+        cell = pd.Series([str(raw)])
+        when, x = parse_dates(cell), parse_numbers(cell)
+        value = np.nan if when is not None or x is None else x[0] * _times(str(raw))
+    value = float(value if when is None else when[0])
     if not np.isfinite(value):
         raise ValueError(f"neither a number nor a date: {raw!r}")
     return value
