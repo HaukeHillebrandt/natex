@@ -567,6 +567,19 @@ def test_an_oblique_boundary_needs_the_search_over_pairs():
         assert np.isnan(cutoff) and where.startswith(("a + ", "b + "))
 
 
+def test_an_oblique_boundary_does_not_depend_on_luck():
+    """Only 20 of the largest neighbourhoods were tried. Whether one of them lay on the boundary
+    was luck, and the same table got p = 1e-12 with one seed and p = .001 with the next."""
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        a, b = rng.multivariate_normal([0, 0], [[1, 0.3], [0.3, 1]], 900).T
+        t = (rng.random(900) < np.where(0.8 * a + 0.6 * b > 0.3, 0.9, 0.1)) * 1.0
+        for luck in range(3):
+            best = search_across([numeric("a", a), numeric("b", b)], t, None,
+                                 np.random.default_rng([seed, luck])).tests[0]
+            assert max(best.p_value, best.p_sharp) < 1e-5
+
+
 def test_firms_cross_a_boundary_in_two_variables_as_well():
     """Averaged over the years, 60 firms were too few to be searched at all."""
     found = 0

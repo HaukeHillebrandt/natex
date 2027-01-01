@@ -56,6 +56,8 @@ SHRINK = 1e-6  # of logistic coefficients, in units of standard deviations
 MOST_ROWS = 5000  # the several-variable search takes a random sample of larger tables, by default
 DIRECTIONS = 12  # per neighbourhood, besides the coordinate axes
 CENTRES = 10  # neighbourhoods that cover a row, on average and per size
+MANY, LARGE = 80, 10_000  # so many of each size, or whether one lies on the boundary is luck;
+FEW = 20  # of those with more than LARGE rows, which take time and memory
 
 
 @dataclass(frozen=True)
@@ -589,7 +591,7 @@ def _neighbourhoods(
     """Neighbourhoods of ``m`` rows. Steps already ``known`` belong to the smooth part of
     each, with a size of their own there, so that they are not found a second time."""
     n, d = z.shape
-    count = min(n, max(int(np.ceil(CENTRES * n / m)), 20))
+    count = min(n, max(int(np.ceil(CENTRES * n / m)), MANY if m <= LARGE else FEW))
     where = np.sort(rng.choice(n, count, replace=False))
     members = NearestNeighbors().fit(z).kneighbors(z[where], m, return_distance=False)
     w = z[members] - z[where][:, None, :]
