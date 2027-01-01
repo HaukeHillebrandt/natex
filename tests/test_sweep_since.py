@@ -96,6 +96,21 @@ def test_what_cannot_be_asked_says_so():
     assert list(dates_of(np.arange(3.0))) == [1, 2] and not dates_of(np.arange(3.0), at=7.0).size
 
 
+@pytest.mark.parametrize("seed", range(4))
+def test_units_that_hardly_ever_change_by_themselves_do_not_stop_the_search(seed):
+    """Five public clinics raise their fee in the same year, and one of the seven others changes its
+    own once. The gap is the same from both sides: what is told is who moved."""
+    g = np.random.default_rng(seed)
+    fee = np.repeat(np.round(30 + g.normal(0, 4, 12), 2)[:, None], 6, axis=1)
+    fee[:5, 3:] += 9
+    fee[5 + seed, 1 + seed:] += 1.2
+    u, t = (x.ravel() for x in np.indices(fee.shape))
+    df = pd.DataFrame({"clinic": [f"clinic {i:02d}" for i in u], "owner": np.where(
+        u < 5, "public", "private"), "year": 2005 + t, "fee": fee.ravel()})
+    r = sweep(df, rng=g, replicas=99)
+    assert r.found[0].headline == "A jump in fee for public in 2008, but not for the others"
+
+
 def test_a_second_look_has_its_price():
     one = _asked(_firms(6), np.random.default_rng(0))
     worse, better = (type(one)(**{**vars(one), "p_value": p}) for p in (0.04, 1e-9))

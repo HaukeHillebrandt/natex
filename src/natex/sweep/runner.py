@@ -33,6 +33,7 @@ from collections.abc import Collection, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -1153,6 +1154,11 @@ def _clearest_first(table: ColumnTable, events: list[Event]) -> list[Event]:
     however clear they are; whether it is told depends on its own checks."""
     laws = {id(e): _leavers(table, e.lead) for e in events if e.lead.design in LAWS}
     p = {id(e): e.lead.p_value for e in events}
+    still = {id(e): False for e in events}  # did the others move, and not this group?
+    for e, o in combinations([e for e in events if e.lead.design == "did"], 2):
+        if _from_both_sides(table, e.lead, o.lead):
+            p[id(e)] = p[id(o)] = min(p[id(e)], p[id(o)])
+            still[id(min((e, o), key=lambda e: _moved_itself(table, e.lead)))] = True
     for e in events:
         if e.lead.design != "did" or not laws:
             continue
@@ -1165,7 +1171,36 @@ def _clearest_first(table: ColumnTable, events: list[Event]) -> list[Event]:
                     both >= 0.95 * law and _same_time(o.lead, e.lead)
                     or any(_by_law(table, e.lead, m) for m in same if m.target == e.lead.target))):
                 p[id(o)] = min(p[id(o)], e.lead.p_value)
-    return sorted(events, key=lambda e: (e.lead.design != "within", p[id(e)], id(e) not in laws))
+    return sorted(events, key=lambda e: (
+        e.lead.design != "within", p[id(e)], still[id(e)], id(e) not in laws))
+
+
+def _from_both_sides(table: ColumnTable, a: Test, b: Test) -> bool:
+    """Is this one gap, seen from the one and from the other of two groups that are all there is?"""
+    if (a.running, a.target, a.kind) != (b.running, b.target, b.kind) or not _same_time(a, b):
+        return False
+    both = table[a.group].values + table[b.group].values
+    return bool(np.all(both[np.isfinite(both)] == 1))
+
+
+def _moved_itself(table: ColumnTable, t: Test) -> float:
+    """How far the units of a group are from where they were before the break, on average and
+    beyond their own trend; of a bend, by how much that trend changed."""
+    table = part_of(table, t)
+    x, y = table[t.running].values, table.along(t.running, t.target).values
+    ok = np.isfinite(x) & np.isfinite(y) & (table[t.group].values == 1)
+    if table.periods(t.running):  # each unit counts as often, whichever periods it has
+        y = y - pd.Series(np.where(ok, y, np.nan)).groupby(
+            table.units[table.panel.unit]).transform("mean").to_numpy()
+        ok &= np.isfinite(y)
+    when, at = np.unique(x[ok], return_inverse=True)
+    there = (when >= t.cutoff - 1e-9) & ~(when >= t.end - 1e-9)
+    if when.size < 5 or there.all() or not there.any():
+        return 0.0
+    shape = np.column_stack([np.ones(when.size), when - when.mean(), there if t.kind != "kink" else
+                             np.clip(when - t.cutoff, 0, None)])
+    return float(abs(np.linalg.lstsq(
+        shape, np.bincount(at, y[ok]) / np.bincount(at), rcond=None)[0][2]))
 
 
 def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list[Event], int]:
@@ -1461,7 +1496,8 @@ def sweep(
     ignore : columns to leave out, e.g. ids or columns computed from others.
     running, targets, groups, designs : restrict the search (default: everything). With
         ``targets`` only breaks in these columns are looked for; what else changes at the same
-        place is still looked up, because it may be the reason. A group is a yes/no column, one
+        place is still looked up, because it may be the reason. A number that changes at a few
+        dates only is taken for a law, unless it is named here. A group is a yes/no column, one
         value of a column ("town = Ash") or one side of a value ("income < 20000").
     at : cutoffs known in advance as (column, value, label), e.g.
         ``("published", "2022-11-30", "ChatGPT is released")``. A label that is the name of a
@@ -1529,6 +1565,9 @@ def sweep(
         running = _keys(table, running, None if df is table else df)
     with _said_in("targets"):
         targets = _keys(table, targets, None if df is table else df)
+        for r, v in [(r, v) for r, v in rel.rules if v in (targets or ()) and rel.in_steps(
+                table[r], table[v])]:  # somebody who knows it says that this is no law
+            del rel.rules[r, v]
     with _said_in("groups"):
         groups = _keys(table, groups, None if df is table else df, rel)
         for g in groups or ():
@@ -1576,7 +1615,7 @@ def sweep(
         notes += not_followed(table, rel, dict.fromkeys(j.running for j in jobs))
     if not jobs and not known and not two:
         mine = unasked_groups(table, rel, jobs, groups, designs)
-        notes.append(nothing_to_test(table, designs, mine))
+        notes.append(nothing_to_test(table, designs, mine, rel))
         notes += [n for n in mine if n.partition(": ")[2] not in notes[-1]]
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about, only=only)
 

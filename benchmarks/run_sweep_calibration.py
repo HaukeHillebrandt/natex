@@ -423,7 +423,7 @@ def one_table(task: tuple[str, int, int]) -> dict:
 
 
 def summary(rows: pd.DataFrame) -> str:
-    lines = ["| Tables | Contain | Tables | Questions each | With a reported finding "
+    lines = ["| Kind | Contain | Tables | Questions each | With a reported finding "
              "| With a strong one | Planted break found | and leads the report |",
              "|---|---|---|---|---|---|---|---|"]
     for name, world in WORLDS.items():

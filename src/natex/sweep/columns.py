@@ -127,6 +127,7 @@ class Variable:
     levelled: bool = False  # the usual level of every unit is taken out, see ``_follow``
     rows: int = 0  # that stand behind the values, where those of one event count for less
     once: str | None = None  # 1 in the first of the periods that this yes/no column marks
+    none: float | None = None  # what 0 counts as in a column of logarithms
 
     @property
     def n(self) -> int:
@@ -847,7 +848,7 @@ def _even_scales_of_units(table: ColumnTable, share: float = 0.15) -> None:
         if v.transform == "identity" and better > max(share, 10 / y.size):
             values = np.full(table.n, np.nan)
             values[order[ok]] = np.log10(y)
-            now = replace(v, values=values, transform="log10")
+            now = replace(v, values=values, transform="log10", none=least if none.any() else None)
             if none.any():
                 table.notes.append(
                     f"{v.key} is compared in percent, since that is how much its "

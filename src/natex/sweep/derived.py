@@ -40,7 +40,10 @@ class Copies:
 
 def raw(v) -> np.ndarray:
     """Values in the units of the file."""
-    return 10.0**v.values if v.transform == "log10" else v.values
+    if v.transform != "log10":
+        return v.values
+    y = 10.0**v.values
+    return y if v.none is None else np.where(np.isclose(y, v.none, rtol=1e-9, atol=0), 0.0, y)
 
 
 def _step(x: np.ndarray) -> float:

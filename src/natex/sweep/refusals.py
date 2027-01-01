@@ -204,10 +204,27 @@ def nothing_clear(table: ColumnTable, tests: Sequence[Test], told: Collection[tu
     return out
 
 
+def _only_steps(table: ColumnTable, rel: Relations | None) -> str | None:
+    """A number that is taken for a law along a date, if that is why nothing can be asked."""
+    for r in table.of_kind("time") if rel is not None else ():
+        for v in table.of_kind("numeric"):
+            if rel.in_steps(r, v):
+                n = len(rel.rules[r.key, v.key])
+                return (f"{v.key} changes at {n} {'date' if n == 1 else 'dates'} only, as something "
+                        f"does that somebody sets: if it is an outcome, {_ask_for(v)}")
+    return None
+
+
+def _ask_for(v: Variable) -> str:
+    return f"ask with --outcome {shlex.quote(v.key)}"
+
+
 def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None,
-                    named: Sequence[str] = ()) -> str:
+                    named: Sequence[str] = (), rel: Relations | None = None) -> str:
     """Why a search has no question at all. ``named``: what is said about the groups that were
     named. Then it is their fault and that of no other column."""
+    if not named and (why := _only_steps(table, rel)) is not None:
+        return f"{NOTHING}: {why}"
     if not designs:
         unused = [f"{c} was not used: {why}" for c, why in table.skipped.items()
                   if "ignored" not in why]
@@ -469,7 +486,8 @@ def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
             more = [f"{len(cuts) - 5} more places"] if len(cuts) > 6 else []
             places = [r.show(c) for c in (cuts[:5] if more else cuts)] + more
             return (f"it follows a rule along {r.key} and {turning(table, r.key, v.key, cuts)} at "
-                    f"{' and '.join(places)}, so it is no outcome")
+                    f"{' and '.join(places)}, so it is no outcome"
+                    + (f" (if it is one, {_ask_for(v)})" if rel.in_steps(r, v) else ""))
         if table.still(v):
             return f"it never changes for any {unit}"
         if v.kind == "binary" and r.kind == "time" and _policy(table, r, v) is not None:
@@ -494,7 +512,8 @@ def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
     if d in ("did", "within"):
         size = "" if r.kind == "time" else f" of {ROWS_NEEDED['within']} {table.rows_are} or more"
         return f"no column splits the table into two fixed groups{size} that can be compared"
-    return f"no column can be an outcome along {r.key}"
+    steps = _only_steps(table, rel)
+    return f"no column can be an outcome along {r.key}" + ("" if steps is None else f": {steps}")
 
 
 def _another_name(r: Variable, v: Variable) -> str:

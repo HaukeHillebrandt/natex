@@ -247,6 +247,13 @@ class Relations:
     schedules: set[tuple[str, str]] = field(default_factory=set)  # rules that bend, not switch
     two: list = field(default_factory=list)  # rules that need two columns (natex.sweep.corners)
 
+    def in_steps(self, r: Variable, v: Variable) -> bool:
+        """A number that stays the same for some time and then is another one. That may be a law,
+        such as a minimum wage, or the staff of an office: no table says which."""
+        key = r.key, v.key
+        return r.kind == "time" and v.kind == "numeric" and key in self.rules and (
+            key not in self.schedules)
+
     def linked(self, a: str, b: str) -> bool:
         return any((a, b) in s or (b, a) in s for s in (self.same, self.apart))
 

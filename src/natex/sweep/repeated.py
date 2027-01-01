@@ -36,11 +36,11 @@ DAY = 1 / 365
 
 def _rounded_to(y: np.ndarray, moves: int) -> float:
     """The step of a scale: one tenth, or one half if the values have moved so often between halves
-    that it is no accident. A price that went from 50 to 75 says nothing of a scale of 25: people
-    like round numbers."""
+    that it is no accident. A price that went from 50 to 75 says nothing of a scale of 25, and one
+    that went from 10 to 20 nothing of a scale of 10: people like round numbers."""
     step = _step(y)
     if step == 0 or moves <= LAST:
-        return step
+        return min(step, 1.0)
     n = np.unique(np.round(y[y != 0] / step))
     return step * next((k for k in ROUGHER if k ** -float(moves) <= 0.01 and not (n % k).any()), 1)
 
@@ -87,16 +87,23 @@ def _different(period: np.ndarray, y: np.ndarray, unit: np.ndarray, side: np.nda
     return len({(k, f"{q:.9g}") for k, q in zip(when, each.to_numpy()[new])})
 
 
-def _follow_each_other(when: np.ndarray) -> bool:
+def _follow_each_other(when: np.ndarray, y: np.ndarray) -> bool:
     """Are these periods, such as quarters of which some are missing, and not the days on which
-    something happened to appear? Then most gaps are one step long, or several whole steps."""
+    something happened to appear? Then most gaps are one step long. Where more of them are missing
+    the gaps are several whole steps long, which those of things are as well if only the month is
+    known in which each of them appeared. But what is carried on does not come back after another
+    number, as the usual price of things does."""
     gaps = np.diff(when)
     if not gaps.size:
         return False
     steps = gaps / np.median(gaps[gaps < 1.2 * gaps.min()])
     one = np.abs(gaps / np.median(gaps) - 1) < 0.2
     whole = np.abs(steps - np.round(steps)) < 0.1  # any two days are whole days apart
-    return bool(one.mean() >= 0.75 or gaps.min() > 2 * DAY and whole.mean() >= 0.75)
+    if one.mean() >= 0.75:
+        return True
+    moves = np.count_nonzero(np.abs(np.diff(y)) > 1e-9 * np.abs(y[1:]))
+    return bool(gaps.min() > 2 * DAY and whole.mean() >= 0.75
+                and len({f"{q:.9g}" for q in y}) == 1 + moves)
 
 
 def counted_once(table: ColumnTable, f: Finding) -> Check | None:
@@ -109,9 +116,9 @@ def counted_once(table: ColumnTable, f: Finding) -> Check | None:
         return None
     v, (x, each, unit) = table[t.target], _rows(table, t, units=True)
     when, row = np.unique(x, return_inverse=True)
-    if table.panel is None and table.series is None and not _follow_each_other(when):
-        return None
     y = _in_the_table(v, np.bincount(row, each) / np.bincount(row))
+    if table.panel is None and table.series is None and not _follow_each_other(when, y):
+        return None
     at = int(np.searchsorted(when, t.cutoff - 1e-9))
     top = 1.0 if v.kind == "binary" and not v.pairs else v.top  # a share of the rows
     new = readings(y, top, at) if 0 < at < when.size else None

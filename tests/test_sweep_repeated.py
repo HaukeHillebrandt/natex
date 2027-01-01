@@ -43,7 +43,8 @@ def test_a_scale_of_halves_or_quarters_is_as_rough_as_one_of_whole_numbers(unit)
     assert readings(y * unit, None, 9) is None
 
 
-@pytest.mark.parametrize("before, after", [(51, 76), (50, 75), (125, 150), (7.25, 8.5)])
+@pytest.mark.parametrize("before, after", [
+    (51, 76), (50, 75), (125, 150), (7.25, 8.5), (10, 20), (200, 300)])
 def test_two_round_prices_are_no_scale_of_round_numbers(before, after):
     """Whoever sets a price likes round numbers. Two of them do not show that it was measured in
     steps of 25."""
@@ -89,6 +90,20 @@ def test_what_appears_one_by_one_carries_nothing_on(days, weak):
     r = sweep(df, rng=g, replicas=199)
     assert r.found[0].headline.startswith("A drop in price")
     assert (r.found[0].grade == "weak") is weak
+
+
+@pytest.mark.parametrize("unit, first", [("month", "2008"), ("year", "1890")])
+def test_things_of_which_only_the_month_is_known_are_things(unit, first):
+    """60 drugs, each of them admitted in a month (or year) of its own, and a law caps the price of
+    the later ones. All gaps are whole months, and still no price is carried on: the usual one comes
+    back again and again after others."""
+    g = np.random.default_rng(0)
+    when = np.sort(g.choice(130, 60, replace=False))  # no two at the same time
+    price = np.where(when >= 70, 24.9, g.choice([12.5, 36.5, 39.5, 44.5], 60, p=[.05, .1, .75, .1]))
+    df = pd.DataFrame({unit: [str(pd.Period(first, unit[0].upper()) + int(k)) for k in when],
+                       "drug": [f"drug {k}" for k in g.permutation(60)], "price": price})
+    r = sweep(df, rng=g, replicas=199, designs=["its"], targets=["price"])
+    assert r.found[0].headline.startswith("A drop in price") and r.found[0].grade != "weak"
 
 
 @pytest.mark.parametrize("seed", range(3))

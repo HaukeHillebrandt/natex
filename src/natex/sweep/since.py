@@ -169,7 +169,7 @@ def parted(
         ratio(np.concatenate(null)), float(ratio(np.array(best))))))
     c, rest = int(first[k]), real.jump[0] * np.minimum(1.0, 1 / np.maximum(
         real.jump[0, k] / max(when.size - 2, 1), 1.0))
-    near = first[rest - rest[k] <= 3.84]  # dates that describe the gap about as well
+    near = first[(rest - rest[k] <= 3.84) | (first == c)]  # what describes the gap about as well
     left = d["t"] < when[c]
     return BreakTest(
         "jump", float(when[c]), (float(when[near[0] - 1]), float(when[near[-1]])),

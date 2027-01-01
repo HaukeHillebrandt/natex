@@ -493,7 +493,10 @@ has to be paid for the search. They are tested as a family of their own:
   there are more, no value may come back except on the way down of a benefit that rises and falls
   once, or every stretch has 20 rows, as between two lockdowns. A new model comes out in all sizes
   at once, so "maker = X" begins and ends at many dates, and none of them is a rule. And what rows in
-  any order would show in 1 of 1,000 tries is none either;
+  any order would show in 1 of 1,000 tries is none either. A number that changes at a few dates only
+  may be a law, such as a minimum wage, or the staff of an office, and no table says which. natex
+  takes it for a law, looks what else changes at these dates, and asks about the number itself if it
+  is named (`--outcome staff`);
 - *rules of two columns*: a yes/no column that follows two others exactly. Every school may admit
   from a score of its own, or the limit is a column itself (`score` reaches `needed`). Two
   conditions may have to hold at once (65 or more and an income up to 20,000), or one of the two is
@@ -785,7 +788,7 @@ discoveries they would make the other designs less careful.
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
 | who is listed | the outcome never varies within a name of another column (a maker has one country, a report one number of examples), so what changes is who is listed. Asked where at least six names are seen again and hold two thirds of the rows, and 95% of these rows have the usual value of their name. If every name has one date, each of them counts once and the break has to be clear again (p ≤ 0.01) | jumps and bends in `its`, `did`, without a panel |
 | who is listed, in a panel | units that have rows on one side of the date only came with it or went with it. They are taken out and the change is measured again. Passed if it stays between half and twice its size, or if it is clear by itself (p ≤ 0.01) and points the same way; then the sentence tells this size too. Open if so few units are left that the difference may be chance | `its` and `did` in a panel where somebody comes or goes |
-| more than its usual steps | a whole number that stays the same most of the time (open adverts, staff) has made steps of this size elsewhere: what counts there are its moves, not the days. It passes where one step is 6.3 times as large as every other one, or where the moves within 30 steps in a row add up to more than the same moves do in 999 random orders. A change of four or less is never enough. Units that come and go are followed one by one, and two with the same numbers on the same dates count once. What ends again has to pass at its start and at its end; not asked where a number goes back at once after most of its moves, as the outages of a day do | jumps and temporary changes in a single series in `its`, or of some units of a panel in `did` |
+| more than its usual steps | a whole number that stays the same most of the time (open adverts, staff) has changed by as much elsewhere: what counts there are its moves, not the days. At every date the usual number of the next 3, 7, 15 or 30 periods is compared with that of the periods before, for a group without what most other units did at the same time. It passes where the change at the break is 6.3 times as large as every other one, or twice as large and the same moves add up to less in all but 1% of random orders. A change of four or less is never enough. Units that come and go are followed one by one, and of two that made the same three moves or more on the same dates one counts. What ends again has to pass at its start and at its end. Not asked where a number is zero on most days and goes back at once after most of its moves (the outages of a day), where it moves on most days before or after the break (accidents that became frequent), or where too few other dates are left | jumps and temporary changes in a single series in `its`, or of some units of a panel in `did` |
 | measured again | most numbers of a series repeat the one of the period before although its other steps are large: they were carried on, or set, and not measured again. Each of them counts once then, and fewer than four lie on one side of the date, or fewer than two within a temporary change. Every unit of a group has numbers of its own, such as the prices of eight shops. What several units show at the same time is one number. Things that appear on any day, such as products, have a number each. Zero, 100%, small counts and rounded numbers that hardly move come out the same as well and are left alone; halves and quarters count as rounded too, if the numbers have moved between them at least four times (two round prices are no scale). Decides on its own. Of 240 made-up series of 12 to 24 quarters with such numbers and no event, 48 gave a moderate finding without this check and 11 do with it | jumps and temporary changes in `its` and `did` |
 | table kept alike | notes, links or sources change at the same date or value, or so does the number of rows of which nobody knows what they are ("unknown"; not in a cross table, where "unspecified" is a cell like the others): the table was probably filled in differently from then on. Decides on its own for numbers of rows; for averages it caps the grade at weak as well, see below | `its`, `rd`, `within`, `density`, `arrivals`, `did`, `exposure`, `policy`, `dose`, `waves`, where a table has notes, links or sources |
 | the world, not the table | never fails, but stays open where a cell is filled in from some date on, or where the group is "unknown", also with other groups left out of the comparison: that may be the work on the table. Never strong | "X is reported", categories such as "unknown" |
@@ -976,28 +979,46 @@ tested is reported as that, with the reason, and not as one without a break.
 
 Sixty made-up tables of each kind, searched blind (`benchmarks/run_sweep_calibration.py`). The
 first five kinds have no break, so everything reported there is a false alarm. The others have
-one, planted at a place the search is not told.
+one, planted at a place the search is not told. Reported means strong or moderate.
 
-| Tables | Contain | Tables | Questions each | With a reported finding | With a strong one | Planted break found | and leads the report |
+| Kind | Contain | Tables | Questions each | With a reported finding | With a strong one | Planted break found | and leads the report |
 |---|---|---|---|---|---|---|---|
-| survey | 1,200 people, curved relations | 60 | 88 | 0% | 0% | – | – |
-| records | 1,500 dated sales, trends per kind, season, fat tails | 60 | 88 | 2% | 0% | – | – |
-| panel | 30 areas over 40 quarters, common shocks, autocorrelation | 60 | 146 | 8% | 0% | – | – |
-| series | 5 monthly series over 8 years, one a random walk | 60 | 10 | 2% | 0% | – | – |
-| growing field | 900 dated rows, exponential growth, values that go missing | 60 | 113 | 0% | 0% | – | – |
-| score rule | aid from 60 points raises later pay by 1 SD (fuzzy) | 60 | 172 | 93% | 0% | 82% | 82% |
-| new rule for all | sizes jump by 60% (0.9 SD) one day | 60 | 100 | 97% | 0% | 97% | 97% |
-| new rule for one kind | one of three kinds jumps by 70% (1 SD) | 60 | 88 | 23% | 0% | 22% | 22% |
-| adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 152 | 93% | 78% | 93% | 92% |
-| tax in steps | 40 states change a tax in steps, −0.6 SD for every point | 60 | 178 | 100% | 93% | 100% | 100% |
-| capped benefit | a benefit of 40% of earlier pay stops rising at 2,400, +0.7 SD per 100 of it | 60 | 370 | 98% | 93% | 98% | 98% |
-| threshold | 60% of the people just above 40,000 report just below | 60 | 108 | 68% | 0% | 63% | 63% |
-| wage floor | 40 counties over 24 years, from 2002 on pay rises by 1 SD more where 1 SD more people earn little | 60 | 292 | 72% | 47% | 70% | 67% |
-| dear space | 1,500 dated sales, from one day on twice the size costs twice as much | 60 | 218 | 78% | 42% | 72% | 72% |
+| survey | 1,200 people, curved relations | 60 | 242 | 5% | 0% | – | – |
+| records | 1,500 dated sales, trends per kind, season, fat tails | 60 | 259 | 0% | 0% | – | – |
+| panel | 30 areas over 40 quarters, common shocks, autocorrelation | 60 | 275 | 3% | 0% | – | – |
+| series | 5 monthly series over 8 years, one a random walk | 60 | 19 | 3% | 0% | – | – |
+| growing field | 900 dated rows, exponential growth, values that go missing | 60 | 283 | 0% | 0% | – | – |
+| score rule | aid from 60 points raises later pay by 1 SD (fuzzy) | 60 | 591 | 93% | 0% | 80% | 80% |
+| rule for one region | 3,000 people, aid for 55% instead of 15% from 60 points in one of 4 regions | 60 | 411 | 47% | 0% | 45% | 45% |
+| new rule for all | sizes jump by 60% (0.9 SD) one day | 60 | 280 | 88% | 2% | 88% | 87% |
+| new rule for one kind | one of three kinds jumps by 70% (1 SD) | 60 | 260 | 17% | 3% | 10% | 10% |
+| adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 280 | 92% | 77% | 92% | 92% |
+| threshold | 60% of the people just above 40,000 report just below | 60 | 290 | 70% | 0% | 62% | 60% |
+| allies | 4 of 16 areas rise together by 3 SD, no column says which | 60 | 136 | 67% | 63% | 63% | 63% |
+| moving holiday | 4,000 dated sales, one of three kinds stops at the Chinese New Year | 60 | 278 | 75% | 73% | 72% | 72% |
+| cutoff of each school | 1,500 pupils, 8 schools admit from scores of their own: later pay +0.5 SD | 60 | 147 | 93% | 53% | 92% | 92% |
+| two conditions | 2,500 people, a card from 65 on with a low income: 70% more visits | 60 | 392 | 100% | 77% | 100% | 100% |
+| two conditions, unrecorded | 4,000 people, the same without a column for the card | 60 | 358 | 60% | 0% | 60% | 60% |
+| tax in steps | 40 states change a tax in steps, −0.6 SD for every point | 60 | 312 | 100% | 92% | 100% | 100% |
+| capped benefit | a benefit of 40% of earlier pay stops rising at 2,400; +0.7 SD per 100 | 60 | 426 | 92% | 90% | 92% | 92% |
+| wage floor | 40 counties over 24 years, from 2002 on pay rises by 1 SD more where 1 SD more people earn little | 60 | 494 | 45% | 35% | 45% | 45% |
+| dear space | 1,500 dated sales, from one day on twice the size costs twice as much | 60 | 262 | 80% | 53% | 68% | 68% |
+| for a while | sizes are 60% larger (0.9 SD) for three months | 60 | 264 | 38% | 3% | 37% | 35% |
+| rush | three times as many sales as usual in one month | 60 | 266 | 38% | 0% | 38% | 37% |
 
-The last two rows were measured when amounts were added. By then the search asked most tables two to
-three times as many questions as when the other rows were measured. Of 64 fresh tables of each of
-the first five kinds 1 to 5 had a reported finding then, and none a strong one.
+Of the 300 tables without a break 7 had a reported finding, and none a strong one. In 31 of the
+1,020 tables with one something is reported, but not the planted break. In 22 of these it is the
+same event told in another way: only the treatment that jumps (8 tables of the score rule), another
+date (7 of the dear space), the upper end of the gap (4 of the threshold), a group with a few others
+in it (2 of the allies), or all rows instead of one kind (1 of the moving holiday). The other 9 are
+false alarms. In 6 of the 480 tables with daily dates a strong finding was about a feast at which
+nothing was planted: that is the 1% which q ≤ 0.01 allows.
+
+A break that is only just clear after the search counts as weak, on purpose, and weak findings are
+not in this table. With them the planted break stands in the report in 46 of the 60 tables of the
+wage floor, and not in 27 only, and in 55 instead of 27 of those with a rule for one region. In
+return there are 0.3 to 0.9 weak findings per table in the five kinds that were counted (wage floor,
+rule for one region, new rule for one kind, for a while, rush), the planted ones included.
 
 What follows from these numbers:
 
