@@ -58,9 +58,11 @@ FEWEST_PERIODS, MOST_PERIODS, FEWEST_UNITS, FEWEST_ROWS = 3, 200, 5, 40
 CHANGE_IT = 3  # units that have to change an amount before anybody asks unprompted what it does
 BATCH = 2e6  # numbers held in memory at once
 # Words for what somebody sets, such as a tax. Also as the end of a longer one: beertax, minwage
-HOW_MUCH = re.compile(r".*(?:tax|wage|price|dose|dosage|limit|tariff|subsidy|benefit|premium|quota)|"
-                      r"fee|toll|duty|fine|pay|rent|grant|bonus|cap|copay|deductible|"
-                      r"mg|ml|kg|mph|kmh|eur|euro|usd|dollar|ct|cent")
+HOW_MUCH = re.compile(
+    r".*(?:tax|wage|price|dose|dosage|limit|tariff|subsidy|benefit|premium|quota)|"
+    r"fee|toll|duty|fine|pay|rent|grant|bonus|cap|copay|deductible|"
+    r"mg|ml|kg|mph|kmh|eur|euro|usd|dollar|ct|cent"
+)
 COMPUTED = 0.9999  # correlation at one date from which on a column is a function of the amount
 ALONE_NO = "nobody is left who kept the old amount while others changed it"
 KINDS_ONLY = "its values look like numbers for kinds of something"

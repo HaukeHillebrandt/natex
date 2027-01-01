@@ -43,8 +43,8 @@ def _at_once(gain: float, others: str) -> Check:
     """With three or four periods nobody can tell a jump from a drift that goes on. That is an open
     question and no fault."""
     if not np.isfinite(gain) or gain < STEADY:
-        return Check("sharp", None, f"a gap to {others} that grows steadily describes the data almost "
-                     "as well", needed=True)
+        return Check("sharp", None, f"a gap to {others} that grows steadily describes the data "
+                     "almost as well", needed=True)
     return Check("sharp", True, f"abrupt: no gap to {others} that grows steadily describes it")
 
 

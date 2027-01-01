@@ -50,9 +50,9 @@ OF_A_GROUP = 5  # rows with yes and with no that give a group a cutoff of its ow
 FEW_VALUES = 24  # a number with so few values can name a group: persons in a household
 WIDE_GAP = 0.1  # of the range: a group without rows for so long has no cutoff that anybody knows
 # ratios of weights and powers that somebody would choose, the plainest first
-PLAIN = tuple(s * Fraction(*q) for q in ((1, 1), (2, 1), (1, 2), (3, 1), (1, 3), (4, 1), (1, 4), (5, 1),
-              (1, 5), (10, 1), (1, 10), (3, 2), (2, 3), (3, 7), (7, 3), (9, 1), (1, 9), (4, 3), (3, 4))
-              for s in (1, -1))
+PLAIN = tuple(s * Fraction(*q) for q in (
+    (1, 1), (2, 1), (1, 2), (3, 1), (1, 3), (4, 1), (1, 4), (5, 1), (1, 5), (10, 1), (1, 10),
+    (3, 2), (2, 3), (3, 7), (7, 3), (9, 1), (1, 9), (4, 3), (3, 4)) for s in (1, -1))
 POWERS = tuple(s * Fraction(*q) for q in ((1, 1), (2, 1), (3, 1), (1, 2), (1, 3)) for s in (1, -1))
 
 
@@ -167,7 +167,8 @@ class _Parts:
     axes: list[Variable]  # measured columns and, without a panel, time
     x: np.ndarray  # their values in the units of the table, (rows, axes)
     measured: np.ndarray  # those along which something can jump: not time, and many values
-    places: list[tuple[str, str, np.ndarray, list[str]]]  # (column, source, group of every row, names)
+    # (column, source, group of every row, names)
+    places: list[tuple[str, str, np.ndarray, list[str]]]
     unit: np.ndarray | None  # units of a panel, which count once
 
 
@@ -466,7 +467,9 @@ def _at_once(y: np.ndarray, p: _Parts, own: set[str]) -> Iterator[_Found]:
         no = _spread_out(rows[side[rows] == 0], SAMPLE)
         if len(found) < 2 or not no.size:
             continue
-        inside = np.nan_to_num(np.column_stack([_holds(c, p, no) for c in found])).astype(np.float32)
+        inside = np.nan_to_num(np.column_stack([_holds(c, p, no) for c in found])).astype(
+            np.float32
+        )
         together = inside.T @ inside
         alone = np.diag(together) == 0  # a condition that no other one has to help
         for a, b in np.argwhere(np.triu(together == 0, 1)):
@@ -826,7 +829,11 @@ def _own_bends(table: ColumnTable, rel, p: _Parts) -> list[TwoColumns]:
             way, wide = np.nansum(np.abs(np.diff(path, axis=0)), axis=0), np.ptp(path, axis=0)
             for k in np.flatnonzero(way <= 0.1 * few.size * wide):
                 v = amounts[k]
-                if v.key in done or len({r.source, v.source, source}) < 3 or rel.linked(r.key, v.key):
+                if (
+                    v.key in done
+                    or len({r.source, v.source, source}) < 3
+                    or rel.linked(r.key, v.key)
+                ):
                     continue
                 bends = _bends(x, y[:, k], who, size)
                 rule = _use_bends(table, rel, v, r, x, column, who, names, bends) if (
@@ -1068,7 +1075,8 @@ def _without_effect(table: ColumnTable, target: str, rule: TwoColumns) -> Column
 
 
 def _without_corner(table: ColumnTable, target: str, rule: TwoColumns) -> ColumnTable:
-    """The same for a rule with two conditions: its effect is measured at the edge with more rows."""
+    """The same for a rule with two conditions: its effect is measured at the edge with more
+    rows."""
     from natex.sweep.local import local_fit
 
     v, d = table[target], table[rule.column]

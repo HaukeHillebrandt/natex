@@ -462,10 +462,10 @@ def takes_nothing(questions: Iterable[Sequence[Test]], ask: Ask) -> tuple[set[in
     """The ``_odd`` periods (by id) that may be chance, and that what lasts does not need. And all
     answers on the way there.
 
-    Every one of the ``questions`` is about the same rows of one series. A level that is higher still
-    in its first two months is one change and no two, unless somebody can tell these months from
-    chance. So they stay a part of it if it is there without them as well. One period by itself may
-    be anything, also a mistake in the table: it never stays."""
+    Every one of the ``questions`` is about the same rows of one series. A level that is higher
+    still in its first two months is one change and no two, unless somebody can tell these months
+    from chance. So they stay a part of it if it is there without them as well. One period by
+    itself may be anything, also a mistake in the table: it never stays."""
     asked: list[tuple[Test, Test, Rows]] = []
     for tests in questions:
         clear = [t for t in tests if t.clear]
@@ -592,10 +592,13 @@ def well_inside(hits: Iterable[Test], spells: Iterable[Test], ask: Ask
     long: dict[tuple, list[Test]] = {}
     for s in spells:
         long.setdefault(series_of(s), []).append(s)
-    some = [(t, ((s.cutoff, s.end), tuple((a, b) for a, b in s.outside
-                                          if s.cutoff < a and b < s.end)))
-            for t in hits if t.kind != SPELL and t.between is None for s in long.get(series_of(t), ())
-            if s.cutoff + APART * _step(s) < t.cutoff < s.end - APART * _step(s)]
+    some = [
+        (t, ((s.cutoff, s.end), tuple((a, b) for a, b in s.outside if s.cutoff < a and b < s.end)))
+        for t in hits
+        if t.kind != SPELL and t.between is None
+        for s in long.get(series_of(t), ())
+        if s.cutoff + APART * _step(s) < t.cutoff < s.end - APART * _step(s)
+    ]
     answers = _asked_there(some, ask)
     return [t for best in clearest(a for a in answers if a.clear).values() for t in best], answers
 

@@ -24,8 +24,13 @@ from natex.sweep.spells import Course, spell_size
 
 KINDS = ("a step in a series", "a step of a gap", "a bend of a gap", "a change that ends again")
 PERIODS, LEFT, PLACES = (16, 30, 60, 120), (0.0, 0.5, 0.8, 0.95), (0.5, 0.8)
-COURSES = {"level": lambda u: 0 * u, "slope": lambda u: 5 * u, "bow": lambda u: 6 * (2 * u - 1) ** 2,
-           "wave": lambda u: 3 * np.sin(2 * np.pi * u), "closing": lambda u: 8 * np.exp(-3 * u)}
+COURSES = {
+    "level": lambda u: 0 * u,
+    "slope": lambda u: 5 * u,
+    "bow": lambda u: 6 * (2 * u - 1) ** 2,
+    "wave": lambda u: 3 * np.sin(2 * np.pi * u),
+    "closing": lambda u: 8 * np.exp(-3 * u),
+}
 
 
 def interval(kind: str, y: np.ndarray, at: int, end: int, rng: np.random.Generator):
@@ -72,12 +77,12 @@ def main() -> None:
     for (kind, left), g in d.groupby(["kind", "left"], sort=False):
         bad = g.loc[g["holds"].idxmin()]
         print(f"| {kind} | {left:.0%} | {g['holds'][straight].mean():.1%} "
-              f"| {g['holds'][~straight].mean():.1%} | {bad['holds']:.0%} ({bad['periods']} periods, "
-              f"{bad['course']}, at {bad['place']:.0%}) | {g['width'].median():.1f} "
+              f"| {g['holds'][~straight].mean():.1%} | {bad['holds']:.0%} ({bad['periods']} "
+              f"periods, {bad['course']}, at {bad['place']:.0%}) | {g['width'].median():.1f} "
               f"| {g['clear'].mean():.0%} |")
     for kind, g in d.groupby("kind", sort=False):
-        print(f"{kind}: {g['answers'].sum():,} series, {g['holds'][straight].mean():.1%} on a straight"
-              f" and {g['holds'][~straight].mean():.1%} on a curved course")
+        print(f"{kind}: {g['answers'].sum():,} series, {g['holds'][straight].mean():.1%} on a "
+              f"straight and {g['holds'][~straight].mean():.1%} on a curved course")
 
 
 if __name__ == "__main__":

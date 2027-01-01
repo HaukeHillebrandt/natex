@@ -125,7 +125,8 @@ def test_deaths_by_age_and_year_keep_age_as_a_running_variable():
 
 
 @pytest.mark.parametrize("name,number", [
-    ("plot", int), ("kommune", lambda s: 101 + 100 * (s // 5) + s % 5 ** 2)], ids=["counted", "uneven"])
+    ("plot", int), ("kommune", lambda s: 101 + 100 * (s // 5) + s % 5 ** 2)],
+    ids=["counted", "uneven"])
 def test_numbers_that_only_tell_units_apart_are_nothing_to_jump_along(name, number):
     """Plots 1 to 8 got the policy: that is no cutoff at plot 8."""
     df = _panel(number, name)
@@ -155,7 +156,8 @@ def test_people_asked_two_or_three_times_are_a_panel():
         p = profile(df)
         assert p.panel_candidates == [("person_id", "wave")] and p.cells_to_average == []
         assert p.forcing_candidates == ["y"]
-    assert build_table(df).panel.unit == "person_id"  # three answers of one person are not three people
+    # three answers of one person are not three people
+    assert build_table(df).panel.unit == "person_id"
 
 
 def _people(state="st{:02d}".format, name="state", policy=True, m=5):
@@ -209,10 +211,15 @@ def test_events_on_scattered_dates_are_no_panel():
     for seed in range(6):
         rng = np.random.default_rng(seed)
         n = (200, 400, 800)[seed % 3]
-        df = pd.DataFrame({
-            "org": rng.choice([f"o{j}" for j in range(60)], n),
-            "published": pd.Timestamp("2015-01-01") + pd.to_timedelta(rng.integers(0, 120, n) * 30, "D"),
-            "citations": rng.integers(0, 90, n), "score": rng.normal(size=n)})
+        df = pd.DataFrame(
+            {
+                "org": rng.choice([f"o{j}" for j in range(60)], n),
+                "published": pd.Timestamp("2015-01-01")
+                + pd.to_timedelta(rng.integers(0, 120, n) * 30, "D"),
+                "citations": rng.integers(0, 90, n),
+                "score": rng.normal(size=n),
+            }
+        )
         assert profile(df).panel_candidates == []
         assert build_table(df).panel is None
 
@@ -240,10 +247,18 @@ def _farms(period: list, name: str, seed: int = 0) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     farm, t = np.repeat(np.arange(60), len(period)), np.tile(np.arange(len(period)), 60)
     treated = farm < 25
-    return pd.DataFrame({
-        "farm": [f"f{i}" for i in farm], name: np.array(period)[t],
-        "arm": np.where(treated, "fertilizer", "control"),
-        "yield": 50 + rng.normal(0, 2, 60)[farm] + t + 5 * treated * (t > 0) + rng.normal(size=t.size)})
+    return pd.DataFrame(
+        {
+            "farm": [f"f{i}" for i in farm],
+            name: np.array(period)[t],
+            "arm": np.where(treated, "fertilizer", "control"),
+            "yield": 50
+            + rng.normal(0, 2, 60)[farm]
+            + t
+            + 5 * treated * (t > 0)
+            + rng.normal(size=t.size),
+        }
+    )
 
 
 @pytest.mark.parametrize("name, first, second", [
@@ -353,7 +368,8 @@ def test_an_analyst_can_name_a_period_in_words():
     df = _farms(["before", "after"], "period")
     pair = {"design": "did", "treatment": "arm", "outcome": "yield", "unit": "farm"}
     report = study(df, guidance=MockBackend([
-        {"shape": "panel"}, {}, {"candidates": [{**pair, "time": "period"}, {**pair, "time": "arm"}]}]),
+        {"shape": "panel"}, {},
+        {"candidates": [{**pair, "time": "period"}, {**pair, "time": "arm"}]}]),
         rng=np.random.default_rng(0))
     first, *others = report.search_plan.ranked()
     assert (first.treatment, first.time) == ("arm = fertilizer", "period = after")

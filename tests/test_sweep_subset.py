@@ -155,7 +155,9 @@ def test_a_group_that_another_column_names_goes_by_that_name():
     group = table.group("state", sorted(four), sorted(set(df.state) - four))
     assert group.key == "part = coast"
     three = sorted(four)[:3]
-    assert table.group("state", three, sorted(set(df.state) - set(three))).key.startswith("state = ")
+    assert table.group("state", three, sorted(set(df.state) - set(three))).key.startswith(
+        "state = "
+    )
     r = sweep(df, rng=rng)
     assert [f.test.group for f in r.findings if f.test.target == "rate"] == ["part = coast"]
 
@@ -300,8 +302,8 @@ def test_cases_are_counted_per_group_only_where_rows_are_events():
 
 
 def test_two_sets_are_each_measured_against_cities_that_never_changed():
-    """Eight cities rise from April to October 2018, six others for good in January 2019. Against all
-    others those six seemed to fall in April, and their rise was measured from there."""
+    """Eight cities rise from April to October 2018, six others for good in January 2019. Against
+    all others those six seemed to fall in April, and their rise was measured from there."""
     rng = np.random.default_rng(3)
     city, month = (a.ravel() for a in np.meshgrid(np.arange(24), np.arange(36), indexing="ij"))
     brief, last = city % 3 == 0, np.isin(city, (1, 4, 7, 10, 13, 16))

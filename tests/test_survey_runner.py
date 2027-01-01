@@ -457,5 +457,5 @@ def test_declared_roles_must_exist(tmp_path):
 def test_every_family_uses_the_same_verdicts():
     from natex.survey.families.common import STATUSES
 
-    assert list(STATUSES) == ["credible", "design", "null", "inconclusive", "needs_input", "skipped",
-                              "failed"]
+    assert list(STATUSES) == ["credible", "design", "null", "inconclusive", "needs_input",
+                              "skipped", "failed"]

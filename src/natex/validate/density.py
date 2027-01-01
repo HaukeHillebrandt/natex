@@ -207,7 +207,9 @@ def _moved(
     drawn = 2 * np.sqrt(rng.poisson(expected[:, None], (m, replicas)) + 3 / 8)
     p = tail_p_value(largest(drawn)[0], float(z))
     windows = slice(first - h, first), slice(first, first + h)
-    rows, usual = (np.array([n[i].sum() for i in windows]) for n in ((v / 2) ** 2 - 3 / 8, expected))
+    rows, usual = (
+        np.array([n[i].sum() for i in windows]) for n in ((v / 2) ** 2 - 3 / 8, expected)
+    )
     away = (place < -h) | (place >= h)  # what moved is not the usual scatter
     noise = max(1.0, float(((v - fitted)[away] ** 2).sum()) / max(1, away.sum() - q.shape[1]))
     return RowJump(p, *_ratio(2 * np.sqrt((rows + 3 / 8) / usual), np.diag(noise / usual),

@@ -53,7 +53,9 @@ def _profile_dict(df):
 
 def _understand(df, context=None):
     be = NullBackend()
-    req = GuidanceRequest(task="understand", payload={"profile": _profile_dict(df), "context": context})
+    req = GuidanceRequest(
+        task="understand", payload={"profile": _profile_dict(df), "context": context}
+    )
     return be.complete(req).content
 
 
@@ -67,7 +69,10 @@ def test_determinism_same_payload_same_bytes():
     prof = _profile_dict(_panel_df())
     for task, payload in [
         ("understand", {"profile": prof, "context": None}),
-        ("search_plan", {"profile": prof, "understanding": _understand(_panel_df()), "context": None}),
+        (
+            "search_plan",
+            {"profile": prof, "understanding": _understand(_panel_df()), "context": None},
+        ),
     ]:
         req = GuidanceRequest(task=task, payload=payload)
         r1 = be.complete(req)

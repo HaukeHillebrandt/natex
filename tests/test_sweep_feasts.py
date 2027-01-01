@@ -100,8 +100,11 @@ def test_labs_in_china_pause_at_new_year(tmp_path):
 def test_the_sentence_counts_rows_and_the_years_that_have_some():
     out = _sweep(_models(), rows="models")
     f = out.findings[0]
-    assert re.search(r"In the 7 days from Chinese New Year's Day on there (is 1 model|are \d models) "
-                     r"with country = China in all instead of the \d+\.\d that ", f.sentence)
+    assert re.search(
+        r"In the 7 days from Chinese New Year's Day on there (is 1 model|are \d models) "
+        r"with country = China in all instead of the \d+\.\d that ",
+        f.sentence,
+    )
     m = f.evidence["feast"][1]
     assert m.told.sum() < m.years.size  # no model of China in the first years
     assert f"The feast came {m.told.sum()} times" in f.sentence

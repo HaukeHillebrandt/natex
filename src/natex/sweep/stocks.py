@@ -43,16 +43,17 @@ def more_than_its_usual_steps(table: ColumnTable, t: Test, effect, rng: np.rando
     far = bool((others > 0).any()) and largest >= FAR * others.max()
     if far and size > FEW or not far and min(
             _piled_up(s, at, rng, widest) for at in places) > FEW:
-        return Check(USUAL, True, f"the number moved on {int((s != 0).sum())} of {s.size} occasions,"
-                     " and " + (f"no other step is nearly as large as this one ({largest:,.0f})"
+        return Check(USUAL, True, f"the number moved on {int((s != 0).sum())} of {s.size} "
+                     "occasions, and " + (f"no other step is nearly as large as this one "
+                                          f"({largest:,.0f})"
                                 if far else "never so much within a short time"))
     as_large = int((others >= largest).sum())
     one = "the step here" if t.kind == "jump" else "the smaller step at its start or end"
     return Check(USUAL, False, f"the number stays the same most of the time and moved on "
                  f"{int((s != 0).sum())} of {s.size} occasions; " + (
                      "not at this date" if largest == 0 else
-                     f"{as_large} of the other steps {'is' if as_large == 1 else 'are'} as large as "
-                     f"{one.replace('step', 'one')} ({largest:,.0f})" if as_large else
+                     f"{as_large} of the other steps {'is' if as_large == 1 else 'are'} as large "
+                     f"as {one.replace('step', 'one')} ({largest:,.0f})" if as_large else
                      f"{one} is {largest:,.0f}, and the next largest is {others.max():,.0f}"
                      if (others > 0).any() else "there is no other step to compare with the "
                      f"{largest:,.0f} here"))

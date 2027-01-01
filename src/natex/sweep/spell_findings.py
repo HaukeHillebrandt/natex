@@ -225,12 +225,13 @@ def _not_only_a_season(r: Variable, seen: _Seen, left_in: SpellSize | None) -> l
     n, year = len(others), "year" if r.transform == "date" else "cycle"
     return [replace(_verdict(
         "not only a season", 1.0, known,
-        f"this time is unlike {n} other {year}s, which are all alike, and not unlike the time around "
-        "it",
-        f"next to the time around it there is no such change: it is only the lack of what {n} other "
-        f"{year}s have at this time, and they are too few or too different to say what is usual"
-        if n else f"next to the time around it there is no such change, and there is no other {year} "
-        "that says what is usual at this time", ""), decisive=True)]
+        f"this time is unlike {n} other {year}s, which are all alike, and not unlike the time "
+        "around it",
+        f"next to the time around it there is no such change: it is only the lack of what {n} "
+        f"other {year}s have at this time, and they are too few or too different to say what is "
+        "usual"
+        if n else f"next to the time around it there is no such change, and there is no other "
+        f"{year} that says what is usual at this time", ""), decisive=True)]
 
 
 def _again(
@@ -260,7 +261,8 @@ def _single_day(
     return [replace(_verdict(
         "no single day", left if np.isfinite(left) else 0.0, np.isfinite(left) and left > 0.5,
         f"remains without the day that has the most {rows}",
-        f"{n.max()} of the {n.sum()} {rows} carry one date, {np.datetime64(int(days[n.argmax()]), 'D')}"
+        f"{n.max()} of the {n.sum()} {rows} carry one date, "
+        f"{np.datetime64(int(days[n.argmax()]), 'D')}"
         ", and without them it is mostly gone: this may be one event that fills many rows", ""),
         decisive=True)]
 
@@ -434,7 +436,10 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
     together = both.p_value <= 0.01 and abs(both.estimate) >= abs(n.estimate)
     common = _change(v, Effect(both.estimate, both.se, both.ci, 0.0, both.estimate))[0]
     rows, time = table.rows_are, when(r, t)
-    still, as_well = calm(both, n.estimate), both.p_value <= MOVED and both.estimate * n.estimate > 0
+    still, as_well = (
+        calm(both, n.estimate),
+        both.p_value <= MOVED and both.estimate * n.estimate > 0,
+    )
     checks = [
         _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
                  "the gap to the others was drifting before and after, but steadily, and that "

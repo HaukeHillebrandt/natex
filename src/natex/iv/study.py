@@ -68,7 +68,8 @@ _ROWS_TO_COMPARE = 5
 _COPY = 0.999  # correlation from which on two columns are the same thing
 # An instrument that goes with who names the group it was drawn for: 70 against 80% is about this.
 _MANY_WITHHELD = 0.1
-# An instrument reported by 90% of the treated and by 40% of the others is on record for the treated.
+# An instrument reported by 90% of the treated and by 40% of the others is on record for the
+# treated.
 _MAINLY = 0.5
 _NAN = float("nan")
 

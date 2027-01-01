@@ -75,7 +75,8 @@ def make_sc_synthetic(
     if n_units < 2:
         raise ValueError(f"n_units must be >= 2 (one treated + one donor), got {n_units}")
     if not 1 <= k_true <= n_units - 1:
-        raise ValueError(f"need 1 <= k_true <= n_units - 1 donors, got k_true={k_true}, n_units={n_units}")
+        raise ValueError(f"need 1 <= k_true <= n_units - 1 donors, got k_true={k_true}, "
+                         f"n_units={n_units}")
     if n_pre < 1:
         raise ValueError(f"n_pre must be >= 1, got {n_pre}")
     if n_post < 0:

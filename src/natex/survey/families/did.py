@@ -340,7 +340,9 @@ def _reached_all_alike(
     start = d["u"].map(begin)
     treated = np.isfinite(start)
     share = d["q"].groupby([treated, d["t"] >= start.where(treated, usual)]).mean()
-    return share.size == 4 and abs(share.iloc[3] - share.iloc[2] - share.iloc[1] + share.iloc[0]) < 0.1
+    return (
+        share.size == 4 and abs(share.iloc[3] - share.iloc[2] - share.iloc[1] + share.iloc[0]) < 0.1
+    )
 
 
 def without_other_policies(
@@ -403,7 +405,8 @@ def separated(
         if p.within is not None:
             caveats.append(
                 f"{p.name}: more common in some values of {p.within} than in others, so every "
-                f"{p.unit} is only compared with others {same_place(p.within, df[p.within].nunique())}. "
+                f"{p.unit} is only compared with others "
+                f"{same_place(p.within, df[p.within].nunique())}. "
                 "Whatever else happened there moved both sides")
         if p.shared is not None:
             column, n = p.shared
@@ -727,7 +730,9 @@ def _pairs(
         told = None
         if e.reason is not None and (np.isfinite(e.estimate) or first.size < 5):
             told = _at_face_value(table, s, p, test, base, e)
-            estimate, ci = (estimate, ci) if told is None else (told.effect.estimate, told.effect.ci)
+            estimate, ci = (
+                (estimate, ci) if told is None else (told.effect.estimate, told.effect.ci)
+            )
         out.append(Pair(**base | (dict(n_treated=e.n_treated, n_control=e.n_control)
                                   if e.reason is None else {}),
                         outcome=v.source, kind="level", judged_by=f"other {p.unit} units"
@@ -871,7 +876,9 @@ def _from_rows(v: Variable, s: Setting, p: Policy, ids: np.ndarray) -> AdoptionE
 
     gap = whole_gaps(np.where(seen, Y, 0.0), seen, first, periods)
     since = np.arange(periods.size) - np.searchsorted(periods, first[treated])[:, None]
-    path = pd.DataFrame({"k": since.ravel(), "gap": gap[treated].ravel()}).dropna().groupby("k")["gap"]
+    path = (
+        pd.DataFrame({"k": since.ravel(), "gap": gap[treated].ravel()}).dropna().groupby("k")["gap"]
+    )
     own, other = (mean[side].mean().to_numpy() for side in (treated, ~treated))
     return AdoptionEffect(
         estimate, se, ci, float("nan"), float("nan"), float("nan"), int(treated.sum()),
@@ -1034,7 +1041,8 @@ def _size(s: Setting, v: Variable, t: Test, e: Effect) -> dict:
 
 
 def _look_closely(table: ColumnTable, s: Setting, pairs: list[Pair]) -> None:
-    """All checks for the pairs that moved; if none did, for the closest with a usable comparison."""
+    """All checks for the pairs that moved; if none did, for the closest with a usable
+    comparison."""
     tested = sorted((p for p in pairs if np.isfinite(p.p_value) and p.reason is None),
                     key=lambda p: p.p_value)
     moved = [p for p in tested if p.moved][:EXAMINED]

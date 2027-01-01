@@ -51,7 +51,8 @@ def test_units_of_a_hospital_stay_groups(column, levels, sizes, seed):
     table = build_table(_mixed(seed, column, levels, sizes))
     assert {v.key for v in table.variables if v.source == column} >= {f"{column} = {levels[0]}"}
     assert {"value_p5", "value_med", "value_p95"} == {
-        v.source for v in table.of_kind("numeric") if v.source.startswith("value")} and not table.notes
+        v.source for v in table.of_kind("numeric") if v.source.startswith("value")
+    } and not table.notes
 
 
 def _by_lab(seed):
@@ -61,8 +62,13 @@ def _by_lab(seed):
     rows = []
     for k, day in enumerate(pd.date_range("2016-01-01", periods=48, freq="QS")):
         for lab in ("Ada", "Bix", "Cyr", "Dov"):
-            for unit, size, often in (("H100e", 5e5, 2), ("share", 0.4, 2), ("USD", 3e9, 1 + 3 * (k > 30))):
-                rows += [(day, lab, unit, *(size * g.lognormal(m, 0.1, 1)[0] for m in (-0.2, 0, 0.2)))
+            for unit, size, often in (
+                ("H100e", 5e5, 2),
+                ("share", 0.4, 2),
+                ("USD", 3e9, 1 + 3 * (k > 30)),
+            ):
+                rows += [(day, lab, unit, *(
+                    size * g.lognormal(m, 0.1, 1)[0] for m in (-0.2, 0, 0.2)))
                          for _ in range(often)]
     df = pd.DataFrame(rows, columns=["day", "lab", "Units", "est_1", "est_2", "est_3"])
     return df.sample(frac=1, random_state=seed).reset_index(drop=True)

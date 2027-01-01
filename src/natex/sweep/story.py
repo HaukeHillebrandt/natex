@@ -36,10 +36,22 @@ def one_story(table: ColumnTable, findings: list[Finding]) -> list[Finding]:
     gone: set[int] = set()
     for f in sorted(findings, key=lambda f: (ORDER.get(f.grade, 3), f.test.p_value)):
         t = f.test
-        if t.design not in ("its", "did", "arrivals") or np.isfinite(t.named) or t.label is not None:
+        if (
+            t.design not in ("its", "did", "arrivals")
+            or np.isfinite(t.named)
+            or t.label is not None
+        ):
             continue
-        home = next((g for g in told if (g.test.running, g.test.target, g.test.group, g.test.unit)
-                     == (t.running, t.target, t.group, t.unit) and _next_to(table, g.test, t)), None)
+        home = next(
+            (
+                g
+                for g in told
+                if (g.test.running, g.test.target, g.test.group, g.test.unit)
+                == (t.running, t.target, t.group, t.unit)
+                and _next_to(table, g.test, t)
+            ),
+            None,
+        )
         if home is None:
             told.append(f)
         else:

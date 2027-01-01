@@ -31,7 +31,8 @@ GAP_BETWEEN = 10.0  # two groups without a common value more, if their medians a
 FAR_APART = 100.0  # and medians this far apart say it alone. Such a column
 TELLS = 0.7  # also explains that share of how far the values are apart
 SAME, MOST = 0.01, 0.9  # parts of a whole add up to the same but for this share, in most periods,
-SUM_MOVES = 0.05  # and their sum moves by no more than this share of what independent parts would do
+# and their sum moves by no more than this share of what independent parts would do
+SUM_MOVES = 0.05
 FEWEST_SUMS = 6  # periods, at least,
 AGAIN = 3  # and so many for a part, on average
 STILL = 1e-6  # of the squares: numbers that move less than this do not move at all
@@ -139,7 +140,11 @@ def _wholes(table: ColumnTable, running: str, v: Variable) -> list[tuple[str, st
         apart = float(np.var(total[same]) * same.sum())
         for name, part in parts.items():
             kind = part if ids is None else part * (int(ids.max()) + 1) + ids
-            if name != other and (part >= 0).all() and _move(y[rows], cell[rows], kind[rows], apart):
+            if (
+                name != other
+                and (part >= 0).all()
+                and _move(y[rows], cell[rows], kind[rows], apart)
+            ):
                 out.append((name, other, usual))
     return out
 

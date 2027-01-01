@@ -153,7 +153,9 @@ class Variable:
         if self.transform != "date" or not 1 <= x < 10_000:
             return self.show(x)
         seen = np.unique(self.values[np.isfinite(self.values)])
-        months = seen.size > 1 and np.median(np.diff(seen)) >= 0.05 and np.abs(seen - x).min() < 1e-9
+        months = (
+            seen.size > 1 and np.median(np.diff(seen)) >= 0.05 and np.abs(seen - x).min() < 1e-9
+        )
         return self.show(x) if months else f"{decimal_year_to_date(x):%Y-%m-%d}"
 
     def along(self, v: Variable) -> Variable:
@@ -205,7 +207,8 @@ class ColumnTable:
     names: dict[str, np.ndarray] = field(default_factory=dict)  # "firm × city" -> both, per row
     unit_flags: list[Variable] = field(default_factory=list)  # one per panel unit
     combined: list[Variable] = field(default_factory=list)  # groups found to move together
-    amounts: list[Variable] = field(default_factory=list)  # what units change in steps: a wage, a tax
+    # what units change in steps: a wage, a tax
+    amounts: list[Variable] = field(default_factory=list)
     about: dict[str, str] = field(default_factory=dict)  # notes and links -> what they are
     records: list[Variable] = field(default_factory=list)  # their variables: no outcomes
     small: dict[str, np.ndarray] = field(default_factory=dict)  # names with too few rows each, of
@@ -214,12 +217,15 @@ class ColumnTable:
     # column computed from another one -> (that one, its own values, the other's values)
     products: dict[str, tuple[str, str]] = field(default_factory=dict)  # treated × after
     pairs: np.ndarray | None = None  # unit of every row when units are seen twice, -1 unknown
-    arms: dict[str, Arms] = field(default_factory=dict)  # settings that the caller says were assigned
+    # settings that the caller says were assigned
+    arms: dict[str, Arms] = field(default_factory=dict)
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"
     whole: ColumnTable | None = None  # the table of which this one is a stretch, see ``between``
     ends: tuple[float, float] = (-np.inf, np.inf)  # its first and its last place in that table
-    unit_names: dict[str, str | None] = field(default_factory=dict, repr=False)  # see ``comparable``
-    wholes: dict[tuple, list[tuple[str, str, float]]] = field(default_factory=dict, repr=False)  # the same
+    # see ``comparable``
+    unit_names: dict[str, str | None] = field(default_factory=dict, repr=False)
+    # the same
+    wholes: dict[tuple, list[tuple[str, str, float]]] = field(default_factory=dict, repr=False)
     _cycles: dict[str, list[Cycle]] = field(default_factory=dict, repr=False)
     _along: dict[tuple, Variable] = field(default_factory=dict, repr=False)
 
@@ -684,7 +690,8 @@ def _read_totals(table: ColumnTable) -> None:
                 np.log10(values) if logs else values, "log10" if logs else "identity",
                 aliases=[v.key, *v.aliases])
         table.notes.append(
-            f"{v.key} never {'falls, so it adds something up' if rises else 'rises, so it is used up'}"
+            f"{v.key} never "
+            f"{'falls, so it adds something up' if rises else 'rises, so it is used up'}"
             f". It is examined by how much {'comes on top' if rises else 'goes'} in every period.")
 
 
@@ -754,7 +761,8 @@ def _read_totals_of_units(df: pd.DataFrame, table: ColumnTable) -> None:
         table.notes.append(
             f"{v.key} adds something up in every {table.panel.unit}. It is examined by how much "
             f"comes on top in every {'period' if ends is None else PERIOD_OF[every]}." + (
-                f" It falls in {falls} of {seen.size} periods, which no total does; they are left out."
+                f" It falls in {falls} of {seen.size} periods, which no total does; they are left "
+                "out."
                 if falls else ""))
 
 
@@ -843,8 +851,8 @@ def _even_scales_of_units(table: ColumnTable, share: float = 0.15) -> None:
             if none.any():
                 table.notes.append(
                     f"{v.key} is compared in percent, since that is how much its "
-                    f"{table.panel.unit} groups move alike. There 0 counts as {value_text(least)}, half "
-                    "of the smallest other value.")
+                    f"{table.panel.unit} groups move alike. There 0 counts as {value_text(least)}, "
+                    "half of the smallest other value.")
         elif v.transform == "log10" and better < -max(share / 3, 10 / y.size):
             now = replace(v, values=raw(v), transform="identity")
         else:
@@ -923,7 +931,8 @@ def _find_cells(df: pd.DataFrame, table: ColumnTable, words: set[str]) -> tuple[
             names[str(col)] = ids
     text = {str(c) for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])}  # and codes
     size = {k: int(v.max()) for k, v in names.items()}
-    order = sorted(names, key=lambda k: (k in text, -size[k]))  # a count names nothing: it goes first
+    # a count names nothing: it goes first
+    order = sorted(names, key=lambda k: (k in text, -size[k]))
     times = {v.source: np.unique(np.nan_to_num(v.values, nan=-1.0), return_inverse=True)[1].ravel()
              for v in table.of_kind("time")}
     keys = find_cells({**{k: names[k] for k in order}, **times})
@@ -1003,7 +1012,8 @@ def _mark_total(table: ColumnTable, column: str, names: pd.Series, others: np.nd
     name, rows, what = found
     total[np.flatnonzero(left)[rows]] = True
     whose = f"'{name}'" if name else "the empty name"
-    table.notes.append(f"{column}: the rows of {whose} are the {what} of the others and are left out.")
+    table.notes.append(f"{column}: the rows of {whose} are the {what} of the others and are left "
+                       "out.")
     return True
 
 
@@ -1147,7 +1157,9 @@ def _read_amounts(table: ColumnTable, numbers: list[Variable], keep) -> None:
     stays an outcome too. A law is told in its own units unless it changes by shares: a tax goes up
     by a point wherever it was. ``numbers``: the columns before laws were read.
     """
-    times = [t for t in table.of_kind("time") if table.panel is None or t.source == table.panel.time]
+    times = [
+        t for t in table.of_kind("time") if table.panel is None or t.source == table.panel.time
+    ]
     grids, found = {t.key: {} for t in times}, []
     for v in numbers:
         left = [o for o in table.variables if o.source == v.source]
@@ -1407,7 +1419,9 @@ def build_table(
             ind = np.full(n, np.nan)
             ind[where] = (text == after).astype(float)
             before = next(t for t in counts if t != after)
-            add(Variable(f"{name} = {after}", name, "binary", ind, "flag", after=True, other=before))
+            add(
+                Variable(f"{name} = {after}", name, "binary", ind, "flag", after=True, other=before)
+            )
             continue
         cat = np.full(n, None, dtype=object)
         cat[where] = text.to_numpy() if split is None else _whole_cells(rows, support)
@@ -1590,8 +1604,8 @@ def _count_copies_once(df: pd.DataFrame, table: ColumnTable) -> None:
         said.setdefault((every, whose), []).append(v.key)
     for (every, whose), names in said.items():
         what = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
-        table.notes.append(f"{what} {'is' if len(names) == 1 else 'are'} the same for every {every}, "
-                           f"so each {whose} counts once")
+        table.notes.append(f"{what} {'is' if len(names) == 1 else 'are'} the same for every "
+                           f"{every}, so each {whose} counts once")
 
 
 def _whose(df: pd.DataFrame, table: ColumnTable, rows: np.ndarray, unit: np.ndarray,
@@ -1603,7 +1617,8 @@ def _whose(df: pd.DataFrame, table: ColumnTable, rows: np.ndarray, unit: np.ndar
     ``rows``: places in the table; ``unit``, ``when`` and ``y`` are theirs."""
 
     def same(ids: np.ndarray) -> bool:
-        """Is there one number for all rows of the same owner and period, and mostly several rows?"""
+        """Is there one number for all rows of the same owner and period, and mostly several
+        rows?"""
         cell = ids.astype(np.int64) * (int(when.max()) + 1) + when
         by = np.argsort(cell, kind="stable")
         start = np.flatnonzero(np.r_[True, np.diff(cell[by]) != 0])
@@ -1670,8 +1685,8 @@ def _set_answers_aside(table: ColumnTable, keep, groups: int = 6) -> None:
 def _set_zero_flags_aside(table: ColumnTable, keep) -> None:
     """A yes/no column that only says where another one is 0, and is called after it, changes with
     it, and by nobody's decision: who publishes something is no longer one without publications. An
-    amount that somebody sets is another matter, and so is a shop that is closed: it has no visitors,
-    but somebody closed it."""
+    amount that somebody sets is another matter, and so is a shop that is closed: it has no
+    visitors, but somebody closed it."""
     given = {v.key for v in table.amounts}
     numbers = [v for v in table.of_kind("numeric") if not v.law and v.key not in given]
     for f in [v for v in table.of_kind("binary") if v.transform == "flag" and v.key not in keep]:
@@ -1681,8 +1696,8 @@ def _set_zero_flags_aside(table: ColumnTable, keep) -> None:
                   and np.array_equal(f.values[known] == 1, raw(v)[known] == 0)), None)
         if x is not None:
             table.skipped[f.key] = f"says where {x.key} is 0, so it goes with {x.key} by definition"
-            table.notes.append(f"{f.key} says where {x.key} is 0. It is no cause and no group of its "
-                               f"own: whatever changes with it goes with {x.key}")
+            table.notes.append(f"{f.key} says where {x.key} is 0. It is no cause and no group of "
+                               f"its own: whatever changes with it goes with {x.key}")
             table.variables.remove(f)
 
 

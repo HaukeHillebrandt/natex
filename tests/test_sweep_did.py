@@ -282,9 +282,17 @@ def test_a_large_effect_is_no_drift_before_it(starts):
     drifting away before", which made "null" out of the clearest effects; with staggered dates
     even a real drift was hardly seen."""
     for seed in range(4):
-        none, large = (adoption_effect(df["unit"], df["year"], df["policy"], df["y"],
-                                       np.random.default_rng(seed), permutations=99)
-                       for df in (_panel(effect, starts=starts, seed=seed) for effect in (0.0, 9.0)))
+        none, large = (
+            adoption_effect(
+                df["unit"],
+                df["year"],
+                df["policy"],
+                df["y"],
+                np.random.default_rng(seed),
+                permutations=99,
+            )
+            for df in (_panel(effect, starts=starts, seed=seed) for effect in (0.0, 9.0))
+        )
         assert large.estimate == pytest.approx(none.estimate + 9)
         assert large.pretrend_p == none.pretrend_p and large.drift == pytest.approx(none.drift)
 
@@ -615,8 +623,13 @@ def test_few_cells_without_the_policy_are_no_proof_that_nothing_moves():
     """With two periods before for two of five units, a level for each fits everything exactly."""
     rng = np.random.default_rng(3)
     unit, year = (x.ravel() for x in np.indices((6, 2)))
-    r = adoption_effect(unit, year, (unit < 4) & (year > 0), rng.normal(size=12) + (unit < 4) * year,
-                        np.random.default_rng(0))
+    r = adoption_effect(
+        unit,
+        year,
+        (unit < 4) & (year > 0),
+        rng.normal(size=12) + (unit < 4) * year,
+        np.random.default_rng(0),
+    )
     assert "never changes by itself" not in (r.reason or "")
 
 

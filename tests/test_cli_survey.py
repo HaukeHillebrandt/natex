@@ -176,8 +176,9 @@ def test_cli_survey_takes_one_value_of_a_category_as_the_treatment(tmp_path, mon
     """The file has a column tier; "tier = gold" is made when it is read."""
     rng = np.random.default_rng(0)
     csv, asked = tmp_path / "customers.csv", []
-    pd.DataFrame({"points": rng.normal(size=90), "tier": rng.choice(["basic", "silver", "gold"], 90)}
-                 ).to_csv(csv, index=False)
+    pd.DataFrame(
+        {"points": rng.normal(size=90), "tier": rng.choice(["basic", "silver", "gold"], 90)}
+    ).to_csv(csv, index=False)
 
     def stop(*args, treatment, **kwargs):
         asked.append(treatment)

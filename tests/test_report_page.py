@@ -27,7 +27,8 @@ def _page() -> dict:
         "doubtful": [["A jump in fees", "The size depends on the window"]],
         "methods": [
             {"name": "iv", "title": "Instruments", "about": "Uses a lottery.", "status": "design",
-             "label": "usable design", "reason": "The lottery moves enrolment, but no outcome moved",
+             "label": "usable design", "reason": "The lottery moves enrolment, but no outcome "
+                                                 "moved",
              "figures": [{"path": "figures/iv.png", "caption": "First stage"}],
              "numbers": [["first-stage F", "31"]],
              "tables": [{"title": "Effects", "columns": ["outcome", "effect"],
@@ -73,7 +74,8 @@ def test_every_method_has_a_verdict_a_reason_and_an_address(folder):
 def test_markdown_says_the_same_with_linked_figures(folder):
     write_page(_page(), folder)
     md = (folder / "report.md").read_text("utf-8")
-    assert md.index("![A drop in rent at size = 50](rents/figures/01_lead.png)") < md.index("Rent falls")
+    assert md.index("![A drop in rent at size = "
+                    "50](rents/figures/01_lead.png)") < md.index("Rent falls")
     assert "| Instruments | ◐ usable design |" in md
     assert "a\\|b" in md  # a pipe in a cell does not break the table
     assert "![First stage](figures/iv.png)" in md

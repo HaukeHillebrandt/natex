@@ -144,7 +144,8 @@ def _years(dates) -> np.ndarray:
     return dates_to_decimal_years(pd.Series(pd.to_datetime(dates)))
 
 
-@pytest.mark.parametrize(("share", "weekend", "season"), [(0.1, 1, 0), (0.1, 0.2, 0.2), (0.35, 0, 0)])
+@pytest.mark.parametrize(("share", "weekend", "season"), [
+    (0.1, 1, 0), (0.1, 0.2, 0.2), (0.35, 0, 0)])
 def test_eight_weeks_with_fewer_rows_that_begin_within_a_month(share, weekend, season):
     """March and May had two normal weeks each, so that months showed one odd April, or nothing."""
     for seed in range(2):
@@ -152,7 +153,9 @@ def test_eight_weeks_with_fewer_rows_that_begin_within_a_month(share, weekend, s
                          weekend=weekend, season=season)
         df["cost"] = np.random.default_rng(1).normal(100, 20, len(df))
         f, = _sweep(df, rows="admissions", designs=["arrivals"]).found
-        assert f.test.kind == "spell" and "drop in the number of admissions from 2020-" in f.headline
+        assert (
+            f.test.kind == "spell" and "drop in the number of admissions from 2020-" in f.headline
+        )
         off = np.array([f.test.cutoff, f.test.end]) - _years(["2020-03-16", "2020-05-11"])
         assert np.abs(off * 366).max() < 4.5, f.headline
         assert " admissions per 2 weeks instead of the " in f.sentence
@@ -172,8 +175,8 @@ def test_what_lasts_is_looked_for_in_months():
         assert month.month in (3, 4)
 
 
-@pytest.mark.parametrize(("years", "per_day", "days"), [(2, 8, 7), (4, 4, 14), (2, 4, 14), (6, 40, 30),
-                                                        (2, 1.5, 30)])
+@pytest.mark.parametrize(("years", "per_day", "days"), [
+    (2, 8, 7), (4, 4, 14), (2, 4, 14), (6, 40, 30), (2, 1.5, 30)])
 def test_the_step_follows_from_the_number_of_rows(years, per_day, days):
     x = _years(_admissions(per_day=per_day, start="2015-01-01", end=f"{2014 + years}-12-31")[
         "admitted"])

@@ -55,16 +55,25 @@ def test_an_effect_is_found_blind_and_with_a_hint(bench, tmp_path, monkeypatch):
                        + rng.normal(0, 5, 1200)})
     (tmp_path / "pkg").mkdir()
     df.to_csv(tmp_path / "pkg" / "senate.csv", index=False)
-    effect = bench.Published("senate", "8 points", "nobody", bench._is("rd", "vote", near=(-1, 1), sign=1),
-                             {"at": [("margin", 0, "winning")]})
+    effect = bench.Published(
+        "senate",
+        "8 points",
+        "nobody",
+        bench._is("rd", "vote", near=(-1, 1), sign=1),
+        {"at": [("margin", 0, "winning")]},
+    )
     monkeypatch.setattr(bench, "PUBLISHED", (effect,))
     out = pd.DataFrame(bench.report(tmp_path / "pkg" / "senate.csv", seed=0))
     assert set(out["named"]) == {"", "at"} and out["effect"].iloc[0] == pytest.approx(8, abs=2)
     text = bench.summary(out)
     assert text.count("strong: ") == 2 and "not found" not in text and "1 tables" in text
     # the wrong sign is another effect
-    monkeypatch.setattr(bench, "PUBLISHED", (bench.Published("senate", "x", "y", bench._is("rd", "vote", sign=-1)),))
-    assert "not found" in bench.summary(pd.DataFrame(bench.report(tmp_path / "pkg" / "senate.csv", seed=0)))
+    monkeypatch.setattr(
+        bench, "PUBLISHED", (bench.Published("senate", "x", "y", bench._is("rd", "vote", sign=-1)),)
+    )
+    assert "not found" in bench.summary(
+        pd.DataFrame(bench.report(tmp_path / "pkg" / "senate.csv", seed=0))
+    )
 
 
 def test_a_size_that_is_not_the_published_one_is_said(bench, monkeypatch):

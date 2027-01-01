@@ -310,8 +310,14 @@ def test_discover_plan_takes_the_options_of_the_policy_search(tmp_path):
     rng = np.random.default_rng(0)
     state, year = np.repeat(np.arange(12), 12), np.tile(np.arange(2000, 2012), 12)
     law = ((state < 4) & (year >= 2006)) * 1
-    pd.DataFrame({"state": [f"s{i:02d}" for i in state], "year": year, "law": law,
-                  "sales": rng.normal(size=144) + 3 * law}).to_csv(tmp_path / "law.csv", index=False)
+    pd.DataFrame(
+        {
+            "state": [f"s{i:02d}" for i in state],
+            "year": year,
+            "law": law,
+            "sales": rng.normal(size=144) + 3 * law,
+        }
+    ).to_csv(tmp_path / "law.csv", index=False)
     run = ["--out", str(tmp_path / "study")]
     assert runner.invoke(app, ["study", str(tmp_path / "law.csv"), *run]).exit_code == 0
     res = runner.invoke(app, [

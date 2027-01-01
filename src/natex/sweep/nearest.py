@@ -52,7 +52,8 @@ CLEARLY = 8.0  # how much better (in twice the logarithm of the likelihood) a cl
 CLOSE = 2.0  # of climbs that describe the values about as well as the best one, the longest counts
 SHORTER = (0.7, 0.5, 0.35, 0.25)  # of the window
 MANY = 1000  # values that count on their own, if each has one row or rows do not hang together
-ASKED = ("its", "rd", "within", "did", "arrivals", "density")  # of which there are averages in order
+# of which there are averages in order
+ASKED = ("its", "rd", "within", "did", "arrivals", "density")
 
 
 @dataclass(frozen=True)

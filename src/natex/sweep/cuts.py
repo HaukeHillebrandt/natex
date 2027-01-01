@@ -178,8 +178,8 @@ def named_cut(table: ColumnTable, rel, name: str, df=None) -> Cut | str | None:
     if found is None:
         column, _, value = name.partition(" = ")
         if value and column in table and table[column].kind != "binary":
-            raise ValueError(f"{name!r} is no group: {column} holds numbers or dates; name one side "
-                             f"of a value, such as {f'{column} <= {value}'!r}")
+            raise ValueError(f"{name!r} is no group: {column} holds numbers or dates; name one "
+                             f"side of a value, such as {f'{column} <= {value}'!r}")
         return None
     column, sign = found[1], {"\u2264": "<=", "\u2265": ">="}.get(found[2], found[2])
     names = next((v.key for v in table.variables if v.source == column), None)
@@ -259,7 +259,8 @@ class FirstLook:
 
     def sums(self, code: np.ndarray, k: int, y: np.ndarray) -> np.ndarray:
         """(classes, bins, 3, outcomes): complete rows, their sum and their sum of squares.
-        ``code`` is the class of every row (0 to k - 1, -1 unknown), ``y`` one column per outcome."""
+        ``code`` is the class of every row (0 to k - 1, -1 unknown), ``y`` one column per
+        outcome."""
         code, y = code[self.known], y[self.known]
         rows = np.flatnonzero(code >= 0)
         cell = code[rows] * self.m + self.bins.index[rows]
@@ -391,7 +392,15 @@ def _ends(z: np.ndarray, shares: Sequence[float], least: int, unit: np.ndarray |
 def corner_tests(table: ColumnTable, job, rng: np.random.Generator, replicas: int) -> list:
     """The clearest jump along x in any group that a cut of the columns ``job.groups`` makes, for
     every target. The p-value is the smallest one times the number of groups."""
-    from natex.sweep.designs import LOOK_BINS, LOOKS, ROWS_NEEDED, _break_tests, _record, _scan, _series
+    from natex.sweep.designs import (
+        LOOK_BINS,
+        LOOKS,
+        ROWS_NEEDED,
+        _break_tests,
+        _record,
+        _scan,
+        _series,
+    )
 
     (short, enough), (long, _) = LOOKS
     r, least = table[job.running], ROWS_NEEDED["within"]
@@ -436,7 +445,9 @@ def corner_tests(table: ColumnTable, job, rng: np.random.Generator, replicas: in
             continue
         gain, tried = found.gain[ask, i], ask.size
         ask = ask[np.argsort(-gain, kind="stable")]
-        best = replace(untestable("jump", None, n), gain=float(gain.max()), p_value=1.0, p_sharp=1.0)
+        best = replace(
+            untestable("jump", None, n), gain=float(gain.max()), p_value=1.0, p_sharp=1.0
+        )
         group, clear, seen = ask[0], 1, []
         # the gain of the best of many places, or of one, that has a p-value of 0.2 / tried
         need = (2 * np.log(4 * tried / 0.05) if job.at is None else
@@ -489,7 +500,8 @@ def limit_of(x: np.ndarray, y: np.ndarray, z: np.ndarray, c: float, width: float
     Among the rows near the cutoff, y is a line in x on each side, a smooth curve in z and a jump
     for everybody; the effect comes on top. Only one of the four corners has it: those of the group
     who are past the cutoff, or those who are not yet there and lose it then. Both are tried. The
-    limits that fit about as well as the best one are the range in which it may lie (Hansen 2000)."""
+    limits that fit about as well as the best one are the range in which it may lie (Hansen
+    2000)."""
     ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(z) & (np.abs(x - c) < width)
     order = np.flatnonzero(ok)[np.argsort(z[ok], kind="stable")]
     if order.size < 40:
@@ -593,8 +605,8 @@ def _limited(table: ColumnTable, t, rng) -> tuple[Cut | None, object]:
 
 
 def _side(table: ColumnTable, t, z: Variable, place: Limit, upper: bool, tried: int) -> Cut:
-    """The rows on one side of the limit that a search has found for the break ``t``: at the roundest
-    number that is about as good as the best one, and close to it."""
+    """The rows on one side of the limit that a search has found for the break ``t``: at the
+    roundest number that is about as good as the best one, and close to it."""
     known = z.values[np.isfinite(z.values)]
     near = 0.03 * float(np.subtract(*np.quantile(known, [0.99, 0.01])))
     ends = (max(place.around[0], place.gap[0] - near), min(place.around[1], place.gap[1] + near),
@@ -721,9 +733,9 @@ def both_smooth(one: float, two: float) -> float:
 
 
 def _by_both_edges(table: ColumnTable, t, back, rng):
-    """A corner has two edges: y jumps along x below the limit of z, and jumps back along z beyond the
-    cutoff of x. A steep curve may look like one of them, so ``p_sharp`` becomes that of both. The
-    more abrupt one is told, unless somebody has named its place."""
+    """A corner has two edges: y jumps along x below the limit of z, and jumps back along z beyond
+    the cutoff of x. A steep curve may look like one of them, so ``p_sharp`` becomes that of both.
+    The more abrupt one is told, unless somebody has named its place."""
     table[t.group].back[t.running, t.target] = back
     if t.label is not None:
         return t
@@ -794,7 +806,9 @@ def without_other_axis(table: ColumnTable, events: list, rng) -> tuple[list, int
     from natex.sweep.runner import _ask_at
 
     gone = 0
-    for o in [e for e in events if e.lead.group is not None and isinstance(table[e.lead.group], Cut)]:
+    for o in [
+        e for e in events if e.lead.group is not None and isinstance(table[e.lead.group], Cut)
+    ]:
         g, after = table[o.lead.group], table[o.lead.running].values >= o.lead.cutoff
         moved = {m.target for m in o.members}
         for e in events:

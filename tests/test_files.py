@@ -38,7 +38,10 @@ def test_every_ordinary_export_is_the_same_table(name, how, tmp_path):
     if name == "titles.csv":
         path.write_text("Wages in three towns\n,,,\nSource: office,2020,,\n" + path.read_text())
     pd.testing.assert_frame_equal(typed_frame(read_table(path))[0], typed_frame(df)[0])
-    assert study(path, rng=np.random.default_rng(0)).profile == study(df, rng=np.random.default_rng(0)).profile
+    assert (
+        study(path, rng=np.random.default_rng(0)).profile
+        == study(df, rng=np.random.default_rng(0)).profile
+    )
     ds = Dataset.from_csv(path, treatment="förderung", outcome="wage")
     assert ds.n == 200 and ds.spec.treatment == "förderung = ja" and ds.spec.forcing == ["points"]
     done = CliRunner().invoke(app, ["discover", str(path), "--treatment", "förderung", "--outcome",
@@ -52,7 +55,11 @@ def test_blanks_beside_the_separator_belong_to_no_cell(tmp_path):
     path = tmp_path / "wages.csv"
     path.write_text('town, wage, year \nUlm, "1,200", 2001\nBonn, "1,300", 2002\nJena, , 2003\n')
     df = read_table(path)
-    assert list(df.columns) == ["town", "wage", "year"] and list(df["town"]) == ["Ulm", "Bonn", "Jena"]
+    assert list(df.columns) == ["town", "wage", "year"] and list(df["town"]) == [
+        "Ulm",
+        "Bonn",
+        "Jena",
+    ]
     assert list(df["wage"][:2]) == ["1,200", "1,300"] and df["wage"].isna()[2]
 
 
@@ -318,10 +325,18 @@ def test_the_ending_of_a_file_can_be_in_capitals(tmp_path):
 
 
 def test_stata_files_keep_the_words_behind_their_numbers(tmp_path):
-    df = _grants().rename(columns={"förderung": "arm"}).assign(town=pd.Categorical(_grants()["town"]))
+    df = (
+        _grants()
+        .rename(columns={"förderung": "arm"})
+        .assign(town=pd.Categorical(_grants()["town"]))
+    )
     df.to_stata(tmp_path / "t.dta", write_index=False, version=118)
-    pd.testing.assert_frame_equal(typed_frame(read_table(tmp_path / "t.dta"))[0], typed_frame(df)[0],
-                                  check_dtype=False, check_categorical=False)
+    pd.testing.assert_frame_equal(
+        typed_frame(read_table(tmp_path / "t.dta"))[0],
+        typed_frame(df)[0],
+        check_dtype=False,
+        check_categorical=False,
+    )
 
 
 def test_a_file_that_is_no_table_says_so(tmp_path):

@@ -468,9 +468,9 @@ def run_iv(
         varies = pd.Series(pair.stage.x).groupby(pair.group).nunique().max() > 1
         if study.within and varies and pair.cluster.ndim == 1:
             diagnostics["caveats"].append(
-                f"Neighbours often have the same weather. If several of the {level.n_groups:,} draws "
-                f"are alike in the same {study.within}, they count for less, and the table covers "
-                f"too few dates to allow for that: at least {MIN_GROUPS} are needed.")
+                f"Neighbours often have the same weather. If several of the {level.n_groups:,} "
+                f"draws are alike in the same {study.within}, they count for less, and the table "
+                f"covers too few dates to allow for that: at least {MIN_GROUPS} are needed.")
     diagnostics.update(
         treatment=pair.treatment, outcome=pair.outcome, selected=pair.stage.names,
         other_columns={"checked": len(pair.checked_columns),

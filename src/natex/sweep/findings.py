@@ -149,8 +149,8 @@ NAMED = {
 }
 CLOCKS = {"minute", "hour", "day", "week", "month", "quarter", "period", "round", "wave", "season",
           "term", "semester"}  # counted from 1 on
-UNITS = {"seconds", "minutes", "hours", "days", "weeks", "months", "quarters", "years", "km", "miles",
-         "meters", "metres", "cm", "mm", "kg", "tons", "dollars", "euros"}
+UNITS = {"seconds", "minutes", "hours", "days", "weeks", "months", "quarters", "years", "km",
+         "miles", "meters", "metres", "cm", "mm", "kg", "tons", "dollars", "euros"}
 SETTLED = 0.001  # a break in one column this sharp settles the place for the others
 A_QUARTER = 0.25  # a group with this share of the rows, or less, is not what "the rows" do
 FEW_THERE = 0.05  # of all rows on one side of a jump in their number: a list begins or ends there
@@ -590,8 +590,8 @@ def _told_share(v: Variable, e: Effect, s: _Ends) -> Told:
         told, left=shown[0], right=shown[1], size=size, rough=bool(never),
         beside=f". That is everything from {nothing} to {everything}: the data cannot tell."
         if whole else NARROW if v.kind == "binary" else _beside(v, e),
-        note=never and f"A share cannot be {never}, but the comparison does not know that: take its "
-        "numbers as a rough guess.")
+        note=never and f"A share cannot be {never}, but the comparison does not know that: take "
+        "its numbers as a rough guess.")
 
 
 def _amount(v: Variable | None, e: Effect, d: float) -> str:
@@ -628,7 +628,8 @@ def _told(v: Variable | None, e: Effect) -> Told:
     else:
         left, right = apart(_plain(v, e.left), _plain(v, e.right))
         told = Told(left, right, *(_amount(v, e, q) for q in (e.estimate, *e.ci)), _interval(v, e),
-                    _beside(v, e), of="difference" if v is not None and logs_of(v) is None else "change")
+                    _beside(v, e),
+                    of="difference" if v is not None and logs_of(v) is None else "change")
         if v is not None and v.base is not None:
             a, b = apart(e.left, e.right)
             told = replace(told, note=f"In the table {left} is {a} and {right} is {b}: "
@@ -989,7 +990,8 @@ FILLED_IN = Check(FILLED, None, "that a cell is filled in can say something abou
 def looked_up(group: str) -> Check:
     """``group`` holds the rows of which nobody knows what they are."""
     return Check(FILLED, None, f"{group} says that nobody knows: there are fewer such rows as soon "
-                 "as somebody looks them up, so this may be the work on the table and not the world",
+                 "as somebody looks them up, so this may be the work on the table and not the "
+                 "world",
                  needed=True)
 
 
@@ -1019,9 +1021,9 @@ def _by_definition(v: Variable, x: np.ndarray, c: float, h: float) -> list[Check
                 never = f"has {words} than {format_number(float(limit))}" if v.kind != "binary" \
                     else ("is without " if words == "less" else "has ") + v.key
                 return [Check("not by definition", False,
-                              f"no row just {side} that point {never}, but {100 * beyond.mean():.0f}"
-                              f"% just {other} do: {v.key} may be the rule itself or follow from it "
-                              "by definition")]
+                              f"no row just {side} that point {never}, but "
+                              f"{100 * beyond.mean():.0f}% just {other} do: {v.key} may be the "
+                              "rule itself or follow from it by definition")]
     return []
 
 
@@ -1036,7 +1038,8 @@ def _placebo(p: float, k: int, what: str, larger: int | None = None, why: str = 
     most = 0.05 if what == "groups" else 0.10
     if what == "groups" and larger == 0 and p > 0.10:
         return Check(f"placebo {what}", None, f"larger than at all of {k} other groups, but one of "
-                     f"{k + 1} has the largest change whatever happens (p = {p:.2g}{why})", needed=True)
+                     f"{k + 1} has the largest change whatever happens (p = "
+                     f"{p:.2g}{why})", needed=True)
     return _verdict(
         f"placebo {what}", p, p <= max(most, 1.001 / (k + 1)),
         f"larger than at {share} of {k} other {what} (p = {p:.2g}{why})",
@@ -1099,8 +1102,8 @@ def _one_group(result: LeaveOut, size=None) -> Check:
     p = result.share
     if size is not None and not result.stable and A_QUARTER < p < 1 and (
             abs(size.estimate - result.smallest) < 2 * size.se * np.sqrt(p / (1 - p))):
-        return Check(ONE_GROUP, None, f"mostly gone without {who}, but that is {p:.0%} of the rows: "
-                     "chance can do as much")
+        return Check(ONE_GROUP, None, f"mostly gone without {who}, but that is {p:.0%} of the "
+                     "rows: chance can do as much")
     return replace(_verdict(
         ONE_GROUP, result.smallest if result.n_checked else None, result.stable,
         f"remains without any one of {result.n_checked} groups",
@@ -1137,7 +1140,8 @@ def _stay_calm(w: Sides, many: Restless, whose: str, kind: str, rows: str, size:
                      f"well, {ways}", decisive=True)
     if story == "neither":
         return Check(name, False, f"neither {whose} nor {others} {change} abruptly at that moment "
-                     "when one looks at them alone: the distance between them may have grown slowly",
+                     "when one looks at them alone: the distance between them may have grown "
+                     "slowly",
                      decisive=True)
     if found and story == "more" and abs(w.others.estimate) >= EVERYBODY * abs(w.gap):
         return Check(name, False, f"{others} {change} as well at that moment, but less{size}: "
@@ -1362,7 +1366,9 @@ def measured_again(f: Finding, v: Variable | None) -> str:
         v = None if "counts" in f.evidence else v  # numbers of rows are no column of the table
         share, told = _ends(v), _told(v, f.effect).size.removeprefix("at most ")
         digits = len(told.split(" ")[0].partition(".")[2])  # as many as in the sentence
-        own = _amount(v, f.effect, own) if share is None else share.differ(share.times * own, digits)
+        own = (
+            _amount(v, f.effect, own) if share is None else share.differ(share.times * own, digits)
+        )
         own = own if told else ""  # nobody can say how large it is
     how = "with two straight lines close by" if by_a_curve(f.test) else "closer to the point"
     return "" if own == told else (
@@ -1758,13 +1764,15 @@ def _same_number(table: ColumnTable, f: Finding, rng: np.random.Generator) -> No
         left = "all" if kept[least] > 0.995 else f"{100 * max(kept[least], 0):.0f}%"
         f.sentence += f" With the mix of {least} held fixed, {left} of the change is left."
     f.assumption = f.assumption.replace("nothing else changed at that moment", "nothing else "
-                                        f"changed at that moment, not even which {rows} are recorded")
+                                        f"changed at that moment, not even which {rows} are "
+                                        "recorded")
     f.add(Check(SAME_NUMBER, False, f"the number of {of} {change} {moment} as well (p = {p:.2g}): "
                 f"{since}"))
 
 
 BESIDE_THEM = {"group": "but not for the others", "more": "more than for the others"}
-EVERYBODY = 0.5  # of the gap: if the others clearly change by that much as well, it is about everybody
+# of the gap: if the others clearly change by that much as well, it is about everybody
+EVERYBODY = 0.5
 
 
 def what_others_do(table: ColumnTable, t: Test, v: Variable, s: GroupSeries, gap: float,
@@ -1788,7 +1796,9 @@ def what_others_do(table: ColumnTable, t: Test, v: Variable, s: GroupSeries, gap
     return sides, _stay_calm(sides, many, who(g), t.kind, rows, common, found), story
 
 
-def jump_of_group(t: Test, story: str, e: Effect, jump: str, the: str, whose: str, where: str) -> str:
+def jump_of_group(
+    t: Test, story: str, e: Effect, jump: str, the: str, whose: str, where: str
+) -> str:
     """The headline of a jump in the gap between a group and the others, by who moved."""
     other_way = "drop" if e.estimate > 0 else "jump"
     return _title(t, {
@@ -1860,7 +1870,8 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                  f"the gap to the others already changed course before (p = {gap.course_p:.2g})",
                  "too few earlier periods to check the trend") if drifting else
         _verdict("parallel before", gap.pretrend_p, gap.pretrend_p > 0.05,
-                 f"the gap to the others was not already drifting before (p = {gap.pretrend_p:.2g})",
+                 f"the gap to the others was not already drifting before (p = "
+                 f"{gap.pretrend_p:.2g})",
                  f"the gap to the others was already drifting before (p = {gap.pretrend_p:.2g})",
                  "too few earlier periods to check the trend"),
         # "but not for the others": the others have to stay calmer than this group
@@ -1913,8 +1924,8 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     mine, rest = f"{rows} with {called(g)}", f"other {rows}"
     for one, n, these, those in ((1, s.n_treated, mine, rest), (0, s.n_control, rest, mine)):
         here = int((everyone & (flag == one)).sum())
-        sentence += _left_out(here - int(n.sum()), here, these, f"there are no {those} from the same "
-                              "period")
+        sentence += _left_out(here - int(n.sum()), here, these, f"there are no {those} from the "
+                              "same period")
     sentence += changed_elsewhere(t)
     if story == "both" and t.clear:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
@@ -1974,7 +1985,8 @@ def _inside(x: np.ndarray, t: Test, up: bool, rows: str) -> Check:
     """Where hardly any row lies on one side, a list begins or ends: with its own limit for who is
     listed, or with a limit in the world, such as a minimum wage. Only a rule tells them apart."""
     share, side = float(np.mean((x < t.cutoff) == up)), "below" if up else "above"
-    return Check(BEGINS, share > FEW_THERE, f"{share:.0%} of all {rows} lie {side}" if share > FEW_THERE
+    return Check(BEGINS, share > FEW_THERE, f"{share:.0%} of all {rows} lie "
+                                            f"{side}" if share > FEW_THERE
                  else f"only {share:.1%} of all {rows} lie {side}: the list may "
                  f"{'begin' if up else 'end'} here because of its own limit for who is listed")
 
@@ -2148,7 +2160,9 @@ def _feast(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         there = f"in {_the(v, rows)}{'' if group is None else f' for {who(table[group])}'}"
         headline = _title(t, f"A {_jump(e, told)} {there} {feast.when}",
                           f"change {there} {feast.when}")
-        seen = f"{span}, {_average(v, rows)}{'' if group is None else f' for {group}'} is {told.right}"
+        seen = (
+            f"{span}, {_average(v, rows)}{'' if group is None else f' for {group}'} is {told.right}"
+        )
     basis = f"the {2 * feast.beside} days around them and the same days of other years"
     sentence = _answer(
         t, e, told, f"{seen} instead of {told.the_left} that {basis} imply{told.both}.",
@@ -2321,8 +2335,8 @@ def _held_fixed(y, a, on, known, alike: list[Variable]) -> Check:
     if ratio <= 0.4:
         worst = min(alike, key=lambda x: left([x]))
         if left([worst]) <= 0.4 and two_periods(worst.values, a, on).p_value <= 0.01:
-            return Check("other variables", None, f"mostly gone when {worst.key} is held fixed, but "
-                         "that changed for the same rows: it may be the reason")
+            return Check("other variables", None, f"mostly gone when {worst.key} is held fixed, "
+                         "but that changed for the same rows: it may be the reason")
     return _verdict("other variables", ratio, ratio > 0.4,
                     f"remains when {k} other variables are held fixed",
                     f"mostly gone when {k} other variables are held fixed", "")
@@ -2385,7 +2399,8 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     there = f"in {_the(v, rows_are)} for {who(g)} {when}"
     return Finding(
         t, eff, checks, grade_of(checks, comparison=False),
-        _title(t, _who_moved(m, _jump(eff, told), there), f"jump {there}, compared with the others"),
+        _title(t, _who_moved(m, _jump(eff, told), there),
+               f"jump {there}, compared with the others"),
         _answer(t, eff, told, f"{seen} instead of {told.the_left} that the change among the "
                 f"others implies{told.both}.",
                 f"{seen}, and the change among the others implies {told.left}", "jump"),
@@ -2439,8 +2454,8 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
         _verdict("placebo assignments", c.p_value, c.p_value <= 0.10,
                  f"larger than chance explains (p = {c.p_value:.2g} from a t-test: with so many "
                  "rows nothing is drawn again)",
-                 f"no larger than chance explains (p = {c.p_value:.2g} from a t-test: that far from "
-                 "clear nothing is drawn again)", "too few rows for a t-test"),
+                 f"no larger than chance explains (p = {c.p_value:.2g} from a t-test: that far "
+                 "from clear nothing is drawn again)", "too few rows for a t-test"),
         _held_out(held.confirmed, held.n_halves, held.effect),
         single,
         _alike(table, arms, v, rng),
@@ -2463,8 +2478,8 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
             t, eff, told, f"{itself} instead of {told.left} for {no}{told.both}. It is {more} for "
             f"{(d > 0).sum()} of {c.units}.",
             f"{itself} and {told.left} for {no}", "change")
-        assumption = (f"This is causal if the two differ in nothing but {arms.column}. No table can "
-                      f"show that: {named}.")
+        assumption = (f"This is causal if the two differ in nothing but {arms.column}. No table "
+                      f"can show that: {named}.")
     else:
         among = f"{c.counts[1]:,} {rows_are} against {c.counts[0]:,}"
         if arms.whole:
@@ -2720,8 +2735,8 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                      "change is.")
     seen = np.unique(ids[(ids >= 0) & np.isfinite(r.values) & np.isfinite(policy.values)
                          & np.isfinite(v.values)]).size
-    sentence += _left_out(seen - n, seen, f"units ({t.unit})", "no before and after can be compared "
-                          "there")
+    sentence += _left_out(seen - n, seen, f"units ({t.unit})", "no before and after can be "
+                          "compared there")
     lasts = ", and if nothing of its effect is left once it has ended" if often else ""
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,
                    f"{CAUSAL} the adopting units would otherwise have moved in parallel with the "

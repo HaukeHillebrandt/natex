@@ -22,7 +22,9 @@ def _models(n=1200, seed=0, *, filled=False, notes_change=False, effect=0.0):
     late = when >= 2020
     text = np.array([f"taken from page {i}" for i in range(n)], dtype=object)
     some = rng.random(n) < np.where(late & notes_change, 0.8, 0.25)
-    price = np.where(rng.random(n) < np.where(late & filled, 0.85, 0.3), rng.normal(20, 3, n), np.nan)
+    price = np.where(
+        rng.random(n) < np.where(late & filled, 0.85, 0.3), rng.normal(20, 3, n), np.nan
+    )
     size = rng.normal(50, 5, n) + 5 * effect * late
     df = pd.DataFrame({
         "published": pd.to_datetime("2015-01-01") + pd.to_timedelta((when - 2015) * 365.25, "D"),

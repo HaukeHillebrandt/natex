@@ -411,7 +411,10 @@ def test_drafts_of_older_did_files_do_not_guess(tmp_path):
     for path in (render_paper(bundle, "md").markdown, research_brief(bundle, tmp_path)):
         text = path.read_text(encoding="utf-8")
         assert "Group whose treatment changed" not in text
-        assert "Group found, or the side that did not change (old results file): law in {never}" in text
+        assert (
+            "Group found, or the side that did not change (old results file): law in {never}"
+            in text
+        )
         assert "could not be computed" in text and "failed" not in text.split("## Robustness")[-1]
 
 

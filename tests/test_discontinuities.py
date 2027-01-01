@@ -408,8 +408,13 @@ def test_the_other_values_of_a_treatment_are_no_effect(tmp_path):
     rng = np.random.default_rng(2)
     points = rng.uniform(0, 100, 900).round(1)
     grant = np.select([points >= 60, points >= 30], ["large", "small"], "none")
-    df = pd.DataFrame({"points": points, "gain": rng.normal(size=900),
-                       **{f"grant_{g}": (grant == g).astype(int) for g in ("none", "small", "large")}})
+    df = pd.DataFrame(
+        {
+            "points": points,
+            "gain": rng.normal(size=900),
+            **{f"grant_{g}": (grant == g).astype(int) for g in ("none", "small", "large")},
+        }
+    )
     found = look(df, tmp_path)
     assert found.status == "design" and "none of" not in found.reason
     for design in found.diagnostics["designs"]:
@@ -818,7 +823,8 @@ def test_a_year_of_birth_hides_no_rule_by_age(tmp_path):
     pension = (born <= 1955).astype(int)
     df = pd.DataFrame({"age": 2020 - born, "birth_year": born, "pension": pension,
                        "health": 3 * pension + rng.normal(size=1500) - 0.1 * (2020 - born)})
-    for frame, where in ((df, "jumps at age = 65"), (df.drop(columns="age"), "drops at birth_year = 1956")):
+    for frame, where in ((df, "jumps at age "
+                              "= 65"), (df.drop(columns="age"), "drops at birth_year = 1956")):
         found = look(frame, tmp_path)
         assert found.status == "credible" and found.reason.startswith(f"pension {where} ")
 
@@ -961,7 +967,9 @@ def test_a_boundary_is_reported_with_the_variables_it_needs(tmp_path):
     df = pd.DataFrame({"reading": reading.round(1), "maths": maths.round(1),
                        "height": height.round(2), "place": place.astype(int),
                        "wage": (10 + 0.02 * reading + 4 * place + rng.normal(0, 3, n)).round(2)})
-    usable = [d for d in designs(look(df, tmp_path)).values() if d["status"] in ("credible", "design")]
+    usable = [
+        d for d in designs(look(df, tmp_path)).values() if d["status"] in ("credible", "design")
+    ]
     assert usable  # one line may be found at two of its places
     assert all(set(d["running"]) == {"reading", "maths"} for d in usable)
 

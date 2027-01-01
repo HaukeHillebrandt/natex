@@ -168,8 +168,9 @@ def nothing_clear(table: ColumnTable, tests: Sequence[Test], told: Collection[tu
     """One line per place that somebody named and where nothing is clear. Silence could also mean
     that nobody has looked.
 
-    Where something else is ``told`` about the place (axis, label), this is only said of columns that
-    were named as well. How large an effect could still be is an answer of its own (``--fdr 1``)."""
+    Where something else is ``told`` about the place (axis, label), this is only said of columns
+    that were named as well. How large an effect could still be is an answer of its own (``--fdr
+    1``)."""
     asked: dict[tuple, dict[tuple, list[Test]]] = {}
     for t in tests:
         if np.isfinite(t.p_value):
@@ -188,8 +189,15 @@ def nothing_clear(table: ColumnTable, tests: Sequence[Test], told: Collection[tu
                 f"p = {t.p_value:.2g}" if t.p_value < 1 else f"{AS_WELL} it as well"))
             continue
         # no p-value is worked out where the break is not worth its parameter
-        parts = [[f"{_outcome(table, k)}{_whose(table, g)}" + (f" (p = {o.p_value:.2g})" if some
-                  else "") for o, k, g in quiet if (o.p_value < 1) == some] for some in (True, False)]
+        parts = [
+            [
+                f"{_outcome(table, k)}{_whose(table, g)}"
+                + (f" (p = {o.p_value:.2g})" if some else "")
+                for o, k, g in quiet
+                if (o.p_value < 1) == some
+            ]
+            for some in (True, False)
+        ]
         out.append(f"{NOT_CLEAR}{_question(table, t, None, None)}: " + "; ".join(
             f"{before}{all_of(names, LISTED)}{after}" for names, before, after in zip(
                 parts, ("", f"{AS_WELL} "), ("", " as well")) if names))
@@ -221,7 +229,9 @@ def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None,
         other += [f" {v.key}: {why}" for v in table.of_kind("binary")
                   if (why := no_rule(table, v)) is not None][:3]
     if "dose" in designs and table.series is None and table.of_kind("time"):
-        other += [f" {v.key}: {no_steps(table, v, named=False)}" for v in table.of_kind("numeric")[:3]]
+        other += [
+            f" {v.key}: {no_steps(table, v, named=False)}" for v in table.of_kind("numeric")[:3]
+        ]
     return f"{NOTHING} with {any_of(list(designs))}: {'; '.join(needs)}" + (
         f".{'.'.join(other)}" if other else "")
 
@@ -243,7 +253,8 @@ def unanswered(table: ColumnTable, tests: Sequence[Test], designs: Sequence[str]
 def _few_dates(table: ColumnTable) -> list[str]:
     """That a date has too few values to search along it."""
     sizes = {v.key: np.unique(v.values[np.isfinite(v.values)]).size for v in table.of_kind("time")}
-    return [f"{k} has only {n} different dates (need {AXIS})" for k, n in sizes.items() if n < AXIS][:1]
+    return [f"{k} has only {n} different dates (need "
+            f"{AXIS})" for k, n in sizes.items() if n < AXIS][:1]
 
 
 def no_rule(table: ColumnTable, v: Variable, named: bool = False) -> str | None:
@@ -253,15 +264,17 @@ def no_rule(table: ColumnTable, v: Variable, named: bool = False) -> str | None:
     if table.series is not None or not times or not table.grouping():
         return None
     unit = table.panel.unit if table.panel is not None else table.grouping()[0]
-    t = next((t for t in times if table.panel is not None and t.source == table.panel.time), times[0])
+    t = next(
+        (t for t in times if table.panel is not None and t.source == table.panel.time), times[0]
+    )
     ok = (table.units[unit] >= 0) & np.isfinite(t.values) & np.isfinite(v.values)
     d = pd.DataFrame({"u": table.units[unit], "t": t.values, "y": v.values})[ok]
     if d.groupby("u")["y"].nunique().max() != 2 or _policy(table, t, v, named) is not None:
         return None
     cell = d.groupby(["u", "t"])["y"].mean()
     if ((cell > 0) & (cell < 1)).mean() > 0.02:
-        return (f"in one {unit} and one {t.key} some {table.rows_are} have it and others do not, so "
-                f"it is no rule for a {unit}")
+        return (f"in one {unit} and one {t.key} some {table.rows_are} have it and others do not, "
+                f"so it is no rule for a {unit}")
     if (k := d["t"].nunique()) > MOST_PERIODS:
         return (f"it changes within a {unit}, and that is only looked at for up to {MOST_PERIODS} "
                 f"different dates, not for {k:,}: weeks or months instead of days would do")
@@ -470,8 +483,8 @@ def _no_way(table: ColumnTable, rel: Relations, r: Variable, v: Variable | None,
             return f"{g.key} switches along {r.key} for all rows, so it is a period and no group"
         if g.law or not table.fixed(g):
             turns = _policy(table, r, g, named=True) is not None
-            return (f"{unit or 'a unit'} changes from one side of {g.key} to the other, so it is no "
-                    f"fixed group{'; ask for policy' if turns else ''}")
+            return (f"{unit or 'a unit'} changes from one side of {g.key} to the other, so it is "
+                    f"no fixed group{'; ask for policy' if turns else ''}")
         if v is not None and (v.source == g.source or rel.linked(v.key, g.key)):
             return "the group says the same as the outcome"
         if v is not None and v.kind == "binary" and g.source == unit:
@@ -653,9 +666,11 @@ def _counted(table: ColumnTable, t: Test) -> list[str]:
     for n, where in zip((before.sum(), after.sum()), (_sides(r, t.named)[0],
                                                       _sides(r, end or t.named)[1])):
         if n < 5:
-            out.append(f"{rows} are counted per {step_name(float(edges[1] - edges[0]), r)}, and "
-                       f"{f'only {n}' if n else 'none'} of these steps {'lies' if n == 1 else 'lie'}"
-                       f" {where} (need 5)")
+            out.append(
+                f"{rows} are counted per {step_name(float(edges[1] - edges[0]), r)}, and "
+                f"{f'only {n}' if n else 'none'} of these steps {'lies' if n == 1 else 'lie'}"
+                f" {where} (need 5)"
+            )
     return out
 
 
@@ -710,7 +725,7 @@ def _arms(table: ColumnTable, t: Test) -> list[str]:
     return out
 
 
-__all__ = ["INSTEAD", "NEEDS", "NOTHING", "NOT_CLEAR", "NO_ANSWER", "READ_AS", "explained", "fitted",
-           "no_answers", "no_design", "no_rule", "no_steps", "not_asked", "nothing_clear",
+__all__ = ["INSTEAD", "NEEDS", "NOTHING", "NOT_CLEAR", "NO_ANSWER", "READ_AS", "explained",
+           "fitted", "no_answers", "no_design", "no_rule", "no_steps", "not_asked", "nothing_clear",
            "nothing_to_test",
            "unanswered", "unasked_groups", "unusable"]

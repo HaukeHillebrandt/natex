@@ -818,7 +818,8 @@ def test_a_change_that_stays_is_not_back_afterwards():
 
 
 def test_one_odd_period_that_nobody_can_judge_is_no_answer():
-    """Three rows a period are too few to say that one is odd, and in the third nothing may begin."""
+    """Three rows a period are too few to say that one is odd, and in the third nothing may
+    begin."""
     rng = np.random.default_rng(0)
     y = rng.normal(0, 0.3, 14)
     y[2] += 9

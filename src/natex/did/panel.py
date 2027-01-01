@@ -146,7 +146,8 @@ def fixed_attributes(df: pd.DataFrame, unit: str, columns: list[str]) -> list[st
 
 
 def only_dates(df: pd.DataFrame, time: str, columns: list[str]) -> list[str]:
-    """The columns with one value per date, such as "post" or "era": they name a period, no group."""
+    """The columns with one value per date, such as "post" or "era": they name a period, no
+    group."""
     if not columns or 2 * df[time].nunique() > len(df):  # hardly a date has two rows to compare
         return []
     one = df.groupby(time, sort=False)[columns].nunique().le(1).all()

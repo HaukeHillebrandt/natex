@@ -205,7 +205,9 @@ class Step:
         """"for every 1 by which minwage goes up"."""
         if self.twice:
             return f"for every {'doubling' if self.up else 'halving'} of {self.amount.key}"
-        return f"for every {self.much} by which {self.amount.key} goes {'up' if self.up else 'down'}"
+        return (
+            f"for every {self.much} by which {self.amount.key} goes {'up' if self.up else 'down'}"
+        )
 
     @property
     def more(self) -> str:
@@ -264,16 +266,17 @@ def _larger_steps(e: DoseEffect, v: Variable, step: Step) -> Check:
     more, alike = e.more, same_as(e.more, e.estimate)
     if alike is None:
         return Check(MORE, None, "all units went about as far" if np.isnan(more.estimate) else
-                     "too few units, or steps that are too much alike, to see whether larger ones do "
-                     "more")
+                     "too few units, or steps that are too much alike, to see whether larger ones "
+                     "do more")
     low, high = (_steepness(v, q) for q in sorted(
         step.size * (more.estimate + k * more.se) for k in (-2, 2)))
     low = low.removesuffix(" points") if high.endswith(" points") else low
-    size = (f"({_steepness(v, step.size * more.estimate)} {step.per}; 95% interval {low} to {high})")
-    return Check(MORE, alike, f"among the units that changed it, those that went further changed more "
-                 f"{size}" if alike else
-                 f"among the units that changed it, those that went further did not change more {size}:"
-                 " it may count that the amount changed, and not how far")
+    size = (f"({_steepness(v, step.size * more.estimate)} {step.per}; 95% interval {low} to "
+            f"{high})")
+    return Check(MORE, alike, f"among the units that changed it, those that went further changed "
+                 f"more {size}" if alike else
+                 f"among the units that changed it, those that went further did not change more "
+                 f"{size}: it may count that the amount changed, and not how far")
 
 
 def _other_way(e: DoseEffect, v: Variable, step: Step) -> Check:
@@ -302,8 +305,8 @@ def _left_over(e: DoseEffect) -> Check:
     if high < 0.5:
         return Check(GONE, True, f"{back}, {max(100 * left, 0):.0f}% of the change is left")
     if low > 0 and left >= 0.5:
-        return Check(GONE, False, f"{back}, {100 * left:.0f}% of the change is still there: something "
-                     "that stays explains it as well")
+        return Check(GONE, False, f"{back}, {100 * left:.0f}% of the change is still there: "
+                     "something that stays explains it as well")
     who = "one unit" if e.remains.n == 1 else f"{e.remains.n} units"
     return Check(GONE, None, f"{who} went back to {'its' if e.remains.n == 1 else 'their'} first "
                  "amount: too few to see whether the change goes away as well")
@@ -348,7 +351,9 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
                  per_unit=PerUnit(e.estimate, e.ci, amount.key, _one_unit(amount), step.per))
     (one, many), rows = unit_words(t.unit), table.rows_are
     told, average, the = _told(v, eff), _average(v, rows), _the(v, rows)
-    others = f"{many} that kept theirs" if e.n_control else f"{many} that had not changed theirs yet"
+    others = (
+        f"{many} that kept theirs" if e.n_control else f"{many} that had not changed theirs yet"
+    )
     goes = f"when {amount.key} goes {'up' if step.up else 'down'}"
     sure = checks[4].passed
     yes = f"A {'rise' if move > 0 else 'fall'} in {the} {goes}"
@@ -361,12 +366,13 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
     there = known & np.all([np.isfinite(x.values) for x in (r, amount, v)], axis=0)
     seen, last = np.unique(ids[there]).size, float(e.trajectories["time"][-1])
     later = r.values[there][r.values[there] > last]  # when nobody was left to compare with
-    facts = (f"Until {r.show(last)}, {e.n_treated} of {n} {many} had changed {amount.key}, the first "
-             f"in {first}: " if later.size else
+    facts = (f"Until {r.show(last)}, {e.n_treated} of {n} {many} had changed {amount.key}, the "
+             f"first in {first}: " if later.size else
              f"{e.n_treated} of {n} {many} changed {amount.key}, first in {first}: ") + (
         f"{how_far(amount, change)}.")
     doubt = {True: "", None: " Whether larger steps do more cannot be told from these data.",
-             False: " Larger steps did not do more: it may count that it changed, not how far."}[sure]
+             False: " Larger steps did not do more: it may count that it changed, not how "
+                    "far."}[sure]
     sentence = _answer(
         t, eff, told, f"{step.for_every(one)}, {average} {went}{interval}, compared with {others}. "
         f"{facts}{doubt}",
@@ -380,20 +386,22 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
                      "change is.")
     if later.size:
         rest = "last one" if e.n_control == 1 else f"other {e.n_control}"
-        sentence += (f" The {rest} followed in {r.show(float(later.min()))}, so what came later can be "
-                     "compared with nobody and is not used.")
+        sentence += (f" The {rest} followed in {r.show(float(later.min()))}, so what came later "
+                     "can be compared with nobody and is not used.")
     sentence += _left_out(seen - n, seen, many, "no before and after can be compared there")
     return Finding(
         t, eff, checks, grade_of(checks, comparison=True),
         _title(t, yes, f"change in {the} {goes}"), sentence,
-        f"{CAUSAL} the {many} that changed {amount.key} would otherwise have moved in parallel with "
-        "the others, whether their steps were small or large.",
+        f"{CAUSAL} the {many} that changed {amount.key} would otherwise have moved in parallel "
+        "with the others, whether their steps were small or large.",
         evidence={"placebo": step.size * e.placebo, "dose": e, "step": step, "per": step.per})
 
 
 def _one_unit(amount: Variable) -> str:
     """What a slope is measured per: 1 on the scale of the column."""
-    return f"tenfold increase in {amount.key}" if amount.transform == "log10" else f"1 of {amount.key}"
+    return (
+        f"tenfold increase in {amount.key}" if amount.transform == "log10" else f"1 of {amount.key}"
+    )
 
 
 # ---------------------------------------------------------------------------------------
@@ -420,11 +428,15 @@ def draw_amount(plt, table: ColumnTable, f: Finding):
     ends = np.array([min(size.min(), 0.0), max(size.max(), 0.0)]) * 1.04
     wide = 0.16 * np.ptp(ends)  # of the cloud of those that did not move, on the axis of the steps
     if e.stayed.size:
-        cloud = ax.inset_axes([-wide / 2, 0, wide, 1], transform=ax.get_xaxis_transform(), sharey=ax)
+        cloud = ax.inset_axes(
+            [-wide / 2, 0, wide, 1], transform=ax.get_xaxis_transform(), sharey=ax
+        )
         raincloud(cloud, [e.stayed], labels=[""], colors=[MUTED])
         cloud.axis("off")
     if np.isfinite(e.ci).all():
-        ax.fill_between(ends, e.ci[0] * ends, e.ci[1] * ends, color=SIDES[1], alpha=0.12, linewidth=0)
+        ax.fill_between(
+            ends, e.ci[0] * ends, e.ci[1] * ends, color=SIDES[1], alpha=0.12, linewidth=0
+        )
     line, = ax.plot(ends, e.estimate * ends, color=SIDES[1], linewidth=2.4, zorder=2.5)
     beside = np.array([(size[:i] == s).sum() for i, s in enumerate(size)])  # as far as another one
     draw.dots(ax, size + 0.02 * np.ptp(ends) * (rain_offsets(size.size)[beside] - 0.5) * (

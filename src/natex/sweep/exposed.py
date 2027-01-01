@@ -106,7 +106,8 @@ STAYS = 1 / 3  # as much has to be left next to what happened at the same time
 HALF = 1 / 2  # and of a set of units that was put together because they changed most
 ALIKE = 0.8  # share of its variance from which on another column is the same amount once more
 MOST_OTHERS, MOST_LEVELS = 8, 12  # other columns that are held fixed, and levels of each
-ROUNDER = 3.0  # times as many different amounts on one side of a date: they are rounded on the other
+# times as many different amounts on one side of a date: they are rounded on the other
+ROUNDER = 3.0
 WAVES = 10.0  # a jump that is so much better than any wave (in BIC) is none
 CLASSES_OF_UNITS = 40  # of similar amounts, in which averages are compared as ratios
 PARTS = 40  # of the units, each of which is left out once to see how much the units differ
@@ -217,7 +218,8 @@ class Thirds:
 
 
 def _in_thirds(a: np.ndarray) -> tuple[np.ndarray, list[float]]:
-    """The third of every amount, and the largest amounts of all but the last. Ties stay together."""
+    """The third of every amount, and the largest amounts of all but the last. Ties stay
+    together."""
     values, first, count = np.unique(a, return_inverse=True, return_counts=True)
     share = np.cumsum(count) / a.size
     for k in (3, 2):
@@ -468,8 +470,8 @@ def _shuffled(p: float, k: int) -> Check:
     return replace(_verdict(
         "placebo amounts", p, p <= 0.05,
         f"larger than in {k - larger if larger else 'all'} of {k} shuffles of the amounts (p = "
-        f"{p:.2g})", f"{larger} of {k} shuffles of the amounts show a change at least as large (p = "
-        f"{p:.2g})", "the amounts cannot be shuffled"), decisive=True)
+        f"{p:.2g})", f"{larger} of {k} shuffles of the amounts show a change at least as large "
+        f"(p = {p:.2g})", "the amounts cannot be shuffled"), decisive=True)
 
 
 def _no_wave(case: _Case, s: SlopeSeries) -> Check:
@@ -521,7 +523,9 @@ def _same_kind(case: _Case, s: SlopeSeries, own: float, unit: str | None, rows: 
         n = np.stack([np.bincount(ids[sides == q], minlength=int(case.unit.max()) + 1)
                       for q in (0, 1)])
         seen = n.sum(axis=0) > 0
-        stay = (n >= 0.25 * np.median(n[:, seen], axis=1)[:, None]).all(axis=0) & (n > 0).all(axis=0)
+        stay = (n >= 0.25 * np.median(n[:, seen], axis=1)[:, None]).all(axis=0) & (n > 0).all(
+            axis=0
+        )
         if stay[seen].all():
             return Check(name, True, f"every {unit} is there before and after")
         left = case.change((case.unit >= 0) & stay[np.maximum(case.unit, 0)]) / own
@@ -575,8 +579,8 @@ def _measured_alike(case: _Case, s: SlopeSeries, own: float, rows: str) -> Check
     explained = bool(np.isfinite(left) and left <= REMAINS)
     how = (f"{format_number(after)} different amounts among {format_number(k)} {rows} from that "
            f"date on, {format_number(before)} among as many before" if rounder else
-           f"from that date on the amounts scatter {off[late].mean() / off[~late].mean():.2g} times "
-           "as much")
+           f"from that date on the amounts scatter {off[late].mean() / off[~late].mean():.2g} "
+           "times as much")
     return Check(
         name, not (explained or rounder), how + (
             f", and that explains most of the change if they are only recorded "
@@ -717,7 +721,10 @@ def side_by_side(case: _Case, s: SlopeSeries, z: np.ndarray, rho: float = 0.0
 
 
 def _case_of(table: ColumnTable, t: Test) -> _Case:
-    a, ids = held(table, t.running, t.group, t.unit), None if t.unit is None else table.units[t.unit]
+    a, ids = (
+        held(table, t.running, t.group, t.unit),
+        None if t.unit is None else table.units[t.unit],
+    )
     v = outcome_of(table, t.running, t.target, a, ids, break_at=(t.cutoff, t.kind))
     return _Case(table[t.running].values, v.values, a, ids, t.cutoff, t.kind, t.df > 0)
 
@@ -737,8 +744,11 @@ def _better(table: ColumnTable, t: Test, o: Test, ask: Callable[[ColumnTable, Te
         e, a = case.effect(s, rho=t.rho), case.a
         th = thirds_of(case, s, table[t.group], t.rho)
         calm = min((0, -1), key=lambda i: abs(th.change[i].estimate))
-        more = e.estimate * (np.clip(a, *amounts_between(a[case.known])) - th.amount[calm]) * case.post(
-            case.t - case.c)
+        more = (
+            e.estimate
+            * (np.clip(a, *amounts_between(a[case.known])) - th.amount[calm])
+            * case.post(case.t - case.c)
+        )
         y = table[t.target]
         rest = replace(y, values=y.values - np.where(np.isfinite(more), more, np.nan))
         apart = replace(table, _along={}, _cycles={}, variables=[
@@ -771,7 +781,8 @@ def _better(table: ColumnTable, t: Test, o: Test, ask: Callable[[ColumnTable, Te
         if not left(1, moved, moved.slopes()) >= HALF:
             return o
     if q <= 0.05 and not left(0, case, s) >= STAYS:
-        return t  # a small rest, or one with the opposite sign, is what the two do not share by luck
+        # a small rest, or one with the opposite sign, is what the two do not share by luck
+        return t
     steps = o.design == "dose"  # each unit took them at its own date: more than z can say
     return None if max(p, q) <= 0.05 or steps and p < q else t if q <= p else o
 
@@ -863,7 +874,8 @@ def _told_step(v: Variable, e: Effect, kind: str, per: str) -> Told:
         left, right = _two_slopes(v, e.left, e.right)
         low, high = (_steepness(v, e.left + q) for q in e.ci)
         return Told(f"{left} {per}", f"{right} {per}", f"{right} instead of {left} {per}", low,
-                    f"{high} {per}", f"{low} to {high}", of="second slope", note=log_note(v).strip())
+                    f"{high} {per}", f"{low} to {high}", of="second slope",
+                    note=log_note(v).strip())
     base, ends = logs_of(v), _ends(v)
     if base is not None:
         interval = " to ".join(_factors(*(base**q for q in e.ci)))
@@ -924,7 +936,9 @@ def examine_exposure(
     own, reach = gap.estimate, float(max(c - s.center[0], s.center[-1] - c))
     dose, th = dose_of(amount, a), thirds_of(case, s, amount, t.rho)
     estimates = {1.0: own} | {
-        m: case.effect(_some(s, np.abs(s.center - c) <= m * reach)).estimate for m in (0.4, 0.6, 0.8)}
+        m: case.effect(_some(s, np.abs(s.center - c) <= m * reach)).estimate
+        for m in (0.4, 0.6, 0.8)
+    }
     ratio = np.array([q / own for m, q in estimates.items() if m != 1.0 and np.isfinite(q)])
     fit = local_fit(s.center, s.slope, c, t.kind, weight=s.spread, rho=t.rho)
     fake = placebo_cutoffs(s.center, s.slope, c, t.kind, fit.bandwidth, weight=s.spread, rho=t.rho)
@@ -972,8 +986,8 @@ def examine_exposure(
         _others("other variables", fixed, "other columns")[0],
         _all_along(case, th, own, moved),
         _same_kind(case, s, own, t.unit, rows),
-        *(q for q in [_measured_alike(case, s, own, rows), _in_percent(case, s, v, float(np.nanmin(table[t.target].values)), own)]
-          if q is not None),
+        *(q for q in [_measured_alike(case, s, own, rows), _in_percent(
+            case, s, v, float(np.nanmin(table[t.target].values)), own)] if q is not None),
         _size(gap.ci),
     ]
     times = dose.step * (pace if t.kind == "kink" else 1.0)
@@ -987,7 +1001,8 @@ def examine_exposure(
     if abs(th.change[0].estimate) > abs(th.change[-1].estimate):
         end, up = "low", not up
     where, the = _where(r, t), _the(v, rows)
-    there = f"where {amount.key} is {end}, compared with where it is {'low' if end == 'high' else 'high'}"
+    opposite = "low" if end == "high" else "high"
+    there = f"where {amount.key} is {end}, compared with where it is {opposite}"
     if t.kind == "jump":
         headline = _title(t, f"A {'jump' if up else 'drop'} in {the} {where} {there}",
                           f"jump in {the} {where} {there}")
@@ -1016,8 +1031,8 @@ def examine_exposure(
         here - int(s.rows.sum()), here, rows, "there are too few others with another amount in "
         f"the same period{'' if ids is None else f', or no second row of the same {t.unit}'}")
     sentence += season_words(v.season)
-    usual = (f"the difference that {amount.key} makes would otherwise have gone on to change at the "
-             "same pace") if drifting else f"{the} would otherwise have gone on to depend on " \
+    usual = (f"the difference that {amount.key} makes would otherwise have gone on to change at "
+             "the same pace") if drifting else f"{the} would otherwise have gone on to depend on " \
         f"{amount.key} as before"
     return Finding(
         t, e, checks, grade_of(checks, comparison=not drifting), headline,
@@ -1060,7 +1075,9 @@ def draw_exposure(plt, table: ColumnTable, f: Finding):
     r, v, amount, s, th = (table[t.running], e["values"], table[t.group], e["series"], e["thirds"])
     after, u, dose = s.start >= c, s.center - c, e["per_step"]
     whose = "" if s.cells is None else f" of {s.cells.amount.size:,} units ({t.unit})"
-    note = f"Difference-in-differences with an amount · {int(s.rows.sum()):,} {table.rows_are}{whose}"
+    note = (
+        f"Difference-in-differences with an amount · {int(s.rows.sum()):,} {table.rows_are}{whose}"
+    )
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
     share, k = v.kind == "binary", len(th.label)
     gain = f.effect.estimate / dose.step * float(th.amount[-1] - th.amount[0])
@@ -1068,7 +1085,8 @@ def draw_exposure(plt, table: ColumnTable, f: Finding):
     level, there = th.level.copy(), th.rows > 0
     low, high = np.nanquantile(level, [0.01, 0.99])
     base = np.zeros(k)
-    if np.abs(gain).max() < 0.2 * (high - low):  # else nobody sees it: large and small are far apart
+    # else nobody sees it: large and small are far apart
+    if np.abs(gain).max() < 0.2 * (high - low):
         base = np.array([np.average(y[m], weights=n[m]) if (m := there_ & ~after).any() else np.nan
                          for y, n, there_ in zip(level, th.rows, there)])
     level = level - base[:, None]

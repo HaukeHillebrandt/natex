@@ -394,7 +394,8 @@ def test_a_unit_with_the_policy_from_the_start_is_left_out_and_counted():
 
 
 @pytest.mark.parametrize("adopters", [("s01",), ADOPTERS])
-@pytest.mark.parametrize("state, year", [("s09", 1998), ("s09", 2004), ("s01", 2004), ("s01", 1999)])
+@pytest.mark.parametrize("state, year", [
+    ("s09", 1998), ("s09", 2004), ("s01", 2004), ("s01", 1999)])
 @pytest.mark.parametrize("ends", [False, True])
 def test_a_single_wrong_cell_neither_hides_nor_invents_an_adopter(adopters, state, year, ends):
     """A 1 typed into the wrong row used to count as an adoption, a 0 as going on and off."""
@@ -611,7 +612,8 @@ def test_of_nested_groups_the_finest_one_with_differences_of_its_own_counts():
     follow = np.array([1, 6, 1, 1, 4, 1, 6, 1, 1, 5, 11, 6, 11, 11, 8, 11, 7, 11, 11, 8])
     d = pd.DataFrame({"county": [f"c{s:02d}{c:02d}" for s, c in zip(state, county, strict=True)],
                       "district": [f"d{s:02d}{c % 4}" for s, c in zip(state, county, strict=True)],
-                      "state": [f"s{s:02d}" for s in state], "region": [f"r{s // 5}" for s in state],
+                      "state": [f"s{s:02d}" for s in state],
+                      "region": [f"r{s // 5}" for s in state],
                       "year": 2000 + year,
                       "law": ((county < follow[state]) & (year >= 4)).astype(int)})
     places = ["region", "state", "district", "county"]

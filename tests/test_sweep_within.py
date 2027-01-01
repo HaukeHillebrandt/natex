@@ -96,7 +96,8 @@ def _panel(units=30, periods=20, seed=0):
         "rich": np.where(i % 3, "yes", "no"),
         "mood": rng.choice(["good", "bad"], i.size),  # comes and goes
         "law": ((i < 12) & (t >= 5 + i % 4)).astype(int),
-        "wage": level[0][i] + rng.normal(size=i.size), "jobs": level[1][i] + rng.normal(size=i.size),
+        "wage": level[0][i] + rng.normal(size=i.size),
+        "jobs": level[1][i] + rng.normal(size=i.size),
     })
 
 
@@ -225,7 +226,9 @@ def test_a_group_with_few_rows_or_a_constant_outcome_is_not_tried():
     df.loc[(df["region"] == "South") & (np.arange(len(df)) % 8 > 0), "pay"] = np.nan
     table = build_table(df)
     rng = np.random.default_rng(0)
-    alone = {t.kind: t for t in run_job(table, Job("within", "score", ("grant",), groups=NAMES), rng)}
+    alone = {
+        t.kind: t for t in run_job(table, Job("within", "score", ("grant",), groups=NAMES), rng)
+    }
     assert alone["jump"].group == "region = North" and alone["jump"].p_value < 1e-6
     assert alone["jump"].cutoff == 60.0
     few = df.assign(pay=df["pay"].where(np.arange(len(df)) % 9 == 0))
@@ -284,7 +287,10 @@ def test_a_rule_of_one_region_is_found_there_and_said_once(found):
                           "North, and only there")
     assert f.sentence.startswith("In region = North, the share of rows with treated goes from ")
     assert f.effect.ci[0] < 0.6 < f.effect.ci[1]  # the jump there, not the one of all rows
-    assert _checks(f)["only there"].passed and "among the other rows" in _checks(f)["only there"].detail
+    assert (
+        _checks(f)["only there"].passed
+        and "among the other rows" in _checks(f)["only there"].detail
+    )
     assert f.grade == "moderate" and _checks(f)["known rule"].passed is None  # nobody says why
     # more people from the North among the treated is the same fact seen from the other side
     assert not any("region" in x.test.target for x in found.findings)
@@ -307,7 +313,10 @@ def test_a_break_of_all_rows_is_no_finding_about_a_group():
 @pytest.mark.parametrize("seed", [6, 9, 17])
 def test_a_break_of_all_rows_is_not_given_to_the_group_that_moved_most(seed):
     # one of eleven groups always moves clearly more than the others by chance
-    df, rng = _people(seed, 1500, FIVE, share=None, pay=3.5, regions=FIVE), np.random.default_rng(seed)
+    df, rng = (
+        _people(seed, 1500, FIVE, share=None, pay=3.5, regions=FIVE),
+        np.random.default_rng(seed),
+    )
     for column in ("smoker", "insured", "owner"):
         df[column] = rng.choice(["yes", "no"], len(df))
     (f,) = _sweep(df, running=["score"], targets=["pay"]).findings
@@ -375,7 +384,10 @@ def test_more_from_the_north_among_the_treated_is_not_told(seed):
 
 def test_a_bend_in_one_group_is_not_told_along_the_variable_that_it_changed():
     rng = np.random.default_rng(3)
-    x, school = np.round(rng.uniform(0, 50, 2400), 1), rng.choice(["public", "church", "free"], 2400)
+    x, school = (
+        np.round(rng.uniform(0, 50, 2400), 1),
+        rng.choice(["public", "church", "free"], 2400),
+    )
     more = np.where(school == "church", 2.0 * np.clip(x - 25, 0, None), 6 * (school == "free"))
     df = pd.DataFrame({"hours": x, "school": school, "age": np.round(rng.uniform(10, 18, 2400), 1),
                        "result": np.round(40 + 0.3 * x + more + rng.normal(0, 5, 2400), 1)})

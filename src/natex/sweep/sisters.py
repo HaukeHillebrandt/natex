@@ -60,8 +60,8 @@ def _job(t: Test, mine: ColumnTable, other: ColumnTable) -> Job | None:
     if t.design not in ASKED or not known.issuperset(needed) or t.unit is not None and (
             t.unit not in other.units):
         return None
-    job = Job(t.design, t.running, (t.target,), t.group, t.unit, label="the same as in another table",
-              named=True)
+    job = Job(t.design, t.running, (t.target,), t.group, t.unit,
+              label="the same as in another table", named=True)
     if not np.isfinite(t.cutoff) or t.design in ("waves", "policy", "dose"):
         return job
     here, there = mine[t.running].transform, other[t.running].transform
@@ -69,7 +69,9 @@ def _job(t: Test, mine: ColumnTable, other: ColumnTable) -> Job | None:
         move = {"log10": lambda x: 10.0**x}.get(here, np.log10 if there == "log10" else None)
         if move is None:
             return None
-        return replace(job, **{k: None if x is None else float(move(x)) for k, x in place(t).items()})
+        return replace(
+            job, **{k: None if x is None else float(move(x)) for k, x in place(t).items()}
+        )
     return replace(job, **place(t))
 
 

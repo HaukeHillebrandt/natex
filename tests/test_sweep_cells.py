@@ -108,7 +108,8 @@ def test_a_total_is_no_unit_of_a_panel(total, how):
     table = build_table(_firms(1, total, how))
     groups = {v.key for v in (*table.variables, *table.unit_flags) if v.source == "firm"}
     assert groups == {"firm = Ash", "firm = Birch", "firm = Cedar"} and table.panel.n_units == 3
-    assert table.notes == [f"firm: the rows of '{total}' are the {how} of the others and are left out."]
+    assert table.notes == [f"firm: the rows of '{total}' are the {how} of the others and are left "
+                           "out."]
 
 
 @pytest.mark.parametrize("total", ["Zeta", "All firms"])
@@ -136,7 +137,9 @@ def test_what_only_nearly_adds_up_is_no_total(seed):
 def test_a_name_such_as_world_needs_numbers_that_fit():
     """A newspaper called World sells less than the others."""
     df = _firms(3, "World")
-    df.loc[df.firm == "World", "sales"] = np.round(20 + np.random.default_rng(0).normal(0, 2, 60), 1)
+    df.loc[df.firm == "World", "sales"] = np.round(
+        20 + np.random.default_rng(0).normal(0, 2, 60), 1
+    )
     table = build_table(df)
     assert table.panel.n_units == 4 and not table.notes
 
@@ -154,9 +157,18 @@ def test_people_with_damaged_numbers_are_no_cells():
 def test_runs_that_happened_once_are_events():
     """Every run has its own model, team and day. Nothing is followed from day to day."""
     rng = np.random.default_rng(20)
-    df = pd.DataFrame([(f"model {rng.integers(40)}", f"team {rng.integers(8)}", rng.normal(),
-                        pd.Timestamp("2025-05-01") + pd.Timedelta(days=int(d))) for d in range(160)],
-                      columns=["model", "team", "score", "created"])
+    df = pd.DataFrame(
+        [
+            (
+                f"model {rng.integers(40)}",
+                f"team {rng.integers(8)}",
+                rng.normal(),
+                pd.Timestamp("2025-05-01") + pd.Timedelta(days=int(d)),
+            )
+            for d in range(160)
+        ],
+        columns=["model", "team", "score", "created"],
+    )
     table = build_table(df)
     assert table.panel is None and table.cells == ()
 
@@ -185,8 +197,10 @@ def test_two_waves_of_people_stay_people():
     (("Total", "Ada", "Bix"), "Total"), (("World", "Chad", "Peru"), "World")])
 def test_which_names_mean_a_total(scale, total):
     rng = np.random.default_rng(17)
-    df = pd.DataFrame([(f"question {q}", a, pct) for q in range(30) for a, pct in _shares(rng, scale)],
-                      columns=["question", "lab", "pct"])
+    df = pd.DataFrame(
+        [(f"question {q}", a, pct) for q in range(30) for a, pct in _shares(rng, scale)],
+        columns=["question", "lab", "pct"],
+    )
     found = total_rows(df["lab"], pd.factorize(df["question"])[0], [df["pct"].to_numpy()])
     assert (None if found is None else found[0]) == total
     df["pct"] = rng.uniform(5, 60, len(df))  # no name is believed if the numbers say otherwise
@@ -307,9 +321,13 @@ def test_a_group_without_a_single_case_is_no_proof():
 def test_a_group_with_too_few_rows_around_the_break_is_no_crash():
     rng = np.random.default_rng(7)
     n = 160
-    df = pd.DataFrame({
-        "day": pd.to_datetime("2025-03-01") + pd.to_timedelta(np.sort(rng.integers(0, 500, n)), "D"),
-        "lab": np.where(rng.random(n) < 0.12, "A", rng.choice(["B", "C", "D"], n))})
+    df = pd.DataFrame(
+        {
+            "day": pd.to_datetime("2025-03-01")
+            + pd.to_timedelta(np.sort(rng.integers(0, 500, n)), "D"),
+            "lab": np.where(rng.random(n) < 0.12, "A", rng.choice(["B", "C", "D"], n)),
+        }
+    )
     df["score"] = rng.normal(size=n) + 3 * ((df.lab == "A") & (df.day > "2026-03-01"))
     df["cost"] = np.exp(rng.normal(size=n))
     r = sweep(df)

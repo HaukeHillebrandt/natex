@@ -366,7 +366,9 @@ def _pile(x, edges, expected, step, lo: float, hi: float, excess: float) -> dict
     x, v, dust = np.sort(x), np.r_[pile, others], 2e-6 * width
 
     def within(reach: float) -> np.ndarray:
-        return (np.searchsorted(x, v + reach, "right") - np.searchsorted(x, v - reach)).astype(float)
+        return (np.searchsorted(x, v + reach, "right") - np.searchsorted(x, v - reach)).astype(
+            float
+        )
 
     held = within(dust)
     around = within(r / 2 + dust) - held

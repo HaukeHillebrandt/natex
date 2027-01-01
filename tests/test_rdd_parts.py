@@ -69,8 +69,12 @@ def test_labels_and_record_numbers_measure_nothing():
 
 def test_only_the_finest_of_several_copies_is_searched():
     x = np.random.default_rng(0).uniform(0, 100, 400)
-    table = [numeric("rounded", np.round(x / 5) * 5), numeric("celsius", x), numeric("kelvin", x + 273),
-             numeric("other", x[::-1])]
+    table = [
+        numeric("rounded", np.round(x / 5) * 5),
+        numeric("celsius", x),
+        numeric("kelvin", x + 273),
+        numeric("other", x[::-1]),
+    ]
     assert copies(table) == {"rounded": "celsius", "kelvin": "celsius"}
 
 
@@ -601,7 +605,9 @@ def test_a_boundary_in_many_columns_is_told_in_a_short_sentence():
     where, _, _ = place(search_across(columns, t, None, rng).tests[0])
     assert re.fullmatch(r"a \+ [\d.]+ x b \+ [\d.]+ x c and [45] smaller terms = [\d.]+, "
                         r"near a = [\d.]+, b = [\d.]+, c = [\d.]+ and 5 more", where), where
-    total, start = (float(re.search(p, where)[1]) for p in (r"terms = ([\d.]+)", r"near a = ([\d.]+)"))
+    total, start = (
+        float(re.search(p, where)[1]) for p in (r"terms = ([\d.]+)", r"near a = ([\d.]+)")
+    )
     assert abs(total - 225) < 25 and 0 < start < 100  # 1800 divided by the weight of a
 
 

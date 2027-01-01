@@ -425,8 +425,14 @@ def ambition(rng) -> Table:
 
 def coin_flip(rng) -> Table:
     n = 800
-    return pd.DataFrame({"score": rng.normal(size=n).round(3), "distance": rng.normal(size=n).round(3),
-                         "grant": rng.integers(0, 2, n), "pay": rng.normal(size=n).round(3)}), {}
+    return pd.DataFrame(
+        {
+            "score": rng.normal(size=n).round(3),
+            "distance": rng.normal(size=n).round(3),
+            "grant": rng.integers(0, 2, n),
+            "pay": rng.normal(size=n).round(3),
+        }
+    ), {}
 
 
 # ---------------------------------------------------------------------------------------

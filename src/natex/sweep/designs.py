@@ -547,7 +547,8 @@ def _axes(table: ColumnTable, rel: Relations) -> list[Variable]:
     return out
 
 
-SHARES = {"share", "percent", "pct", "perc", "percentage", "vote", "votes", "fraction", "proportion"}
+SHARES = {"share", "percent", "pct", "perc", "percentage", "vote", "votes", "fraction",
+          "proportion"}
 
 
 def natural_points(table: ColumnTable, rel: Relations) -> list[tuple[str, float, str]]:
@@ -729,7 +730,8 @@ def _the_other(table: ColumnTable, g: Variable) -> Variable | None:
 
 # the same question along a measured variable and along time
 ON_A_MAP = {"lat", "latitude", "lon", "lng", "longitude", "easting", "northing"}  # towns pile up
-A_RANK = {"rank", "ranks", "ranking"}  # everybody has a place: who is missing says how rows were chosen
+# everybody has a place: who is missing says how rows were chosen
+A_RANK = {"rank", "ranks", "ranking"}
 TWIN = {"rd": "its", "its": "rd", "density": "arrivals", "arrivals": "density", "within": "did",
         "did": "within"}
 
@@ -1363,9 +1365,10 @@ def run_job(
     """Run one job: one running variable (and group) against all of its targets."""
     if mixed := unanswerable(table, job):
         left = tuple(k for k in job.targets if k not in mixed)
-        return [*(run_job(table, replace(job, targets=left), rng, replicas=replicas) if left else ()),
-                *(a for k, why in mixed.items() for a in failed_tests(
-                    replace(job, targets=(k,)), why))]
+        return [
+            *(run_job(table, replace(job, targets=left), rng, replicas=replicas) if left else ()),
+            *(a for k, why in mixed.items() for a in failed_tests(replace(job, targets=(k,)), why)),
+        ]
     table = part_of(table, job)
     r = table[job.running]
     x, timed = r.values, r.kind == "time"
@@ -1446,7 +1449,9 @@ def _by_itself(table: ColumnTable, job: Job, key: str, rng: np.random.Generator,
     part = table.within(job.group)
     if key not in part:
         return failed_tests(replace(job, targets=(key,)), "too few rows with the rarer value")
-    tests = _break_tests(part, replace(job, design="its", targets=(key,), group=None), rng, replicas)
+    tests = _break_tests(
+        part, replace(job, design="its", targets=(key,), group=None), rng, replicas
+    )
     return [a for t in tests[key].values() for a in _told(job, key, t, timed=timed)]
 
 

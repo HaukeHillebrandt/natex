@@ -36,8 +36,8 @@ def tell(table: ColumnTable, f: Finding) -> None:
     t = f.test
     v, r = filled_in(table, t), table[t.running]
     dated = r.kind == "time"
-    f.assumption = ("This says something about the world only if the table was kept in the same way "
-                    f"{'before and after' if dated else 'on both sides of that value'}.")
+    f.assumption = ("This says something about the world only if the table was kept in the same "
+                    f"way {'before and after' if dated else 'on both sides of that value'}.")
     if v is None or not dated or t.kind != "jump" or t.design != "its" or t.between is not None:
         return
     known = np.isfinite(r.values)

@@ -195,11 +195,13 @@ def test_the_command_says_why_nothing_could_be_tested(tmp_path):
 
 
 @pytest.mark.parametrize("kw, said", [
-    ({"designs": ["its"], "targets": ["births"]}, "Only jumps and bends along time (its) in births "),
+    ({"designs": ["its"], "targets": ["births"]}, "Only jumps and bends along time (its) in "
+                                                  "births "),
     ({"targets": ["births", "deaths"]}, "Only breaks in births or deaths "),
     ({"groups": ["law"]}, "Only breaks that concern law "),
     ({"running": ["year"]}, "Only breaks along year "),
-    ({"search": False, "at": [("year", 1995, None)]}, "Only the cutoffs and dates "), ({}, "Every ")])
+    ({"search": False, "at": [("year", 1995, None)]}, "Only the cutoffs and "
+                                                      "dates "), ({}, "Every ")])
 def test_the_page_says_what_a_restricted_search_looked_for(kw, said, tmp_path):
     df = _births().assign(deaths=_deaths().deaths, law=np.tile([0, 1], 25))
     r = sweep(df.drop(columns="id"), name="t", replicas=19, **kw)

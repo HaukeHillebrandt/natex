@@ -300,7 +300,9 @@ class SpellScanner:
             self.reason = "no spell leaves enough rows and periods before it and after it"
             return
         # (first position, first one after it) of every spell that is tried
-        self.pairs = np.concatenate([np.add.outer(np.arange(a, b), (0, k)) for k, a, b in self.runs])
+        self.pairs = np.concatenate(
+            [np.add.outer(np.arange(a, b), (0, k)) for k, a, b in self.runs]
+        )
         wide = s.center[-1] - s.center[0]
         u = (s.center - s.center[0]) / wide
         corner = (s.start[at[:: max(1, m // 40)]] - s.center[0]) / wide
@@ -866,7 +868,8 @@ def _inverse(left: np.ndarray, size: float | np.ndarray) -> np.ndarray:
 
 
 def _whole(pair: np.ndarray, gains: Callable) -> tuple[int, int]:
-    """The best spell of whole periods among those next to ``pair``, whose ends can lie within one."""
+    """The best spell of whole periods among those next to ``pair``, whose ends can lie within
+    one."""
     first, stop = (np.unique([np.floor(p), np.ceil(p)]).astype(int) for p in pair)
     size = np.stack([gains(first, int(b)) for b in stop], axis=1)
     a, b = np.unravel_index(int(size.argmax()), size.shape)
@@ -949,7 +952,9 @@ class _Null:
         if z.kind == "counts":
             rate = np.clip((np.maximum(value, 0) / 2) ** 2 - 3 / 8, 0, 1e12)
             lot = float(z.variance[0]) - 1  # a negative binomial: many small lots, few large ones
-            value = 2 * np.sqrt(rng.poisson(rng.gamma(rate / lot, lot) if lot > 0 else rate) + 3 / 8)
+            value = 2 * np.sqrt(
+                rng.poisson(rng.gamma(rate / lot, lot) if lot > 0 else rate) + 3 / 8
+            )
         elif z.kind == "shares":
             n = np.maximum(z.rows.round(), 1).astype(int)[:, None]
             value = rng.binomial(n, np.clip(value, 0, 1)) / n
@@ -1183,7 +1188,8 @@ def _straight(c: Course, rho: float) -> bool:
 
 def _enough(before: int, after: int) -> bool:
     """Do the periods around a spell say what would have been without it? On one side there may be
-    very few, as where a new level began two months before a rush, if there are many on the other."""
+    very few, as where a new level began two months before a rush, if there are many on the
+    other."""
     few, many = sorted((int(before), int(after)))
     return few >= SIDE or few >= 1 and many >= 2 * SIDE
 

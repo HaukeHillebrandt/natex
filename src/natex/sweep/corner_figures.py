@@ -91,7 +91,8 @@ def beside_the_others(fig, ax, side, table: ColumnTable, f, others) -> None:
 
 
 def room_for_groups(f) -> tuple[int, float]:
-    """(panels, height of the support figure): one more panel if groups have cutoffs of their own."""
+    """(panels, height of the support figure): one more panel if groups have cutoffs of their
+    own."""
     n = len(f.evidence.get("groups") or [])
     return (1, max(2.5, 1.1 + 0.24 * min(n, MOST_GROUPS))) if n > 1 else (0, 2.5)
 

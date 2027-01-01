@@ -88,9 +88,12 @@ def _plot_label_noise(df: pd.DataFrame, path: Path) -> None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, ax = _styled_axes(plt, "Label-noise protocol: top-1 NIG vs rho", "rho = P(T_rho = T)", "NIG")
+    fig, ax = _styled_axes(plt, "Label-noise protocol: top-1 NIG vs "
+                                "rho", "rho = P(T_rho = T)", "NIG")
     sub = df.sort_values("rho")
-    ax.plot(sub["rho"], sub["nig_mean"], color=_SERIES_COLORS[0], linewidth=2, marker="o", markersize=6)
+    ax.plot(
+        sub["rho"], sub["nig_mean"], color=_SERIES_COLORS[0], linewidth=2, marker="o", markersize=6
+    )
     fig.tight_layout()
     fig.savefig(path, facecolor=_SURFACE)
     plt.close(fig)
@@ -104,7 +107,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="zeta grid (default: per-kind paper grid)")
     parser.add_argument("--degrees", type=int, nargs="+", default=(1, 2, 4))
     parser.add_argument("--models", nargs="+", default=None,
-                        help="treatment models (default: auto for real; normal+bernoulli for binary)")
+                        help="treatment models (default: auto for real; normal+bernoulli for "
+                             "binary)")
     parser.add_argument("--n-experiments", type=int, default=50)
     parser.add_argument("--n", type=int, default=1000)
     parser.add_argument("--k", type=int, default=50)

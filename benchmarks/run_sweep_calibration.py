@@ -176,7 +176,8 @@ ALLIES = {"area 3", "area 7", "area 11", "area 14"}
 
 
 def _allies(rng, units=16, periods=20):
-    """Four areas change together in one year. No column says which, or that they belong together."""
+    """Four areas change together in one year. No column says which, or that they belong
+    together."""
     common = np.cumsum(rng.normal(0, 0.5, periods))
     rows = []
     for i in range(units):
@@ -205,19 +206,25 @@ def _holiday(rng):
 def _schools(rng, n=1500):
     """Eight schools admit from a score of their own. Admission raises later pay."""
     df = pd.DataFrame({
-        "school": rng.integers(0, 8, n), "score": np.round(np.clip(rng.normal(60, 15, n), 0, 100), 1),
+        "school": rng.integers(0, 8, n),
+        "score": np.round(np.clip(rng.normal(60, 15, n), 0, 100), 1),
         "distance": np.round(rng.gamma(2, 3, n), 1), "siblings": rng.poisson(1.2, n)})
     own, level = rng.permutation(np.arange(46, 78, 4)), rng.normal(0, 0.15, 8)
     admitted = df["score"].to_numpy() >= own[df["school"]]
-    df["later_pay"] = np.round(np.exp(3 + 0.006 * df["score"] + level[df["school"]] + 0.25 * admitted
-                                      + rng.normal(0, 0.45, n)), 1)
+    df["later_pay"] = np.round(
+        np.exp(
+            3 + 0.006 * df["score"] + level[df["school"]] + 0.25 * admitted + rng.normal(0, 0.45, n)
+        ),
+        1,
+    )
     df["admitted"] = np.where(admitted, "yes", "no")
     df["school"] = "School " + pd.Series(list("ABCDEFGH"))[df["school"]].to_numpy()
     return df
 
 
 def _old_and_poor(rng, recorded=True, n=2500):
-    """Those of 65 or more with an income of at most 28,000 get a card, and see a doctor more often."""
+    """Those of 65 or more with an income of at most 28,000 get a card, and see a doctor more
+    often."""
     df = _survey(rng, n)
     card = (df["age"] >= 65) & (df["income"] <= 28_000)
     df["visits"] = rng.poisson(np.exp(0.2 + 0.02 * (df["age"] - 40) + np.log(1.7) * card))
@@ -243,7 +250,8 @@ def _tax_steps(rng, units=40, periods=20):
             law[rng.integers(5, periods - 3):] = 1
         noise = rng.normal(0, 3) + rng.normal(0, 0.03) * np.arange(periods) + common
         rows.append(pd.DataFrame({
-            "state": f"state {i + 1}", "year": 2000 + np.arange(periods), "tax": tax, "new_law": law,
+            "state": f"state {i + 1}", "year": 2000 + np.arange(periods), "tax": tax,
+            "new_law": law,
             "sales": np.round(60 + noise + _ar(rng, periods, 0.6) - 0.6 * tax, 2),
             "shops": np.round(30 + rng.normal(0, 4) + 2 * _ar(rng, periods, 0.5), 1)}))
     return pd.concat(rows, ignore_index=True)
@@ -332,12 +340,14 @@ WORLDS = {
     "records": World(_records, "1,500 dated sales, trends per kind, season, fat tails"),
     "panel": World(_panel, "30 areas over 40 quarters, common shocks, autocorrelation"),
     "series": World(_series, "5 monthly series over 8 years, one a random walk"),
-    "growing field": World(_growing_field, "900 dated rows, exponential growth, values that go missing"),
+    "growing field": World(_growing_field, "900 dated rows, exponential growth, values that go "
+                                           "missing"),
     "score rule": World(_scholarship, "aid from 60 points raises later pay by 1 SD (fuzzy)",
                         lambda f, c: f.test.running == "test" and "later_pay" in f.test.target
                         and 57 <= c <= 61),
     "rule for one region": World(
-        _regional_rule, "3,000 people, aid for 55% instead of 15% from 60 points in one of 4 regions",
+        _regional_rule, "3,000 people, aid for 55% instead of 15% from 60 points in one of 4 "
+                        "regions",
         lambda f, c: f.test.running == "test" and "aid" in f.test.target
         and f.test.group == "region = North" and 57 <= c <= 61),
     "new rule for all": World(_new_rule, "sizes jump by 60% (0.9 SD) one day",
@@ -358,10 +368,11 @@ WORLDS = {
         lambda f, c: f.test.label == "Chinese New Year" and f.test.target.endswith("kind = B")),
     "cutoff of each school": World(
         _schools, "1,500 pupils, 8 schools admit from scores of their own: later pay +0.5 SD",
-        lambda f, c: "later_pay" in f.test.target and f.test.running == "score \u2212 cutoff by school"
-        and f.test.group is None),
+        lambda f, c: "later_pay" in f.test.target and (
+            f.test.running == "score \u2212 cutoff by school") and f.test.group is None),
     "two conditions": World(
-        _old_and_poor, "2,500 people, a card from 65 on with a low income: 70% more visits", _corner),
+        _old_and_poor, "2,500 people, a card from 65 on with a low income: 70% more "
+                       "visits", _corner),
     "two conditions, unrecorded": World(
         _old_and_poor_unrecorded, "4,000 people, the same without a column for the card", _corner),
     "tax in steps": World(_tax_steps, "40 states change a tax in steps, −0.6 SD for every point",
@@ -421,7 +432,8 @@ def summary(rows: pd.DataFrame) -> str:
             continue
         found = (f"{d['found'].mean():.0%} | {d['led'].mean():.0%}" if world.hit else "– | –")
         lines.append(f"| {name} | {world.about} | {len(d)} | {d['asked'].median():.0f} | "
-                     f"{(d['reported'] > 0).mean():.0%} | {(d['strong'] > 0).mean():.0%} | {found} |")
+                     f"{(d['reported'] > 0).mean():.0%} | {(d['strong'] > 0).mean():.0%} | "
+                     f"{found} |")
     return "\n".join(lines)
 
 

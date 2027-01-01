@@ -209,7 +209,8 @@ ALONG = ("rd", "within")  # along a measured variable, where only a rule explain
 LAWS = ("policy", "dose")  # what units get, each at a date of its own
 TOLD = ("rd", "its", "density", "arrivals", "did")  # what a switch for everybody is the reason of
 A_WEEK = 6.5 / 365.25  # years; a date that somebody names fewer days off means the switch nearby
-LATER = ("within", "corner", "dose", "exposure")  # asked last, so that the other answers are the same without them
+# asked last, so that the other answers are the same without them
+LATER = ("within", "corner", "dose", "exposure")
 
 
 @dataclass
@@ -442,9 +443,9 @@ def _with_q(tests: list[Test], family, level: float = LEVEL) -> list[Test]:
 def _asked_again(tests: list[Test], searched: list[Test], level: float) -> list[Test]:
     """Correct what is asked about other rows than all: those without something known by now.
 
-    What the first search has found is one question there: is it still a break? The rest is a search
-    of its own. So whether a level is higher from July on once the rush of September is left out does
-    not pay for a look at all other dates. It is never surer than it was at first."""
+    What the first search has found is one question there: is it still a break? The rest is a
+    search of its own. So whether a level is higher from July on once the rush of September is left
+    out does not pay for a look at all other dates. It is never surer than it was at first."""
     found: dict[tuple, list[Test]] = {}
     for t in searched:
         if t.clear and t.between is None:
@@ -452,9 +453,10 @@ def _asked_again(tests: list[Test], searched: list[Test], level: float) -> list[
 
     def first(t: Test) -> float:
         """How sure the first search was of this break, if it has seen it."""
-        return min((o.q_value for o in found.get((series_of(t), t.kind), ()) if not beyond(t, o) and (
-            same_spell(t, o) if t.kind == SPELL else
-            o.cutoff_ci[0] <= t.cutoff <= o.cutoff_ci[1])), default=float("nan"))
+        return min((o.q_value for o in found.get((series_of(t), t.kind), ())
+                    if not beyond(t, o) and (same_spell(t, o) if t.kind == SPELL else
+                                             o.cutoff_ci[0] <= t.cutoff <= o.cutoff_ci[1])),
+                   default=float("nan"))
 
     sure = [first(t) if rows_of(t) != (None, ()) else float("nan") for t in tests]
     known = {id(t) for t, q in zip(tests, sure) if np.isfinite(q)}
@@ -895,7 +897,10 @@ def _as_groups(table: ColumnTable, hits: list[Test], rng) -> list[Test]:
     def named(t: Test, o: Test) -> bool:
         if o.design != "did" or o.target != t.target or not _near(t, o):
             return False
-        mine, theirs = np.isin(table.labels(t.unit).astype(str), t.moved), table[o.group].values == 1
+        mine, theirs = (
+            np.isin(table.labels(t.unit).astype(str), t.moved),
+            table[o.group].values == 1,
+        )
         return (mine & theirs).sum() >= 0.8 * (mine | theirs).sum()
 
     out = []
@@ -995,7 +1000,8 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
         theirs = [] if t.group is not None else [
             m for o in events for m in o.members if m.design == "did" and m.target == t.target
             and m.running == t.running and m.kind == t.kind and _same_time(m, t)]
-        theirs.sort(key=lambda m: (len(table[m.group].members), m.p_value))  # the fewest names first
+        # the fewest names first
+        theirs.sort(key=lambda m: (len(table[m.group].members), m.p_value))
         return next((table[m.group] for m in theirs[:5] if _gone_without(table, t, m, rng)), None)
 
     out: list[Event] = []
@@ -1501,7 +1507,8 @@ def sweep(
             df, by_kind = by_quantity(df, [*(running or ()), *(targets or ()), *(groups or ()),
                                            *assigned, *(a[0] for a in at or ())], ignore)
             turned = [by_date, by_kind]
-        ignore = [c for c in ignore if c in df or c not in before]  # the yearly mean has gone by now
+        # the yearly mean has gone by now
+        ignore = [c for c in ignore if c in df or c not in before]
     workers = max(1, min(int(workers), os.cpu_count() or 1))
     drawn: list[str] = []
     if not isinstance(df, ColumnTable):
@@ -1558,8 +1565,8 @@ def sweep(
                      f"{MOST_GROUPS} groups in total would take long (choose some with groups=)")
     if any(j.design == "corner" for j in jobs) and (left := columns_to_cut(table, rel)[1]):
         notes.append(f"no break was looked for among the rows below or above some value of "
-                     f"{any_of(left, 12)}: so many groups would take long (name one with groups=, such "
-                     f"as {f'{left[0]} < 10'!r})")
+                     f"{any_of(left, 12)}: so many groups would take long (name one with groups=, "
+                     f"such as {f'{left[0]} < 10'!r})")
     if (running, targets, groups, designs) == (None,) * 4:
         ruled = {table[r.column].source for r in two}  # their rule is told, and it says more
         notes += [n for n in left_out(table, rel, jobs) if n.partition(" was not ")[0] not in ruled]
@@ -1696,8 +1703,8 @@ def sweep(
     inside, more = well_inside(clear, [t for t in hits if t.kind == SPELL], ask)
     hits, further = hits + inside, further + more
 
-    # the same place was asked about in the groups without the rule: what they do there is no event of
-    # the rule, but counts against it
+    # the same place was asked about in the groups without the rule: what they do there is no event
+    # of the rule, but counts against it
     events = _events(held([t for t in ruled if t.kind == SPELL or t.group is None or any(
         k[:2] == (t.running, t.group) for k in corners)]))
     for e in events:
@@ -2064,8 +2071,9 @@ def _examine_events(
                 : not any((filled_in(table, t) is not None) == news for t in first)]
         picks += [(e, _with_members(table, t)) for t in _on_firm_ground(first)]
     own = rng.spawn(len(picks))
-    tasks = [("examine", t, g, (bool(_schedules(rel, e)), (*treatments(table, e.rule, e.given), *paid(
-        table, [m.target for m in e.members])))) for (e, t), g in zip(picks, own)]
+    tasks = [("examine", t, g, (bool(_schedules(rel, e)), (
+        *treatments(table, e.rule, e.given), *paid(table, [m.target for m in e.members]))))
+        for (e, t), g in zip(picks, own)]
     done, noted = [], {}
     for (e, t), g in zip(picks, rng.spawn(len(picks)) if table.records else ()):
         if t.clear and (id(e), t.kind) not in noted:
@@ -2148,8 +2156,8 @@ def _examine_events(
             back += [o for o in e.hides if o.lead.group is None or (
                 _leavers(table, o.lead) & _leavers(table, e.lead)).any()]
             e.hides = []
-            notes += [f"{t.target} clearly changes {_where(table[t.running], t)}, but there are too "
-                      f"few {table.rows_are} next to it to say by how much"
+            notes += [f"{t.target} clearly changes {_where(table[t.running], t)}, but there are "
+                      f"too few {table.rows_are} next to it to say by how much"
                       for t in (f.test for f in every[:1]) if t.clear and t.target in table]
             continue
         # a measured column that holds up leads, then a cell that is filled in from then on
@@ -2244,7 +2252,11 @@ def _with_their_number(table: ColumnTable, findings: list[Finding]) -> list[Find
 
     def same_event(f: Finding, n: Finding) -> bool:
         t, of = f.test, n.test.target.removeprefix(f"{ROWS}: ")
-        if t.design not in ("its", "did") or t.running != n.test.running or not _same_time(t, n.test):
+        if (
+            t.design not in ("its", "did")
+            or t.running != n.test.running
+            or not _same_time(t, n.test)
+        ):
             return False
         share = t.target in table and of in table and table[t.target].source == table[of].source
         return share or others(f) and (t.group is None or of in (ROWS, t.group))
@@ -2340,7 +2352,8 @@ def _rule_note(table: ColumnTable, rel: Relations, e: Event) -> str:
     bent, one = _bending(table, rel, e), len(e.rule) == 1
     turns = _each_turns(e.rule, bent) if 0 < len(bent) < len(e.rule) else (
         f"{'it' if one else 'they'} " + (
-            f"change{'s its' if one else ' their'} slope" if bent else "switches" if one else "switch"))
+            f"change{'s its' if one else ' their'} "
+            "slope" if bent else "switches" if one else "switch"))
     return (f"{' and '.join(e.rule)} {'follows' if one else 'follow'} a rule in "
             f"{called(table[e.lead.group])}: {turns} at "
             f"{e.lead.running} = {cut_words(table[e.lead.running], e.lead)}")

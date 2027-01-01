@@ -69,10 +69,14 @@ def test_integer_calendar_columns_are_time(name, values):
     assert build_table(df)[name].kind == "time"
 
 
-@pytest.mark.parametrize("pair", [("Yes", "No"), (True, False), ("true", "false"), ("Y", "N"), (1, 0), (2, 1)])
+@pytest.mark.parametrize(
+    "pair", [("Yes", "No"), (True, False), ("true", "false"), ("Y", "N"), (1, 0), (2, 1)]
+)
 def test_two_valued_columns_are_binary(pair):
     rng = np.random.default_rng(2)
-    df = pd.DataFrame({"flag": rng.choice(np.array(pair, dtype=object), 200), "y": rng.normal(size=200)})
+    df = pd.DataFrame(
+        {"flag": rng.choice(np.array(pair, dtype=object), 200), "y": rng.normal(size=200)}
+    )
     v = [v for v in build_table(df).variables if v.source == "flag"]
     assert len(v) == 1 and v[0].kind == "binary"
     assert set(np.unique(v[0].values)) == {0.0, 1.0}
@@ -206,7 +210,9 @@ def test_a_named_unit_beats_a_whole_number_that_happens_to_identify_the_rows():
 
 def test_a_bare_time_count_is_shown_with_its_name():
     """"A jump in y in 60" says nothing; "in month 60" does. Calendar years need no name."""
-    t = build_table(pd.DataFrame({"month": np.arange(120), "year": np.repeat(range(2010, 2020), 12)}))
+    t = build_table(
+        pd.DataFrame({"month": np.arange(120), "year": np.repeat(range(2010, 2020), 12)})
+    )
     assert t["month"].show(60.0) == "month 60"
     assert t["year"].show(2015.0) == "2015"
 
@@ -410,7 +416,8 @@ def test_an_even_pace_shows_no_break_in_a_total_and_a_slower_one_does():
         r = sweep(df, rng=np.random.default_rng(seed), replicas=199, designs=["did"],
                   groups=["chip = chip 0"], at=[("Year (decimal)", 2021.0, "a rival")])
         f = next(f for f in r.findings if f.test.label == "a rival")
-        assert f.headline.startswith("A drop in monthly rise of Cumulative models for chip = chip 0")
+        assert f.headline.startswith("A drop in monthly rise of Cumulative models for chip = "
+                                     "chip 0")
 
 
 def test_what_a_law_lifts_once_is_no_total():

@@ -87,6 +87,6 @@ def take_apart(table: ColumnTable, least: int,
         table.skipped[column] = f"it {OF_ITS_OWN}"
         if mixed:
             table.notes.append(
-                f"{all_of([v.key for v in mixed], 6)} {'holds' if len(mixed) == 1 else 'hold'} another "
-                f"quantity for each {column}, so each of them is examined by itself and none is "
-                "compared with another")
+                f"{all_of([v.key for v in mixed], 6)} {'holds' if len(mixed) == 1 else 'hold'} "
+                f"another quantity for each {column}, so each of them is examined by itself and "
+                "none is compared with another")

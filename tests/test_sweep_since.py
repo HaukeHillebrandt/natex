@@ -25,7 +25,9 @@ def _firms(years=6, effect=2.0, seed=0, units=50, treated=20, drift=0.0, rho=0.0
 
 def _asked(d, rng, **kw):
     ids = pd.factorize(d["firm"])[0]
-    return parted(ids, *(d[k].to_numpy(dtype=float) for k in ("year", "sales", "treated")), rng, **kw)
+    return parted(
+        ids, *(d[k].to_numpy(dtype=float) for k in ("year", "sales", "treated")), rng, **kw
+    )
 
 
 @pytest.mark.parametrize("years", [3, 4, 6, 9, 16])
@@ -49,7 +51,8 @@ def test_units_that_a_column_names_are_told_under_its_name():
     """Two other counties seemed to fall as well, and the headline listed 27 of them."""
     rng = np.random.default_rng(1)
     south, year = rng.random(75) < 0.35, np.arange(2000, 2018)
-    y = (rng.normal(50, 6, 75)[:, None] + rng.normal(0, 0.6, 18).cumsum() + rng.normal(0, 1, (75, 18))
+    y = (rng.normal(50, 6, 75)[:, None] + rng.normal(0, 0.6, 18).cumsum()
+         + rng.normal(0, 1, (75, 18))
          - 2.0 * south[:, None] * (year >= 2010))
     u, t = (x.ravel() for x in np.indices(y.shape))
     d = pd.DataFrame({"county": [f"C{i:03d}" for i in u], "year": year[t],

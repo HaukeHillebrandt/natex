@@ -275,8 +275,8 @@ def regions(rng, *breaks, n=14, years=20, noise=0.015):
     (((8, -0.1), (15, 1 / 0.9 - 1)), "A temporary drop in income for Delta from 2007 to 2013"),
 ])
 def test_a_programme_of_seven_years_in_one_region_is_one_story(breaks, said):
-    """Both breaks were clear in the search. Then each was asked again without the other years, which
-    fourteen numbers of one region did not allow, and the report had neither of them."""
+    """Both breaks were clear in the search. Then each was asked again without the other years,
+    which fourteen numbers of one region did not allow, and the report had neither of them."""
     out = sweep(regions(np.random.default_rng(81), *breaks), rng=np.random.default_rng(0),
                 designs=["did"], replicas=199)
     assert [f.headline for f in out.findings] == [f"{said}, but not for the others"]
@@ -580,7 +580,9 @@ def test_one_extreme_month_does_not_hide_what_lasts():
     y = rng.normal(0, 1, t.size) + 1.6 * (t >= 150)
     y[[103, 120]] += 15
     y[152] += 60
-    df = pd.DataFrame({"month": pd.date_range("2000-01-01", periods=t.size, freq="MS"), "entries": y})
+    df = pd.DataFrame(
+        {"month": pd.date_range("2000-01-01", periods=t.size, freq="MS"), "entries": y}
+    )
     (f,) = sweep(df, rng=np.random.default_rng(0), replicas=199).findings
     assert f.headline == "A jump in entries in Jul 2012" and f.grade == "moderate"
 
@@ -648,8 +650,12 @@ def test_what_lies_well_inside_a_long_temporary_change_is_asked_about_once_more(
 def test_a_jump_in_the_middle_of_a_slow_wave_is_told():
     rng, n = np.random.default_rng(234), 160
     wave, at = np.cumsum(rng.normal(size=n)), int(rng.integers(50, 130))
-    df = pd.DataFrame({"quarter": pd.date_range("1980-01-01", periods=n, freq="QS"),
-                       "output": (100 + 0.3 * np.arange(n) + wave + 6 * (np.arange(n) >= at)).round(3)})
+    df = pd.DataFrame(
+        {
+            "quarter": pd.date_range("1980-01-01", periods=n, freq="QS"),
+            "output": (100 + 0.3 * np.arange(n) + wave + 6 * (np.arange(n) >= at)).round(3),
+        }
+    )
     out = sweep(df, rng=np.random.default_rng(0), designs=["its"], replicas=199)
     (jump,), _ = told(out, 1980 + at / 4, near=0.1)
     assert jump.headline == "A jump in output in Apr 2009" and jump.grade == "moderate"
@@ -660,7 +666,8 @@ def test_what_was_found_before_is_one_question_when_it_is_asked_again():
     """The rush of September hides nothing: was there a new level from July on already? The first
     search has said so, and that is no search for just any other break."""
     rush = {"outside": ((2005.67, 2005.83),)}
-    searched = [_answer(2005.58, 1e-6, q=3e-6, ci=(2004.9, 2005.8)), _answer(2007, 0.3, "kink", 0.3)]
+    searched = [_answer(2005.58, 1e-6, q=3e-6, ci=(2004.9, 2005.8)),
+                _answer(2007, 0.3, "kink", 0.3)]
     asked = [_answer(2005.5, 0.004, **rush), _answer(2009.0, 0.01, **rush),
              _answer(2011.0, 0.5, "kink", **rush), _answer(2012.0, 0.9, **rush)]
     q = [t.q_value for t in _asked_again(asked, searched, 0.05)]

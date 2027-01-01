@@ -441,7 +441,11 @@ def test_a_date_near_the_end_is_ranked_among_equally_short_windows():
     for bend in (0.0, 6.0):  # 0 or 14 standard errors
         passed[bend] = 0
         for seed in range(20):
-            y = 0.1 * t + bend * np.maximum(t - date, 0) + np.random.default_rng(seed).normal(size=240)
+            y = (
+                0.1 * t
+                + bend * np.maximum(t - date, 0)
+                + np.random.default_rng(seed).normal(size=240)
+            )
             est = regression_kink(y, t, policy_kink=1.0, cutoff=date, bandwidth=h)
             grid = placebo_kinks(y, t, shifted, bandwidth=h, true_cutoff=date)
             passed[bend] += placebo_calibrated_p(est, grid) <= 0.05

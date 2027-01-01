@@ -371,7 +371,9 @@ def _levels(panel: CategoricalPanel) -> list[CategoricalPanel]:
     if panel.unit_name not in panel.dim_names or panel.m < 2:
         return [panel] if panel.m else []
     unit = panel.dim_names.index(panel.unit_name)
-    names = [j for j, k in enumerate(panel.dim_sizes) if j != unit and k > panel.unit_values.size / 2]
+    names = [
+        j for j, k in enumerate(panel.dim_sizes) if j != unit and k > panel.unit_values.size / 2
+    ]
     shared = [j for j in range(panel.m) if j not in (unit, *names)]
     return [panel.select(dims) for dims in (shared, *([j] for j in names), [unit]) if dims]
 

@@ -38,13 +38,16 @@ NAMED = ("a named group, independent years", "a named group, years that carry on
          "a named group, random walks")
 MOONS = ("a feast, one row in two days", "a feast, rows that come in lots",
          "a feast, ever more rows")
-CORNERS = ("a part of the rows, each with its own slope", "a part of the rows, each with its own scatter",
+CORNERS = ("a part of the rows, each with its own "
+           "slope", "a part of the rows, each with its own scatter",
            "a part of the rows, places with their own level", "a part of the rows, rare events")
 STEPS = ("an amount, independent years", "an amount, years that carry on",
-         "an amount, trends of their own", "an amount, 10 units", "an amount, all steps at one date")
+         "an amount, trends of their "
+         "own", "an amount, 10 units", "an amount, all steps at one date")
 AMOUNTS = ("an amount, a curve and other rows later", "an amount, more noise with more of it",
            "an amount, very skewed and with outliers", "an amount, rare events",
-           "an amount of units, years that carry on", "an amount of units, trends that grow with it",
+           "an amount of units, years that "
+           "carry on", "an amount of units, trends that grow with it",
            "an amount of 12 units, very skewed")
 WHILE = tuple(f"a while, {k}" for k in (
     "heavy tails", "very skewed", "months that carry on", "a random walk", "a season",

@@ -1,4 +1,5 @@
-"""Limits that differ by group, or that need two conditions, next to other limits of the same rows."""
+"""Limits that differ by group, or that need two conditions, next to other limits of the same
+rows."""
 
 from dataclasses import replace
 
@@ -73,7 +74,8 @@ def test_one_limit_of_the_same_rows_stays_one_finding():
 
 
 def test_a_rule_with_two_conditions_is_told_at_one_edge_though_a_third_limit_exists():
-    """A grant from 60 on for an income up to 20,000. Who is 60 and has 35,000 or more pays a fee."""
+    """A grant from 60 on for an income up to 20,000. Who is 60 and has 35,000 or more pays a
+    fee."""
     rng = np.random.default_rng(1)
     n = 2200
     age, income = rng.integers(40, 81, n), np.round(rng.lognormal(np.log(21000), 0.45, n), -1)

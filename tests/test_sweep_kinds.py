@@ -31,8 +31,12 @@ def test_shares_of_towns_that_differ_are_cases(seed):
     """Poverty, rents and turnout of 200 towns go together, but not like the groups of a poll."""
     rng = np.random.default_rng(seed)
     poor = rng.normal(0, 1, 200)
-    df = pd.DataFrame({f"share {k} (%)": (50 + 8 * (poor + rng.normal(0, 1, 200))).clip(0, 100).round(1)
-                       for k in range(8)})
+    df = pd.DataFrame(
+        {
+            f"share {k} (%)": (50 + 8 * (poor + rng.normal(0, 1, 200))).clip(0, 100).round(1)
+            for k in range(8)
+        }
+    )
     table = build_table(df)
     assert sum(v.kind == "numeric" for v in table.variables) == 8
 
@@ -66,7 +70,9 @@ def test_shares_of_many_years_are_cases():
     """How 150 towns voted in eight years goes together as well as the groups of a poll do."""
     rng = np.random.default_rng(0)
     usual = rng.uniform(20, 80, 150)
-    df = pd.DataFrame({f"{y}": (usual + rng.normal(0, 2, 150)).round(1) for y in range(1992, 2024, 4)})
+    df = pd.DataFrame(
+        {f"{y}": (usual + rng.normal(0, 2, 150)).round(1) for y in range(1992, 2024, 4)}
+    )
     df.insert(0, "town", [f"town {k}" for k in range(150)])
     r = sweep(df, rng=np.random.default_rng(0), designs=["rd", "its"], replicas=99)
     assert not any("answers of a poll" in w for w in r.table.skipped.values())

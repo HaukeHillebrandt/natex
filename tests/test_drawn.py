@@ -29,7 +29,8 @@ def test_points_of_a_line_are_left_out_with_a_note(seed):
     r = sweep(_chart(seed), rng=np.random.default_rng(0), replicas=99, designs=["its"])
     assert r.table.n == 60
     (note,) = [n for n in r.notes if "drawn lines" in n]
-    assert note.startswith("400 of 460 rows are points of drawn lines and no observations. They are")
+    assert note.startswith("400 of 460 rows are points of drawn lines and no observations. They "
+                           "are")
     assert "Log-linear fit" in note and "Prediction interval upper" in note
 
 

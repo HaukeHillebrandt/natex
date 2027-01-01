@@ -6,14 +6,14 @@ have to show what is chance, so it takes ten periods, and a clear change of few 
 to it. But every unit has a change of its own, from before a date to after it, and how much these
 differ from each other says what is chance however few the periods are.
 
-:func:`parted` tries every date. For each the changes of the units in the group are compared with those
-of the others (a t-value in which both sides have a scatter of their own), and the largest counts. Then
-the group is drawn again among the units, with their whole histories, and every date is tried again:
-the p-value pays for the dates, and units may carry on from year to year as they like. Two things no
-draw can show are part of the number that is compared. If the gap goes up and down between the
-periods by more than its units explain, something else moves the group, and the number is divided by
-that. And a date at which a steady drift, or one slow bend, describes the gap as well as a jump is none.
-"""
+:func:`parted` tries every date. For each the changes of the units in the group are compared with
+those of the others (a t-value in which both sides have a scatter of their own), and the largest
+counts. Then the group is drawn again among the units, with their whole histories, and every date
+is tried again: the p-value pays for the dates, and units may carry on from year to year as they
+like. Two things no draw can show are part of the number that is compared. If the gap goes up and
+down between the periods by more than its units explain, something else moves the group, and the
+number is divided by that. And a date at which a steady drift, or one slow bend, describes the gap
+as well as a jump is none. """
 
 from __future__ import annotations
 
@@ -100,7 +100,9 @@ class _Units:
             error = sum((PRIOR * usual + q) / (PRIOR + k - 1) / k for q, k in zip(inside, n))
             size = (total[0] / n[0] - total[1] / n[1]) ** 2 / error
             gap = mean[0] - mean[1]
-            each = np.nanmean(np.where(np.isfinite(gap), 1 / count[0] + 1 / count[1], np.nan), axis=1)
+            each = np.nanmean(
+                np.where(np.isfinite(gap), 1 / count[0] + 1 / count[1], np.nan), axis=1
+            )
             scale = self.noise * each[:, None]
             rest, free = _left(gap, self.first, self.m)
             jump = rest / scale
@@ -120,8 +122,8 @@ def loyal(unit: np.ndarray, g: np.ndarray) -> np.ndarray:
 
 
 def dates_of(when: np.ndarray, at: float | None = None) -> np.ndarray:
-    """The positions of the periods that may be the first ones after a change. In a long panel one odd
-    year at an end is no new course."""
+    """The positions of the periods that may be the first ones after a change. In a long panel one
+    odd year at an end is no new course."""
     if at is not None:
         first = np.array([np.searchsorted(when, at - 1e-9)])
         return first[(first > 0) & (first < when.size)]

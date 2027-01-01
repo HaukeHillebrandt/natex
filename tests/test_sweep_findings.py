@@ -231,7 +231,9 @@ def test_group_divergence_reports_parallel_trends_and_placebo_groups(countries, 
     assert abs(test.cutoff - 2016) < 0.4
     names = {c.name: c for c in f.checks}
     placebo = names["placebo groups"]
-    assert names["parallel before"].passed and placebo.passed is (True if grade == "strong" else None)
+    assert names["parallel before"].passed and placebo.passed is (
+        True if grade == "strong" else None
+    )
     assert f"larger than at all of {len(countries) - 1} other groups" in placebo.detail
     assert f.grade == grade and "country = A" in f.headline
     assert f.effect.estimate == pytest.approx(f.effect.right - f.effect.left)
@@ -305,7 +307,8 @@ def test_where_a_list_begins_says_who_is_listed(below, inside, mirrored):
     c = {c.name: c for c in f.checks}["inside the table"]
     assert c.passed is inside and f.grade == ("moderate" if inside else "weak")
     assert ("above" if mirrored else "below") in c.detail
-    assert ("the list may end here" if mirrored else "the list may begin here") in c.detail or inside
+    assert ("the list may end "
+            "here" if mirrored else "the list may begin here") in c.detail or inside
 
 
 def test_binary_outcomes_are_reported_in_percentage_points():
@@ -536,7 +539,9 @@ def test_a_break_close_to_the_end_still_has_a_level_to_tell(kind):
     lead = next(f for f in out if f.test.kind == kind)
     assert lead.test.group == "state = S04" and abs(lead.test.cutoff - 1993) <= 1
     assert not any("n/a" in f.sentence for f in out)
-    assert lead.effect.right - lead.effect.left == pytest.approx(9 if kind == "jump" else 6, abs=1.5)
+    assert lead.effect.right - lead.effect.left == pytest.approx(
+        9 if kind == "jump" else 6, abs=1.5
+    )
 
 
 def test_a_group_that_only_follows_the_others_less_is_no_finding():
@@ -625,7 +630,8 @@ def test_what_only_one_of_the_others_does_says_nothing_about_a_group():
 
 
 def test_a_third_of_the_rows_may_carry_much_of_an_effect():
-    """Women are half of all people. An effect that is lost in the noise without them is no fault."""
+    """Women are half of all people. An effect that is lost in the noise without them is no
+    fault."""
     rng = np.random.default_rng(0)
     x = rng.uniform(-1, 1, 1500)
     half = np.where(rng.random(1500) < 0.5, "a", "b")
@@ -638,7 +644,8 @@ def test_a_third_of_the_rows_may_carry_much_of_an_effect():
 
 def test_an_unexplained_jump_that_nothing_repeats_is_weak():
     ok = [Check(n, True, "") for n in ("sharp", "window", "clear size", "other variables")]
-    rule, lucky = Check("known rule", None, "", needed=True), Check("clear after the search", True, "")
+    rule, lucky = (Check("known rule", None, "", needed=True),
+                   Check("clear after the search", True, ""))
     missing = [Check("placebo cutoffs", None, ""), Check("held-out halves", None, "")]
     assert grade_of([rule, *ok, *missing, lucky], comparison=True) == "weak"
     once = [Check("placebo cutoffs", True, ""), missing[1]]

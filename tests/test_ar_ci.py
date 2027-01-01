@@ -223,7 +223,9 @@ def test_the_interval_covers_when_the_noise_is_unequal():
 
 
 def _discovered(seed=0):
-    ds, _ = make_synthetic(n=2000, zeta=4.0, tau=2.0, kind="binary", rng=np.random.default_rng(seed))
+    ds, _ = make_synthetic(
+        n=2000, zeta=4.0, tau=2.0, kind="binary", rng=np.random.default_rng(seed)
+    )
     res = lord3_scan(ds, k=60, rng=np.random.default_rng(seed + 1))
     return ds, res.discoveries[0]
 

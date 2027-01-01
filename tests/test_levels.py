@@ -32,7 +32,9 @@ def test_two_groups_in_words_are_a_yes_no_column():
     out, read_as = typed_frame(df)
     np.testing.assert_array_equal(out["group = treated"], (df["group"] == "treated").astype(float))
     assert out["sex = female"][:10].isna().all() and "sex = male" not in out  # the rarer one
-    np.testing.assert_array_equal(out["sex = female"][10:], (df["sex"][10:] == "female").astype(float))
+    np.testing.assert_array_equal(
+        out["sex = female"][10:], (df["sex"][10:] == "female").astype(float)
+    )
     assert out["group"].equals(df["group"]) and "group = treated" not in read_as
     p = profile(df)
     assert p.treatment_candidates == ["wage_floor", "group = treated", "sex = female"]
@@ -59,7 +61,9 @@ def test_group_1_and_2_are_read_like_any_two_numbers():
 
 
 def test_two_numbers_are_low_and_high_and_the_code_is_kept_in_the_record():
-    df = _table().assign(sign=lambda d: np.where(d["spend"] > 100, 1, -1), percent=lambda d: 100 * (d["y"] > 0))
+    df = _table().assign(
+        sign=lambda d: np.where(d["spend"] > 100, 1, -1), percent=lambda d: 100 * (d["y"] > 0)
+    )
     out, read_as = typed_frame(df)
     np.testing.assert_array_equal(out["wage_floor"], (df["wage_floor"] == 5.05).astype(float))
     assert read_as["wage_floor"] == "5.05 counts as 1, 4.25 as 0"
@@ -75,7 +79,9 @@ def test_frequent_values_of_longer_categories_are_tried_and_the_cut_is_told():
     assert {"tier = gold", "tier = silver", "tier = basic"} <= set(p.level_candidates)
     assert {"makers = Google", "makers = OpenAI"} <= set(p.level_candidates)
     out, _ = typed_frame(df)
-    np.testing.assert_array_equal(out["makers = Google"], df["makers"].str.contains("Google").astype(float))
+    np.testing.assert_array_equal(
+        out["makers = Google"], df["makers"].str.contains("Google").astype(float)
+    )
     countries = [c for c in p.level_candidates if c.startswith("country = ")]
     assert len(countries) == 5
     top = df["country"].value_counts().index[:5]
@@ -102,7 +108,8 @@ def test_a_wide_table_gives_a_bounded_number_of_groups():
     wide = pd.DataFrame({f"c{j}": rng.choice(list("abcdef"[:3 + j % 4]), 600) for j in range(12)})
     p = profile(wide)
     assert len(p.level_candidates) == 20
-    short = [f"c{j}" for j in range(12) if j % 4 == 0]  # three values each: tried before longer ones
+    # three values each: tried before longer ones
+    short = [f"c{j}" for j in range(12) if j % 4 == 0]
     assert all(f"{c} = a" in p.level_candidates for c in short)
     assert "c3" in p.not_scanned and "20 groups" in p.not_scanned["c3"]
 
@@ -139,8 +146,16 @@ def test_a_category_cut_from_a_number_is_no_treatment():
 def test_real_categories_come_before_those_cut_from_a_number():
     rng = np.random.default_rng(5)
     x = {f"x{j}": rng.normal(size=300) for j in range(6)}
-    df = pd.DataFrame({**{f"band{j}": pd.cut(v, 4, labels=list("abcd")).astype(str) for j, v in enumerate(x.values())},
-                       **x, "city": rng.choice(list("ABCDE"), 300)})
+    df = pd.DataFrame(
+        {
+            **{
+                f"band{j}": pd.cut(v, 4, labels=list("abcd")).astype(str)
+                for j, v in enumerate(x.values())
+            },
+            **x,
+            "city": rng.choice(list("ABCDE"), 300),
+        }
+    )
     p = profile(df)
     assert p.level_candidates == [f"city = {c}" for c in df["city"].value_counts().index]
     assert "city" not in p.not_scanned
@@ -152,16 +167,24 @@ def test_a_category_is_not_cut_from_a_number_by_accident(layout):
     seven states can line up along the area of the states; and a mean per arm is one place."""
     rng = np.random.default_rng(6)
     arm = np.repeat(["a", "b", "c"], 60)
-    x = {"shuffled": rng.normal(size=180), "sorted file": np.arange(180),
-         "few units": np.repeat([10.5, 11.5, 12.5, 20.5, 21.5, 30.5, 31.5], [20, 20, 20, 30, 30, 30, 30]),
-         "one place each": np.repeat([1.5, 2.5, 3.5], 60)}[layout]
+    x = {
+        "shuffled": rng.normal(size=180),
+        "sorted file": np.arange(180),
+        "few units": np.repeat(
+            [10.5, 11.5, 12.5, 20.5, 21.5, 30.5, 31.5], [20, 20, 20, 30, 30, 30, 30]
+        ),
+        "one place each": np.repeat([1.5, 2.5, 3.5], 60),
+    }[layout]
     p = profile(pd.DataFrame({"Unnamed: 0": x, "arm": arm, "y": rng.normal(size=180)}))
     assert p.level_candidates == ["arm = a", "arm = b", "arm = c"]
 
 
 def test_the_units_of_a_panel_are_no_treatments():
-    rows = [(f"s{i}", 2000 + t, "open" if i < 4 and t > 6 else "closed", "north" if i % 2 else "south")
-            for i in range(10) for t in range(12)]
+    rows = [
+        (f"s{i}", 2000 + t, "open" if i < 4 and t > 6 else "closed", "north" if i % 2 else "south")
+        for i in range(10)
+        for t in range(12)
+    ]
     p = profile(pd.DataFrame(rows, columns=["state", "year", "border", "region"]))
     assert p.panel_candidates == [("state", "year")]
     assert p.treatment_candidates == ["border = open", "region = south"]
@@ -183,7 +206,9 @@ def test_an_answer_can_be_the_outcome():
     assert (c.outcome, c.forcing) == ("graduated", ["score"])
 
 
-@pytest.mark.parametrize("answer", [("Yes", "No"), (True, False), ("treated", "control"), (2, 1), ("Y", "N")])
+@pytest.mark.parametrize(
+    "answer", [("Yes", "No"), (True, False), ("treated", "control"), (2, 1), ("Y", "N")]
+)
 def test_a_treatment_is_found_however_it_is_written(answer):
     rng = np.random.default_rng(3)
     x = rng.normal(60, 9, 300)
@@ -250,7 +275,13 @@ def test_a_category_that_is_the_outcome_is_no_treatment(tmp_path):
     df = pd.DataFrame({
         "score": score, "member": rng.integers(0, 2, 400),
         "tier": np.where(score > 60, "gold", rng.choice(["tin", "zinc"], 400))})
-    rdd = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False, outcomes=["tier"],
-                 budget={"q": 19}).families["rdd"]
+    rdd = survey(
+        df,
+        rng=np.random.default_rng(0),
+        out_dir=tmp_path,
+        search=False,
+        outcomes=["tier"],
+        budget={"q": 19},
+    ).families["rdd"]
     assert rdd.status not in ("credible", "design")
     assert not [d for d in rdd.diagnostics["designs"] if "tier" in d["treatment"]]
