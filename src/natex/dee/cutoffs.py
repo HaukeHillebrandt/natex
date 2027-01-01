@@ -293,7 +293,7 @@ def pool(
     usable = [d for d in designs if d.treatment == treatment and d.status in USABLE]
     cuts, not_used = _together(usable or designs[:1], t)
     blind = frame.drop(columns=outcomes)
-    if len(cuts) > 1:
+    if len({_key(d) for d in cuts}) > 1:
         cuts, coarse = _at_one_level(cuts, blind, unit, t, rng)
         not_used |= coarse
     axes = {_key(d): _axis(d) for d in cuts}
@@ -458,12 +458,13 @@ def _at_one_level(
     """The cutoffs at which about as many rows count as at the best of them, and why not the
     others. At a cutoff in the size of a school its pupils are one observation; every row is used
     once, so a cutoff in their own scores would be left with one pupil per school."""
-    axes = [_axis(d).values for d in cuts]
-    rows = np.flatnonzero(np.isfinite(t) & np.all([np.isfinite(x) for x in axes], axis=0))
-    count = [one_row_each(frame.iloc[rows], unit, t[rows], x[rows], rng).size for x in axes]
+    axes = {_key(d): _axis(d).values for d in cuts}
+    rows = np.flatnonzero(np.isfinite(t) & np.all([np.isfinite(x) for x in axes.values()], axis=0))
+    count = {key: one_row_each(frame.iloc[rows], unit, t[rows], x[rows], rng).size
+             for key, x in axes.items()}
     kept, not_used = [], {}
-    for d, n in zip(cuts, count, strict=True):
-        if n >= (1 - MOST_GAPS) * max(count):
+    for d in cuts:
+        if (n := count[_key(d)]) >= (1 - MOST_GAPS) * max(count.values()):
             kept.append(d)
         else:
             not_used[d.where] = (f"rows with the same {listed(d.running)} are one observation "
