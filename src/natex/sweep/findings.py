@@ -73,6 +73,7 @@ from natex.sweep.did import (
 )
 from natex.sweep.dose import DoseEffect
 from natex.sweep.feasts import FEASTS, Moved, around, calendars, course, days_of
+from natex.sweep.labels import adds_up, in_words, moved, periods, plain
 from natex.sweep.local import (
     ITSELF,
     LeaveOut,
@@ -1050,6 +1051,16 @@ def _in_percent(v: Variable, effect: float, in_logs: Callable[[np.ndarray], floa
                   "changes more depends on how one counts", decisive=True)]
 
 
+def _other_label(table: ColumnTable, g: Variable, x: np.ndarray, amount: np.ndarray,
+                 edges: np.ndarray, c: float, what: str) -> tuple[list[Check], str]:
+    """Did rows only change their label? That is said where it seems so, in a sentence too."""
+    found = moved(table, g, x, amount, edges, c)
+    if found is None:
+        return [], ""
+    detail, sentence = in_words(found, called(g), g.source, what)
+    return [Check("not another label", False, detail, decisive=True)], sentence
+
+
 def _others(name: str, ratios: dict[str, float], what: str) -> tuple[Check, str | None]:
     """Does the effect survive comparing rows that are alike in something else? And if it does
     not: which column explains it best?"""
@@ -1706,6 +1717,11 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
                     f"{who(g)} {'more' if both.estimate * gap.estimate > 0 else 'less'} than for "
                     "the others")
     sentence += season_words(v.season) + usual_words(table, v)
+    if t.kind == "jump" and adds_up(raw := table[t.target]):
+        change, said = _other_label(table, g, x, plain(raw), periods(
+            x, lambda u: count_grid(u, True)), c, raw.source)
+        checks += change
+        sentence += said
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
             f"moving alongside the other {rows}, with the slight drift that it had before" if drift
             else f"moving in parallel with the other {rows}")
@@ -1801,6 +1817,11 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
             f"the number of all other {rows} changes less at that moment, or not at all",
             f"the number of all other {rows} changes at the same moment, too ({size})",
             f"too few periods to see what all other {rows} do"))
+    relabelled = ""
+    if group is not None and timed and t.kind == "jump":
+        change, relabelled = _other_label(
+            table, table[group], r.values, np.ones(table.n), edges, t.cutoff, table.rows_are)
+        checks += change
     step = step_name(float(edges[1] - edges[0]), r)
     unit = f"per {step}"
     up = e.estimate > 0
@@ -1818,7 +1839,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         seen = (f"The number of {of} {unit} changes by {told.left} before and by {told.right} "
                 "after")
         sentence = _answer(t, e, told, f"{seen} (95% interval {told.interval}).", seen, "bend")
-    sentence += season_words(season)
+    sentence += season_words(season) + relabelled
     first, last = t.between or EVERYWHERE
     known = x if keep is None else x[keep]
     sentence += what.why(all_, known.size)
