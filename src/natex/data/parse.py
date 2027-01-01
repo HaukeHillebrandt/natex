@@ -1315,8 +1315,17 @@ def spelled_out(raw: object, cells: pd.Series, comma: bool = False) -> object:
     return raw if when is None else f"{decimal_year_to_date(when[0]):%Y-%m-%d}"
 
 
+def _times(raw: str) -> float:
+    """What the letters behind a named number stand for: 1,000 in "20k", and 1 in "20 km"."""
+    unit = re.sub(rf"{_MONEY}|[\W\d]", "", raw)
+    if unit in ("m", "b"):
+        raise ValueError(f"{raw!r} can be read in several ways: write the number in full, or M for "
+                         "a million and bn for a billion")
+    return _SCALE.get(re.sub(r"(?<=\w{3})s$", "", unit.lower()), 1.0)
+
+
 def read_value(raw: object, date: bool = False) -> float:
-    """A number or a date ("$1,200", "2022-11-30", "2023Q2") on the scale of the tables.
+    """A number or a date ("$1,200", "20k", "2022-11-30", "2023Q2") on the scale of the tables.
 
     ``date`` says that the column holds dates, so that 202305 is May 2023 there as well. What only
     the column can tell, :func:`spelled_out` has to say before.
@@ -1327,6 +1336,8 @@ def read_value(raw: object, date: bool = False) -> float:
     except (TypeError, ValueError):
         value, cell = np.nan, pd.Series([str(raw)])
         read = [parse_dates(cell), parse_numbers(cell)]
+        if read == [None, read[1]] and read[1] is not None:
+            value, read = read[1][0] * _times(str(raw)), []
     value = next((float(x[0]) for x in read if x is not None), value)
     if not np.isfinite(value):
         raise ValueError(f"neither a number nor a date: {raw!r}")

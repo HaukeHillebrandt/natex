@@ -180,6 +180,23 @@ def test_votes_scales_and_changes_keep_their_minus_one():
         assert kept is df and notes == []
 
 
+def test_thousands_and_millions_in_a_named_value():
+    """--at income=20k was a cutoff at 20."""
+    for name, value in (("20k", 2e4), ("20 K", 2e4), ("1.5M", 1.5e6), ("2bn", 2e9), ("-3k", -3000),
+                        ("$500K", 5e5), ("3 million", 3e6), ("2.5 millions", 2.5e6), ("5 km", 5),
+                        ("2 thousand", 2000), ("20%", 20), ("$1,200", 1200), ("14:30", 14.5)):
+        assert read_value(name) == value, name
+    for name in ("5m", "7 b"):  # metres, minutes, months, bedrooms?
+        with pytest.raises(ValueError, match="can be read in several ways: write the number in"):
+            read_value(name)
+    df = pd.DataFrame({"income": np.arange(0, 60_000, 100.0),
+                       "height": ["1.5 m", "2 m", "3 m"] * 200})
+    table = build_table(df)
+    assert _cutoffs(df, table, [("income", "20k", None)])[0][1] == pytest.approx(
+        np.log10(2e4) if table["income"].transform == "log10" else 2e4)
+    assert spelled_out("2 m", df["height"]) == 2.0  # all cells are metres
+
+
 @pytest.mark.parametrize("name, cells, at, after", [
     ("month", [100 * y + m for y in range(2018, 2022) for m in range(1, 13)], "202003..202005",
      "2020-06-01"),
