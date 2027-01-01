@@ -62,16 +62,16 @@ def number_or_dash(x: object) -> str:
     return format_number(float(x)) if np.isfinite(x) else "\u2014"
 
 
+def all_of(names: list[str], most: int = 12) -> str:
+    """A, B, C and 3 more"""
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
 def any_of(names: list[str], most: int = 4) -> str:
     """A, B or C"""
     if len(names) > most:
         names = [*names[: most - 1], f"{len(names) - most + 1} more"]
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
-
-
-def all_of(names: list[str], most: int = 12) -> str:
-    """A, B, C and 3 more"""
-    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
 
 
 def capitalized(s: str) -> str:
