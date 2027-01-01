@@ -111,7 +111,7 @@ def test_a_change_that_lasts_next_to_one_that_ended():
     brief, last = sorted(_told(out), key=lambda f: f.test.kind, reverse=True)
     assert (brief.test.kind, last.test.kind) == ("spell", "jump")
     assert brief.headline.endswith("from 2020-03-15 to 2020-05-30")
-    assert last.headline == f"A jump in {last.test.target} in Jan 2019"
+    assert last.headline == f"A jump in {last.test.target} on 2019-01-03"
     size = {"minutes": 8, "cost": 24}[last.test.target]
     assert last.effect.ci[0] < size < last.effect.ci[1]
     assert last.test.outside == ((brief.test.cutoff, brief.test.end),)

@@ -1236,6 +1236,32 @@ def test_a_first_row_long_after_the_named_day_is_mentioned():
     assert "in 1990" in f.headline and "first row" not in f.sentence
 
 
+def test_a_day_is_named_where_the_data_know_it():
+    """Two jumps were both told for "Jul 2026", and that the rest of July did not count."""
+    day = pd.date_range("2026-03-18", periods=240)
+    rng = np.random.default_rng(2)
+    df = pd.DataFrame({"date": day, "jobs": 20 + rng.normal(0, 0.6, 240)})
+    df.loc[df.date >= "2026-07-03", "jobs"] += 6
+    df.loc[df.date >= "2026-07-29", "jobs"] += 6
+    one, two = sorted((f for f in sweep(df, rng=rng, replicas=99).findings if f.grade != "weak"),
+                      key=lambda f: f.test.cutoff)
+    assert one.headline == "A jump in jobs on 2026-07-03"
+    assert two.headline == "A jump in jobs on 2026-07-29"
+    assert " The rows after 2026-07-2" in one.sentence and " The rows before 2026-07-0" in two.sentence
+
+
+@pytest.mark.parametrize("left, right, words", [
+    (3.6, -0.02, "stops rising"), (-2, 0.1, "stops falling"), (0.1, 5, "starts to rise"),
+    (-0.1, -5, "starts to fall"), (1, 3, "starts to rise faster"), (3, 1, "starts to rise more slowly"),
+    (-1, -3, "starts to fall faster"), (-3, -1, "starts to fall more slowly"),
+    (2, -1, "turns from a rise into a fall"), (-2, 1, "turns from a fall into a rise")])
+def test_what_a_number_of_rows_does_from_a_bend_on(left, right, words):
+    """"Starts to fall faster" was said of a number that had risen and then stayed the same."""
+    from natex.sweep.findings import _turn
+
+    assert _turn(left, right) == words
+
+
 def test_months_and_quarters_are_told_as_months():
     def series(freq, at):
         month = pd.date_range("2012-01-01", periods=48, freq=freq)

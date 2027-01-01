@@ -118,6 +118,7 @@ SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like 
 # bend at most, and by a fifth where a rise turns into a fall or the reverse: the top of every
 # smooth hump is its sharpest point. Of 3,900 smooth curves tested at their sharpest point 11 pass
 ELSEWHERE, TURNING = 1 / 2, 1 / 5
+FLAT = 0.15  # a slope this small next to the change of slope is none
 
 
 @dataclass(frozen=True)
@@ -256,7 +257,7 @@ def cut_words(r: Variable, t: Test) -> str:
     if np.isfinite(t.named) and t.kind != "pile":
         return r.place(t.named) if r.kind == "time" else value_text(natural(r, t.named))
     if r.kind == "time":
-        return r.show(t.cutoff)
+        return r.place(t.cutoff) if _to_the_day(r, t) else r.show(t.cutoff)
     if t.kind == "pile":  # one of the round values that were tried, or named
         return value_text(natural(r, t.cutoff))
     if t.design == "density":  # rows that pile up name the value themselves
@@ -264,6 +265,12 @@ def cut_words(r: Variable, t: Test) -> str:
         if pile is not None:
             return format_number(10.0**pile if r.transform == "log10" else pile)
     return value_text(_roundest(r, t))
+
+
+def _to_the_day(r: Variable, t: Test) -> bool:
+    """Whether the data say within two weeks when it happened, and not only in which month."""
+    first, last = min(t.cutoff_ci[0], t.gap[0]), max(t.cutoff_ci[1], t.gap[1])
+    return r.transform == "date" and t.kind == "jump" and last - first <= 14.5 / 365
 
 
 def _where(r: Variable, t: Test) -> str:
@@ -707,6 +714,18 @@ def _slope(v: Variable | None, r: Variable, s: float, window: float = np.inf) ->
     return f"{_steepness(v, s * step)} {per}"
 
 
+def _turn(left: float, right: float) -> str:
+    """What something does from a bend on. A slope is flat next to one that is much steeper."""
+    flat, after = FLAT * abs(right - left), "rise" if right > 0 else "fall"
+    if abs(right) <= flat:
+        return f"stops {'rising' if left > 0 else 'falling'}"
+    if abs(left) <= flat:
+        return f"starts to {after}"
+    if left * right < 0:
+        return f"turns from a {'rise' if left > 0 else 'fall'} into a {after}"
+    return f"starts to {after} {'faster' if abs(right) > abs(left) else 'more slowly'}"
+
+
 def _told_bend(v: Variable | None, r: Variable, e: Effect, window: float = np.inf) -> Told:
     """A change of slope in words. The interval says how steep the second slope can be, given
     the first: a reader can compare two slopes, but not the difference of two growth rates."""
@@ -907,7 +926,7 @@ def most_elsewhere(fit: LocalFit | Effect, rule: bool = False) -> float:
     Where a ``rule`` bends nobody chose the place because an outcome has its top there.
     """
     flatter = min(abs(fit.left), abs(fit.right))
-    turns = fit.left * fit.right < 0 and flatter > 0.15 * abs(fit.estimate)  # neither side is flat
+    turns = fit.left * fit.right < 0 and flatter > FLAT * abs(fit.estimate)  # neither side is flat
     return TURNING if turns and not rule else ELSEWHERE
 
 
@@ -1036,7 +1055,8 @@ def _left_aside(table: ColumnTable, t: Test) -> str:
     if t.between is None:
         return said
     timed = r.kind == "time" and not tells_age(r.key)
-    first, last = ("" if np.isinf(x) else r.show(x) if timed else f"{r.key} = {r.show(x)}"
+    show = r.place if timed and t.design != "arrivals" else r.show
+    first, last = ("" if np.isinf(x) else show(x) if timed else f"{r.key} = {show(x)}"
                    for x in t.between)
     if first and last:
         return (f" Only the {rows} from {first} to {last} count here: the same series breaks "
@@ -1601,8 +1621,8 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         sentence = _answer(t, e, told, f"{seen}{told.both}.", seen, "jump")
     else:
         told = _told_bend(None, r, _in_rows(e, fit.lines[0][0]))
-        headline = _title(t, f"The number of {of} starts to {'rise' if up else 'fall'} faster "
-                          f"{where}", f"bend in the number of {of} {where}")
+        headline = _title(t, f"The number of {of} {_turn(e.left, e.right)} {where}",
+                          f"bend in the number of {of} {where}")
         seen = (f"The number of {of} {unit} changes by {told.left} before and by {told.right} "
                 "after")
         sentence = _answer(t, e, told, f"{seen} (95% interval {told.interval}).", seen, "bend")
