@@ -773,6 +773,30 @@ def _second_laws(table: ColumnTable, events: list[Event], kept: list[Event], rng
     return back
 
 
+def _other_laws(table: ColumnTable, lead: Test, laws: list[Test]) -> list[str]:
+    """What a reader has to know about laws and amounts that are told as a part of ``lead``: two
+    that change together, but for a case or two, cannot be told apart."""
+    def moves(rows: ColumnTable, t: Test) -> int:
+        """How often it changes within a unit."""
+        d = pd.DataFrame({"unit": rows.units[t.unit], "when": rows[t.running].values,
+                          "x": rows[t.group].values}).sort_values(["unit", "when"], kind="stable")
+        d = d[d["unit"] >= 0].dropna()
+        return int((d.groupby("unit")["x"].diff().fillna(0) != 0).sum())
+
+    def words(t: Test) -> str:
+        what = f"{t.group} changes" if t.design == "dose" else " ".join(
+            policy_words(table[t.group]))
+        if lead.design not in ("policy", "dose"):
+            return f"{what} there"
+        alone = moves(table.while_it_stays(lead.group, t.unit, t.running), t)
+        return f"{what} as well, and these data cannot tell the two apart" if (
+            alone <= max(2, 0.2 * moves(table, t))) else (
+            f"{what} as well in some cases, and shows nothing by itself while "
+            f"{table[lead.group].source} stays as it is")
+
+    return list(dict.fromkeys(words(t) for t in laws))[:4]
+
+
 def _cutoffs(
     df: pd.DataFrame | ColumnTable, table: ColumnTable, at
 ) -> list[tuple[str, float, str | None]]:
@@ -1231,30 +1255,6 @@ def _on_firm_ground(tests: list[Test]) -> list[Test]:
     anchor = min(firm, key=lambda t: t.p_sharp)
     return [t if t is anchor or t.label is not None else replace(t, label=anchor.target)
             for t in tests]
-
-
-def _other_laws(table: ColumnTable, lead: Test, laws: list[Test]) -> list[str]:
-    """What a reader has to know about laws and amounts that are told as a part of ``lead``: two
-    that change together, but for a case or two, cannot be told apart."""
-    def moves(rows: ColumnTable, t: Test) -> int:
-        """How often it changes within a unit."""
-        d = pd.DataFrame({"unit": rows.units[t.unit], "when": rows[t.running].values,
-                          "x": rows[t.group].values}).sort_values(["unit", "when"], kind="stable")
-        d = d[d["unit"] >= 0].dropna()
-        return int((d.groupby("unit")["x"].diff().fillna(0) != 0).sum())
-
-    def words(t: Test) -> str:
-        what = f"{t.group} changes" if t.design == "dose" else " ".join(
-            policy_words(table[t.group]))
-        if lead.design not in ("policy", "dose"):
-            return f"{what} there"
-        alone = moves(table.while_it_stays(lead.group, t.unit, t.running), t)
-        return f"{what} as well, and these data cannot tell the two apart" if (
-            alone <= max(2, 0.2 * moves(table, t))) else (
-            f"{what} as well in some cases, and shows nothing by itself while "
-            f"{table[lead.group].source} stays as it is")
-
-    return list(dict.fromkeys(words(t) for t in laws))[:4]
 
 
 def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
