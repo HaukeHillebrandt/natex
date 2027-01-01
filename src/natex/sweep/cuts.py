@@ -12,7 +12,9 @@ of all groups times their number: every cut of every column had its chance, on b
 Nearly all of them can be ruled out by averages in a few bins: :class:`FirstLook` fits the curves
 and jumps of :mod:`natex.sweep.breaks` to all groups and outcomes at once, and the others on the
 far side of the cut as well. A group in which the jump is so small that the p-value could not
-count after all the groups, or whose jump the others share, gets no further.
+count after all the groups, or whose jump the others share, gets no further. Of the rest only the
+clearest group is searched closely. That costs no validity: whichever group is chosen, its p-value
+pays for all of them.
 
 *The second limit.* A cut at a quantile is not the limit. Once a jump is found, the limit is
 where the jump stops: the value of the other column that parts those who jump from those who do
@@ -50,7 +52,7 @@ MODELS = (1, 2, 3, 4, 6)  # columns of the curves of the first look: flat up to 
 # 0.05 after all groups are counted, and the others clearly do something else. Among 3,800 groups
 # with a jump the first of these conditions lost 1% of those with such a p-value, and 0.2% of
 # those with a tenth of it
-APART, FULL = 6.0, 3  # squared t-value of the difference; how many groups get a full search
+APART, FULL = 6.0, 3  # squared t-value of the difference; how many groups get a closer look
 ITSELF = 0.01  # p-value of a jump in the column that was cut, at the place where y jumps
 
 
@@ -391,6 +393,7 @@ def corner_tests(table: ColumnTable, job, rng: np.random.Generator, replicas: in
     every target. The p-value is the smallest one times the number of groups."""
     from natex.sweep.designs import LOOK_BINS, LOOKS, ROWS_NEEDED, _break_tests, _record, _scan, _series
 
+    (short, enough), (long, _) = LOOKS
     r, least = table[job.running], ROWS_NEEDED["within"]
     ys = [table.along(r.key, k) for k in job.targets]
     unit = table.dependent(r.key, job.targets[0])
@@ -434,7 +437,7 @@ def corner_tests(table: ColumnTable, job, rng: np.random.Generator, replicas: in
         gain, tried = found.gain[ask, i], ask.size
         ask = ask[np.argsort(-gain, kind="stable")]
         best = replace(untestable("jump", None, n), gain=float(gain.max()), p_value=1.0, p_sharp=1.0)
-        group, clear = ask[0], 1
+        group, clear, seen = ask[0], 1, []
         # the gain of the best of many places, or of one, that has a p-value of 0.2 / tried
         need = (2 * np.log(4 * tried / 0.05) if job.at is None else
                 chi2.isf(min(0.2 / tried, 0.5), 1)) - np.log(150)
@@ -445,15 +448,18 @@ def corner_tests(table: ColumnTable, job, rng: np.random.Generator, replicas: in
             some = replace(job, design="within", targets=(v.key,), groups=(),
                            group=cut(rows, z.key, sign, limit).key)
             (_, _, y, ready), = _series(rows, some, LOOK_BINS)
-            for b, enough in LOOKS:
-                t = _scan(y, ready, rng, min(b, replicas), ("jump",))["jump"]
-                if not t.p_value <= enough:
-                    break
-            else:
-                t = _break_tests(rows, some, rng, replicas, {v.key: ["jump"]})[v.key]["jump"]
-            clear += tried * t.p_value <= 0.05 and np.isfinite(best.cutoff)
-            if t.p_value < best.p_value or t.p_value == best.p_value and np.isnan(best.cutoff):
-                best, group = t, g
+            t = _scan(y, ready, rng, min(short, replicas), ("jump",))["jump"]
+            if not np.isfinite(t.p_value):
+                continue  # too few rows with the rarer value
+            seen.append((t, g, rows, some))
+            if t.p_value > enough:
+                break  # what the clearest group does not show, the others do not show either
+        if seen:  # the clearest one is searched closely, and pays for all of them
+            best, group, rows, some = min(seen, key=lambda s: s[0].p_value)
+            clear = max(1, sum(tried * s[0].p_value <= 0.05 for s in seen))
+            if best.p_value <= enough:
+                best = _break_tests(rows, some, rng, min(long, replicas),
+                                    {v.key: ["jump"]})[v.key]["jump"]
         z, sign, limit = names[group]
         p = min(1.0, tried * best.p_value)
         t = _record(replace(job, group=cut_name(z, sign, limit)), v.key, replace(

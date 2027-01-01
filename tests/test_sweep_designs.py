@@ -57,6 +57,9 @@ def test_every_pair_is_planned_and_nothing_is_tested_against_itself():
     did = {(j.group, t) for j in jobs if j.design == "did" for t in j.targets}
     assert ("region = north", "income") in did
     assert not any(table[g].source == table[t].source for g, t in did)
+    corner = {(j.running, t) for j in jobs if j.design == "corner" for t in j.targets}
+    assert ("score", "income") in corner and ("score", "grant") not in corner
+    assert not any(table[r].source == table[t].source for r, t in corner)
     assert {j.design for j in jobs} == {"rd", "within", "corner", "its", "did", "exposure",
                                         "density", "arrivals", "feast"}
 
