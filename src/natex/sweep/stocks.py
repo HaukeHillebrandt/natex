@@ -37,7 +37,7 @@ def more_than_its_usual_steps(table: ColumnTable, t: Test, effect, rng: np.rando
     others = np.abs(s[~here])
     size = float(abs(raw_change(table, t, effect)))
     far = bool((others > 0).any()) and largest >= FAR * others.max()
-    if size > FEW and (far or _piled_up(s, here, rng)):
+    if far and size > FEW or not far and _piled_up(s, here, rng) > FEW:
         return Check(USUAL, True, f"the number moved on {int((s != 0).sum())} of {s.size} occasions,"
                      " and " + (f"no other step is nearly as large as this one ({largest:,.0f})"
                                 if far else "never so much within a short time"))
@@ -86,10 +86,12 @@ def _steps(table: ColumnTable, t: Test) -> tuple[np.ndarray, np.ndarray] | None:
     return (when[1:], s) if s.any() and np.mean(s == 0) >= RARELY else None
 
 
-def _piled_up(s: np.ndarray, here: np.ndarray, rng: np.random.Generator, rounds: int = 999) -> bool:
-    """Do the moves around the break add up to more than the same moves do anywhere, when they
-    come in any order? Asked for every number of steps in a row by itself: the largest single step
-    is there in every order."""
+def _piled_up(s: np.ndarray, here: np.ndarray, rng: np.random.Generator, rounds: int = 999
+              ) -> float:
+    """What the moves around the break add up to, if that is more than the same moves add up to
+    anywhere when they come in any order, otherwise 0. Asked for every number of steps in a row by
+    itself: the largest single step is there in every order. A fall that takes two weeks is no
+    smaller for that, though two lines that meet in the middle of it leave little between them."""
     s = s - s.mean()
     widths = [w for w in WIDTHS if w <= s.size // 4]
 
@@ -102,4 +104,5 @@ def _piled_up(s: np.ndarray, here: np.ndarray, rng: np.random.Generator, rounds:
     for _ in range(rounds):
         mixed = rng.permutation(s)
         as_much += np.array([most(mixed, w) for w in widths]) >= seen - 1e-9
-    return bool((1 + as_much.min()) / (rounds + 1) <= 0.01 / len(widths))
+    clear = (1 + as_much) / (rounds + 1) <= 0.01 / len(widths)
+    return float(seen[clear].max(initial=0.0))
