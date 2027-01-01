@@ -1021,7 +1021,7 @@ def discover(
         score = f"  LLR={d.llr:.2f} p={rand.p_of(d.llr):.3f}" if len(shown) > 1 else ""
         typer.echo(f"{name} (raw z): {ds.recorded.Z[d.center_index]}{score}")
         placebo_txt = (
-            "— (no non-forcing covariate was testable; battery vacuous)"
+            "— (there is no other column that could be tested)"
             if placebo.passed is None
             else str(placebo.passed)
         )

@@ -421,7 +421,7 @@ def test_issue_34_vacuous_placebo_records_null_not_true(tmp_path):
     assert validation["placebo_holm"] == {}
     assert "vacuous" in validation["placebo_note"]
     assert "placebo passed: True" not in result.output
-    assert "no non-forcing covariate was testable" in result.output
+    assert "placebo passed: — (there is no other column that could be tested)" in result.output
 
 
 def test_issue_28_discover_rdd_homogeneous_neighborhoods_exit_1(tmp_path):
