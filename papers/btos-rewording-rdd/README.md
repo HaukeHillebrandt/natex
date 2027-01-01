@@ -20,7 +20,7 @@ The headline specification fits SE-weighted ($`w=1/\mathrm{se}^2`$) local linear
 
 #### Identification and falsification.
 
-In a measurement RDD the treatment is the instrument refresh, so the only smooth confound is true adoption growth loading into the 50-day extrapolation window; we bound it by the fitted pre-slope and report the estimate under a doubled gap slope. Calibration is design-based: the identical estimator is run at all 49 feasible interior placebo cutoffs, giving a randomization $`p`$-value with floor $`1/50`$. A blind check uses `natex discover` (LoRD3, seed 0, $`k=12`$, $`q=99`$): the scan searches for local discontinuities without being told the cutoff, then honest (split-sample) 2SLS re-estimates the effect at the discovered boundary . The McCrary density test returns NaN on a uniform time grid — inapplicable in RDiT, reported as an outcome, not patched over. A secondary sharp regression-kink test at $`t_c`$ (`natex kink`, right-minus-left slope contrast, policy kink 1, $`h=1.0`$, conventional local-polynomial inference without HAC) asks whether the trend also steepened .
+In a measurement RDD the treatment is the instrument refresh, so the only smooth confound is true adoption growth loading into the 50-day extrapolation window; we bound it by the fitted pre-slope and report the estimate under a doubled gap slope. Calibration is design-based: the identical estimator is run at all 49 feasible interior placebo cutoffs, giving a randomization $`p`$-value with floor $`1/50`$. A blind check uses `natex discover` (LoRD3, seed 0, $`k=12`$, $`q=99`$): the scan searches for local discontinuities without being told the cutoff, then 2SLS estimates the effect at the discovered boundary from the same rows . The McCrary density test returns NaN on a uniform time grid — inapplicable in RDiT, reported as an outcome, not patched over. A secondary sharp regression-kink test at $`t_c`$ (`natex kink`, right-minus-left slope contrast, policy kink 1, $`h=1.0`$, conventional local-polynomial inference without HAC) asks whether the trend also steepened .
 
 #### Honest-inference notes, stated as run.
 
@@ -43,7 +43,7 @@ Across the 49 feasible interior placebo cutoffs the same estimator yields a maxi
 
 #### Blind re-localization.
 
-Without being told the cutoff, the LoRD3 scan’s two highest-scoring candidate boundaries sit at $`t=2025.7027`$ and $`t=2025.8562`$ — exactly the last old-wording and first new-wording waves, flanking $`t_c`$. Honest 2SLS at the discovered boundary gives $`\tau = 6.743`$ (se $`0.375`$, 95% CI $`[6.008, 7.478]`$, no weak-instrument flag); the naive full-sample Wald estimate is $`8.06`$ (se $`0.206`$). The scan-level randomization test does not reach significance ($`p=0.14`$), as expected at $`n=71`$; localization, not the scan $`p`$-value, is the evidential contribution.
+Without being told the cutoff, the LoRD3 scan’s two highest-scoring candidate boundaries sit at $`t=2025.7027`$ and $`t=2025.8562`$ — exactly the last old-wording and first new-wording waves, flanking $`t_c`$. 2SLS at the discovered boundary gives $`\tau = 6.743`$ (se $`0.375`$, 95% CI $`[6.008, 7.478]`$, no weak-instrument flag); the naive Wald estimate from the same rows is $`8.06`$ (se $`0.206`$). The scan-level randomization test does not reach significance ($`p=0.14`$), as expected at $`n=71`$; localization, not the scan $`p`$-value, is the evidential contribution.
 
 #### Bounding the adoption confound.
 
@@ -135,7 +135,7 @@ The fitted levels at the cutoff are $`10.92`$ pp (old wording) and $`16.96`$ pp 
 <td colspan="4" style="text-align: left;"><em>Panel B: blind discovery, placebos, and secondary tests</em></td>
 </tr>
 <tr>
-<td style="text-align: left;">LoRD3 honest 2SLS (blind scan)</td>
+<td style="text-align: left;">LoRD3 2SLS (blind scan)</td>
 <td style="text-align: right;"><span class="math inline">+6.743</span></td>
 <td style="text-align: right;"><span class="math inline">0.375</span></td>
 <td style="text-align: right;"><span class="math inline">18.0</span></td>

@@ -106,7 +106,7 @@ lessons.
 
 \paragraph{Design families.} \natex{} v0.2.0 implements, behind one CLI:
 local-polynomial regression discontinuity with the LoRD3 blind
-discontinuity scan and honest (split-sample) post-discovery 2SLS
+discontinuity scan and 2SLS at the discovered boundary, on the same rows
 \cite{herlands2018}; sharp and fuzzy regression kink and
 difference-in-kinks (DiK) estimators \cite{card2015,bockerman2025}; a
 subset-scanning panel difference-in-differences (``SuDDDS'') that searches
@@ -276,7 +276,7 @@ weighting, curvature, and HAC variants sit in a $6.0$--$7.5$ pp band with
 $z>12$; the largest of 49 placebo-cutoff estimates is $1.30$ pp, $4.7\times$
 smaller (randomization $p=0.020$, the $1/50$ floor); and, told nothing, the
 LoRD3 scan's two top candidate boundaries exactly flank the known cutoff,
-with honest 2SLS $+6.74$ (95\% CI $[6.01, 7.48]$). True adoption cannot
+with 2SLS $+6.74$ (95\% CI $[6.01, 7.48]$). True adoption cannot
 produce it: the fitted pre-trend predicts $+0.66$ pp across the 50-day
 shutdown gap, and doubling that slope still leaves $\geq 5.38$ pp. Nulls are
 reported as nulls (blind-scan randomization $p=0.14$, underpowered at

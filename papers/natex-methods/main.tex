@@ -33,11 +33,12 @@ collection built with it. One command runs seven design families: local
 regression-discontinuity discovery (LoRD3), subset difference-in-differences discovery
 (SuDDDS), known-cutoff regression kink and difference-in-kinks designs, Lasso instrument
 search with Anderson--Rubin inference, synthetic-control donor selection, bunching at
-declared thresholds, and debiased effect estimation. Discovery never reads the outcome.
+declared thresholds, and debiased effect estimation. Discovery never reads a declared outcome.
 Version 0.3.0 enumerates the full role space of treatments, running variables and panels.
 It no longer scans only the configurations a heuristic or a language model proposed.
-Discovered designs are calibrated by fitted-null Monte Carlo with an honest
-discovery/estimation split. Calendar-time kinks are gated on a placebo-calibrated $p$
+Discovered designs are calibrated by fitted-null Monte Carlo. The instrument search
+selects on one half of the rows and estimates on the other.
+Calendar-time kinks are gated on a placebo-calibrated $p$
 over at least 19 shifted cutoffs. Designs that cannot be validly tested receive an
 \emph{inconclusive} verdict rather than a null. On six public benchmark datasets the
 pipeline recovers every published design blind. On eight AI time series the nominal 5\% kink test rejected at 7\% to 88\% of placebo
@@ -119,7 +120,7 @@ dee & covariates, treatment, outcome, observational CATE estimator & discovered 
 \end{tabular}
 \end{table}
 
-The house rules apply to every family. Discovery never reads the outcome. A failed
+The house rules apply to every family. Discovery never reads a declared outcome. A failed
 computation returns a missing value, never zero. Every stochastic step draws from the one
 generator. Where a source paper and its released code disagree with the derivation, the
 reconciled audit of Section~\ref{sec:audit} governs.
@@ -261,18 +262,21 @@ add-one rank,
 \begin{equation}
 p = \frac{1 + \#\{\text{replica max LLR} \ge \text{observed max LLR}\}}{q + 1}.
 \end{equation}
-This is never called exact. The primary post-selection guarantee is an honest split: a
-random half of the rows is used for discovery and the disjoint half for estimation. The
+This is never called exact. LoRD3 and SuDDDS estimate effects on the rows that they searched,
+as in the thesis \cite{herlands2020}, so the intervals do not allow for the search. The
+instrument search is split: a random half of the rows selects the instruments, and the
+disjoint half gives 2SLS, $J$ and Anderson--Rubin inference. The
 selection event is then a function of the discovery half alone, so estimation-half
-$p$-values keep their nominal distributions without correction. The same split
-separates instrument selection from 2SLS, $J$ and Anderson--Rubin inference.
+$p$-values keep their nominal distributions without correction.
 
 \subsection{Falsification battery for discovered designs}\label{sec:battery}
 
 Every discovered boundary passes through three checks. Placebo tests fit side-specific
 trends in each remaining covariate and test intercept equality at the cutoff, with Holm
-correction across covariates \cite{holm1979}. The printed side-mean contrasts were
-dropped because any smooth covariate rejects them under a valid design. A density test regresses binned counts of the signed distance along the frozen discovered
+correction across covariates \cite{holm1979}. The LoRD3 paper tests every column, also the
+running variable. That one differs between the sides by construction, so every valid design
+fails. With plain side means valid designs also fail on columns with a trend.
+A density test regresses binned counts of the signed distance along the frozen discovered
 normal on a polynomial with an intercept jump, in the spirit of McCrary
 \cite{mccrary2008}. It is a falsification check only, because the search selected the
 geometry. First-stage relevance is never inferred from a high LLR. The first-stage jump,
@@ -373,9 +377,9 @@ method cards.
 \toprule
 As printed & In \natex{} \\
 \midrule
-Randomization test described as exact & Parametric bootstrap against the fitted null, add-one rank; honest split as the post-selection guarantee \\
+Randomization test described as exact & Parametric bootstrap against the fitted null, add-one rank \\
 Bernoulli null drawn as $1\{\hat p + \hat\sigma Z > U\}$, success probability not $\hat p$ & Replicas drawn as Bernoulli$(\hat p)$ \\
-Placebo tests on side means, which reject any smooth covariate & Local intercept-continuity contrasts with side-specific trends, Holm-corrected \\
+Placebo tests on every column, also the running variable, which differs between the sides by construction & Local intercept-continuity contrasts of the other columns, with side-specific trends, Holm-corrected \\
 Group-instrument estimator $W = T - \mu$, inconsistent under the paper's DGP & Frozen side-indicator 2SLS, HC1; the printed form is never implemented \\
 One-sided 95th-percentile $\hat\tau$ placebo rule & Two-sided studentised statistic, matched placebo shapes, add-one $p$ \\
 Density test on an oblique projection with fixed critical values & Binned-Poisson test on the frozen discovered normal, falsification only \\

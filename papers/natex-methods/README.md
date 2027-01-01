@@ -28,7 +28,7 @@ The survey command then runs the seven families of Table <a href="#tab:families
 
 Design families. “Discovered” means the cutoff, subset or instrument set is searched for; “declared” means the user supplies it. {#tab:families}
 
-The house rules apply to every family. Discovery never reads the outcome. A failed computation returns a missing value, never zero. Every stochastic step draws from the one generator. Where a source paper and its released code disagree with the derivation, the reconciled audit of Section <a href="#sec:audit" data-reference-type="ref" data-reference="sec:audit">5</a> governs.
+The house rules apply to every family. Discovery never reads a declared outcome. A failed computation returns a missing value, never zero. Every stochastic step draws from the one generator. Where a source paper and its released code disagree with the derivation, the reconciled audit of Section <a href="#sec:audit" data-reference-type="ref" data-reference="sec:audit">5</a> governs.
 
 # Discovery statistics
 
@@ -91,11 +91,11 @@ The significance of a discovered boundary is a parametric bootstrap against the 
 p = \frac{1 + \#\{\text{replica max LLR} \ge \text{observed max LLR}\}}{q + 1}.
 \end{equation}
 ```
-This is never called exact. The primary post-selection guarantee is an honest split: a random half of the rows is used for discovery and the disjoint half for estimation. The selection event is then a function of the discovery half alone, so estimation-half $`p`$-values keep their nominal distributions without correction. The same split separates instrument selection from 2SLS, $`J`$ and Anderson–Rubin inference.
+This is never called exact. LoRD3 and SuDDDS estimate effects on the rows that they searched, as in the thesis , so the intervals do not allow for the search. The instrument search is split: a random half of the rows selects the instruments, and the disjoint half gives 2SLS, $`J`$ and Anderson–Rubin inference. The selection event is then a function of the discovery half alone, so estimation-half $`p`$-values keep their nominal distributions without correction.
 
 ## Falsification battery for discovered designs
 
-Every discovered boundary passes through three checks. Placebo tests fit side-specific trends in each remaining covariate and test intercept equality at the cutoff, with Holm correction across covariates . The printed side-mean contrasts were dropped because any smooth covariate rejects them under a valid design. A density test regresses binned counts of the signed distance along the frozen discovered normal on a polynomial with an intercept jump, in the spirit of McCrary . It is a falsification check only, because the search selected the geometry. First-stage relevance is never inferred from a high LLR. The first-stage jump, its $`t`$-statistic, a weak-instrument flag and an Anderson–Rubin set accompany every local 2SLS estimate.
+Every discovered boundary passes through three checks. Placebo tests fit side-specific trends in each remaining covariate and test intercept equality at the cutoff, with Holm correction across covariates . The LoRD3 paper tests every column, also the running variable. That one differs between the sides by construction, so every valid design fails. With plain side means valid designs also fail on columns with a trend. A density test regresses binned counts of the signed distance along the frozen discovered normal on a polynomial with an intercept jump, in the spirit of McCrary . It is a falsification check only, because the search selected the geometry. First-stage relevance is never inferred from a high LLR. The first-stage jump, its $`t`$-statistic, a weak-instrument flag and an Anderson–Rubin set accompany every local 2SLS estimate.
 
 SuDDDS discoveries are checked for composition and anticipation. The composition check is a chi-square test of unit counts before and after $`T_0`$ inside the window. The anticipation check tests placebo jumps at $`T_0`$ minus one to three steps, with Holm correction. A McCrary test on calendar time is information-free when record times are design-determined, and is not run.
 
@@ -134,9 +134,9 @@ Before implementation, all 142 numbered equations and algorithms of the three so
 
 | As printed | In `natex` |
 |:---|:---|
-| Randomization test described as exact | Parametric bootstrap against the fitted null, add-one rank; honest split as the post-selection guarantee |
+| Randomization test described as exact | Parametric bootstrap against the fitted null, add-one rank |
 | Bernoulli null drawn as $`1\{\hat p + \hat\sigma Z > U\}`$, success probability not $`\hat p`$ | Replicas drawn as Bernoulli$`(\hat p)`$ |
-| Placebo tests on side means, which reject any smooth covariate | Local intercept-continuity contrasts with side-specific trends, Holm-corrected |
+| Placebo tests on every column, also the running variable, which differs between the sides by construction | Local intercept-continuity contrasts of the other columns, with side-specific trends, Holm-corrected |
 | Group-instrument estimator $`W = T - \mu`$, inconsistent under the paper’s DGP | Frozen side-indicator 2SLS, HC1; the printed form is never implemented |
 | One-sided 95th-percentile $`\hat\tau`$ placebo rule | Two-sided studentised statistic, matched placebo shapes, add-one $`p`$ |
 | Density test on an oblique projection with fixed critical values | Binned-Poisson test on the frozen discovered normal, falsification only |

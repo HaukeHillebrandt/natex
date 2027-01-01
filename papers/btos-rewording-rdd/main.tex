@@ -35,7 +35,7 @@ a ratio of 1.553 over the old-wording level at the cutoff. The jump is $4.7\time
 the largest of 49 placebo-cutoff estimates (randomization $p=0.020$, the $1/50$
 floor), stable at $6.0$--$7.5$ pp across bandwidth, weighting, curvature, and
 HAC variants, and a blind LoRD3 scan re-localizes it: the top two data-driven
-candidate cutoffs exactly flank the known one (honest 2SLS $+6.74$, 95\% CI
+candidate cutoffs exactly flank the known one (2SLS $+6.74$, 95\% CI
 $[6.01, 7.48]$). True adoption growth cannot produce it: the fitted pre-trend
 predicts $+0.66$ pp across the 50-day shutdown gap, and doubling that slope
 still leaves $\geq 5.38$ pp. Nulls are reported as nulls: the blind-scan
@@ -138,8 +138,8 @@ Calibration is design-based: the identical estimator is run at all 49
 feasible interior placebo cutoffs, giving a randomization $p$-value with
 floor $1/50$. A blind check uses \texttt{natex discover} (LoRD3, seed 0,
 $k=12$, $q=99$): the scan searches for local discontinuities without being
-told the cutoff, then honest (split-sample) 2SLS re-estimates the effect at
-the discovered boundary \cite{herlands2018,natex}. The McCrary density test
+told the cutoff, then 2SLS estimates the effect at the discovered boundary
+from the same rows \cite{herlands2018,natex}. The McCrary density test
 \cite{mccrary2008} returns NaN on a uniform time grid --- inapplicable in
 RDiT, reported as an outcome, not patched over. A secondary sharp
 regression-kink test at $t_c$ (\texttt{natex kink}, right-minus-left slope
@@ -195,9 +195,9 @@ randomization $p = 0.020$ --- the minimum achievable with 49 placebos
 \paragraph{Blind re-localization.} Without being told the cutoff, the LoRD3
 scan's two highest-scoring candidate boundaries sit at $t=2025.7027$ and
 $t=2025.8562$ --- exactly the last old-wording and first new-wording waves,
-flanking $t_c$. Honest 2SLS at the discovered boundary gives $\tau = 6.743$
+flanking $t_c$. 2SLS at the discovered boundary gives $\tau = 6.743$
 (se $0.375$, 95\% CI $[6.008, 7.478]$, no weak-instrument flag); the naive
-full-sample Wald estimate is $8.06$ (se $0.206$). The scan-level
+Wald estimate from the same rows is $8.06$ (se $0.206$). The scan-level
 randomization test does not reach significance ($p=0.14$), as expected at
 $n=71$; localization, not the scan $p$-value, is the evidential contribution.
 
@@ -246,7 +246,7 @@ $h=1.0$, pre-quadratic           & $+7.051$ & $0.374$ & $18.9$ \\
 $h=2.3$, pre-quadratic           & $+5.787$ & $0.282$ & $20.5$ \\
 \midrule
 \multicolumn{4}{l}{\emph{Panel B: blind discovery, placebos, and secondary tests}}\\
-LoRD3 honest 2SLS (blind scan)   & $+6.743$ & $0.375$ & $18.0$ \\
+LoRD3 2SLS (blind scan)          & $+6.743$ & $0.375$ & $18.0$ \\
 LoRD3 naive Wald                 & $+8.063$ & $0.206$ & $39.2$ \\
 Placebo cutoffs (49): max $|\tau|$ & $1.298$ & --- & --- \\
 Placebo cutoffs (49): mean $|\tau|$ & $0.515$ & --- & --- \\
