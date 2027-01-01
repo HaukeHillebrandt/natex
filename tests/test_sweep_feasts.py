@@ -266,3 +266,77 @@ def test_without_an_effect_small_p_values_are_rare():
     p = np.array(p)
     assert np.isfinite(p).sum() >= 200
     assert np.mean(p <= 0.05) <= 0.08 and np.mean(p <= 0.01) <= 0.03
+
+
+def _few_launches(seed, years=3, a_year=40):
+    """Launches on random days, each with one to twelve rows. No day is special."""
+    rng = np.random.default_rng(seed)
+    first = _day(f"{2026 - years}-01-01")
+    day = np.repeat(rng.integers(first, first + 365 * years, a_year * years),
+                    rng.choice([1, 1, 2, 4, 8, 12], a_year * years))
+    return np.sort(day).astype(float)
+
+
+def _days(df):
+    return pd.to_datetime(df["published"]).to_numpy().astype("datetime64[D]").astype(float)
+
+
+def _easter(day, draws=99, **more):
+    feast = next(f for f in FEASTS if f.name == "Easter")
+    cal = calendars(feast, day, np.random.default_rng(0), draws)
+    return cal, around(day, cal, **more)
+
+
+def test_no_more_is_expected_than_the_fullest_days_of_the_year_held():
+    """In a table of 364 tests of AI models 34 were expected for one Easter whose year had 18 in
+    its busiest week: on the same days of two other years three launches had filled many rows."""
+    for seed in range(12):
+        day = _few_launches(seed, years=6, a_year=8)
+        cal, m = _easter(day)
+        if m.reason:
+            continue
+        rows = np.bincount((day - cal.first).astype(int), minlength=cal.size + 7)
+        week = np.convolve(rows, np.ones(7))[6:][:cal.size]
+        of = (cal.first + np.arange(cal.size)).astype("datetime64[D]").astype("datetime64[Y]")
+        most = sum(week[of == of[at]].max() for at in cal.on[0])
+        assert (m.left / 2) ** 2 - 3 / 8 <= most + 1e-9
+
+
+def test_three_feasts_need_rows_to_expect():
+    day = _few_launches(0, a_year=90)
+    assert _easter(day)[1].reason.startswith("only 3 of these feasts have rows around them, with "
+                                             "fewer than 5 to be expected")
+    many = np.repeat(np.arange(day[0], day[-1]), 2)
+    assert _easter(many)[1].reason is None
+    assert _easter(_few_launches(0, years=8, a_year=60))[1].reason is None
+
+
+def test_launches_with_many_rows_count_by_the_day():
+    df = _models()
+    k = np.repeat(np.arange(len(df)), np.random.default_rng(0).choice([1, 1, 2, 4, 8], len(df)))
+    df = df.iloc[k].reset_index(drop=True)
+    f = next(f for f in _sweep(df, rows="models", groups=["country = China"]).findings
+             if f.grade != "weak")
+    china = df[df.country == "China"]
+    assert f.headline == ("The number of days with new models with country = China falls at the "
+                          "Chinese New Year")
+    assert (f"so every day counts once, however many there are: these are {len(china):,} models "
+            f"with country = China on {china.published.nunique()} days").replace(",", "") in (
+        f.sentence.replace(",", ""))
+    assert "no single day" not in _checks(f)
+
+
+def test_days_that_are_unusual_in_every_year_leave_a_doubt():
+    """In China no model comes out at New Year, and in the years around it many on the same days."""
+    def china(seed):
+        df = _models(seed)
+        return df[(df.country == "China") & (df.published >= "2020")]
+
+    df, feast = china(0), next(f for f in FEASTS if f.name == "Chinese New Year")
+    cal = calendars(feast, _days(df), np.random.default_rng(0), 9)
+    same = np.unique(cal.same[0][..., None] + np.arange(feast.days))
+    for more, passed in ((0, True), (6, False)):
+        extra = [d[np.isin(_days(d) - cal.first, same)] for d in map(china, range(1, more + 1))]
+        out = _sweep(pd.concat([df, *extra], ignore_index=True), rows="models")
+        f = next(f for f in out.findings if f.test.label == feast.name)
+        assert _checks(f)["same days without it"].passed is passed, more

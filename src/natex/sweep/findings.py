@@ -89,7 +89,7 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
-from natex.sweep.lots import as_counted
+from natex.sweep.lots import as_counted, by_the_day
 from natex.sweep.spells import SPELL, during
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
 from natex.words import MINUS, any_of, apart, capitalized, format_number, one_of, value_text
@@ -1758,13 +1758,17 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
                              "lines": dict(left=fit.lines[0], right=fit.lines[1])})
 
 
+MUCH = 1.4  # times as many rows, or as few, on the same days of other years: no usual days
+
+
 def _feast(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """The days of a feast against the days beside them and the same days of other years."""
     feast, day = next(f for f in FEASTS if f.name == t.label), days_of(r)
     v = table[t.target] if t.target in table else None
     values, keep = rows_at(table, t.target, t.group)
-    when = calendars(feast, day, rng, MORE_CALENDARS)
-    m = around(day, when, values=values, keep=keep)
+    when, counted = calendars(feast, day, rng, MORE_CALENDARS), by_the_day(r, keep)
+    once = v is None and counted.days  # rows come in lots
+    m = around(day, when, values=values, keep=keep, once=once)
     e = Effect(m.estimate, m.se, (m.estimate - 1.96 * m.se, m.estimate + 1.96 * m.se), m.left,
                m.right)
     rows, up, k = table.rows_are, e.estimate > 0, m.elsewhere.size
@@ -1779,7 +1783,8 @@ def _feast(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
                  f"dates changed places between the years (p = {m.p_value:.2g})",
                  f"changes of this size also appear when the feast is moved to other days (p = "
                  f"{m.p_value:.2g})", "too few rows"),
-        _verdict("same days without it", m.without, abs(m.without) <= abs(m.size) / 2,
+        _verdict("same days without it", m.without, abs(m.without) <= abs(m.size) / 2 and (
+                     v is not None or abs(m.without) <= np.log(MUCH)),
                  "in years in which the feast is elsewhere, these days are much like those beside "
                  "them", "in years in which the feast is elsewhere, these days are no usual ones "
                  "either: that much was taken off, but it is a large part",
@@ -1788,14 +1793,14 @@ def _feast(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     ]
     calm = None
     if keep is not None:
-        rest = around(day, when, values=values, keep=table[group].values == 0)
+        rest = around(day, when, values=values, keep=table[group].values == 0, once=once)
         calm = not (rest.p_value <= 0.01 and _over(rest.size, m.size) > 0.5)
         checks.append(_verdict(
             "others stay calm", rest.p_value, calm,
             f"among all other {rows} the change is less than half as large, or none",
             f"among all other {rows} the same happens on these days",
             f"too few other {rows} on these days"))
-    if v is None:
+    if v is None and not once:
         much = _over(m.size, m.capped)
         checks.append(_verdict(
             "no single day", much, 1 / 2 <= much <= 2,
@@ -1805,11 +1810,16 @@ def _feast(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
     checks.append(_size(e.ci))
     told, whom = _told(v, e), "" if group is None else f" with {group}"
     span = f"In the {feast.days} days from {feast.begin} on"
+    why, one = "", one_of(rows)
+    if once:
+        all_ = np.isfinite(day) & (True if keep is None else keep)
+        why, one = counted.why(f"{rows}{whom}", int(all_.sum())), f"day with new {rows}"
+        rows = counted.named(rows)
     if v is None:
         n = m.n[1]
         headline = _title(t, f"The number of {rows}{whom} {'rises' if up else 'falls'} "
                           f"{feast.when}", f"change in the number of {rows}{whom} {feast.when}")
-        seen = (f"{span} there {'is' if n == 1 else 'are'} {n:,} {one_of(rows) if n == 1 else rows}"
+        seen = (f"{span} there {'is' if n == 1 else 'are'} {n:,} {one if n == 1 else rows}"
                 f"{whom} in all")
     else:
         there = f"in {_the(v, rows)}{'' if group is None else f' for {who(table[group])}'}"
@@ -1822,9 +1832,9 @@ def _feast(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         f"{seen}, and {basis} imply {told.left}", "change")
     years = m.years[m.told]
     sentence += (f" The feast came {years.size} times with {rows}{whom} around it, from "
-                 f"{years.min()} to {years.max()}.")
+                 f"{years.min()} to {years.max()}.{why}")
     evidence = {"placebo": m.elsewhere, "feast": (feast, m, course(
-        day, when, values=values, keep=keep))}
+        day, when, values=values, keep=keep, once=once))}
     return Finding(
         t, e, checks, grade_of(checks, comparison=True), headline, sentence,
         f"{CAUSAL} nothing else follows the same calendar. These days move through the year with "

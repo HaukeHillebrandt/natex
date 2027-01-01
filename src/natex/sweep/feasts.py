@@ -14,8 +14,12 @@ How large a difference is by chance is seen by moving the calendar of the feast:
 places between the years, and all of them are shifted by the same number of days.
 
 Rows often come in lots: a lab releases three models on one day, a study adds forty. Such a day is
-one event. For the p-value it counts for no more rows than three in four of the days with rows in
-the same year have at most. What is told are all rows.
+one event. Where most rows come like that every day counts once (:mod:`natex.sweep.lots`). Else a
+day counts for no more rows in the p-value than three in four of the days with rows in the same
+year have at most, and what is told are all rows.
+
+Few rows allow no large factors. What the same days of other years say is pulled towards an even
+spread, and no more is expected on the days of a feast than in the fullest stretch of that year.
 """
 
 from __future__ import annotations
@@ -32,9 +36,11 @@ from natex.sweep.breaks import tail_p_value
 from natex.sweep.columns import Variable
 
 FEWEST = 3  # feasts with rows around them
+SAFE = 5  # rows to expect on the days of each of them if there are no more than that
 ROWS_AROUND = 20  # rows in the weeks around the feasts, and on the same days without them
 YEARS_APART = 10  # the same day is looked up in so many years before and after
-BORROWED = 10  # rows of the same days for all feasts together, added to those of every single one
+BORROWED = 10  # rows of the same days for all feasts together, added to those of every single one,
+# and as many that are spread evenly, added to all of them
 CHI2_MEDIAN = 0.4549  # of a squared standard normal
 
 
@@ -287,13 +293,20 @@ def _contrast(rows: np.ndarray, cal: Calendars) -> dict[str, np.ndarray]:
 
     ``z`` is the root of the likelihood ratio: one row where twelve are expected is much rarer
     than its distance in standard deviations says."""
-    f = cal.feast
-    a, b, a0, b0 = (x for at in (cal.on, cal.same) for x in (s[at] for s in _sums(rows, f)))
+    f, sums = cal.feast, _sums(rows, cal.feast)
+    a, b, a0, b0 = (x for at in (cal.on, cal.same) for x in (s[at] for s in sums))
     a0, b0 = a0.sum(axis=2), b0.sum(axis=2)
     n1, n0 = a + b, a0 + b0
     chance = f.days / (f.days + 2 * f.beside)
-    pooled = (a0.sum(axis=1) + chance) / (n0.sum(axis=1) + 1)
+    pooled = (a0.sum(axis=1) + BORROWED * chance) / (n0.sum(axis=1) + BORROWED)
     share = (a0 + BORROWED * pooled[:, None]) / (n0 + BORROWED)  # on these days without a feast
+    # nobody can expect more than there was in the fullest stretch of this length of that year
+    year = (cal.first + np.arange(rows.size)).astype("datetime64[D]").astype("datetime64[Y]")
+    year = year.astype(int) - int(year[0].astype(int))
+    most = np.zeros(year[-1] + 1)
+    np.maximum.at(most, year, sums[0][:-1])
+    most = most[year[np.minimum(cal.on, rows.size - 1)]]
+    share = np.minimum(share, np.divide(most, most + b, out=np.ones(b.shape), where=most > 0))
     there, even, total = a.sum(axis=1), (n1 * share).sum(axis=1), n1.sum(axis=1)
     # what is known about the share is itself a count
     noise = n1 * share * (1 - share) + 1e-12
@@ -311,6 +324,10 @@ def _of_counts(rows: np.ndarray, cal: Calendars) -> Moved:
     n1 = c["n1"][0]
     if min(n1.sum(), c["n0"][0].sum()) < ROWS_AROUND or (n1 > 0).sum() < FEWEST:
         return unanswered(f"fewer than {ROWS_AROUND} rows around the feasts")
+    usual = e["beside"][0] * e["share"][0] / (1 - e["share"][0])
+    if (n1 > 0).sum() == FEWEST and (usual >= SAFE).sum() < FEWEST:
+        return unanswered(f"only {FEWEST} of these feasts have rows around them, with fewer than "
+                          f"{SAFE} to be expected on their days")
     change = _root(c["there"]) - _root(c["expected"])
     own = np.divide(n1 - c["beside"][0], n1, out=np.full(n1.size, np.nan), where=n1 > 0)
     even = cal.feast.days / (2 * cal.feast.beside)  # were these days like those beside them
@@ -359,16 +376,17 @@ def _rows_used(
 
 def around(
     day: np.ndarray, cal: Calendars, *, values: np.ndarray | None = None,
-    keep: np.ndarray | None = None,
+    keep: np.ndarray | None = None, once: bool = False,
 ) -> Moved:
     """What happens to the number of rows, or to the average of ``values``, at a feast.
 
-    ``day``: the day of every row, as given to :func:`calendars`. ``keep``: rows to look at."""
+    ``day``: the day of every row, as given to :func:`calendars`. ``keep``: rows to look at.
+    ``once``: every day with rows counts once, since rows come in lots."""
     use = _rows_used(day, cal, values, keep)
     at = (day[use] - cal.first).astype(int)
     rows = np.bincount(at, minlength=cal.size).astype(float)
     if values is None:
-        return _of_counts(rows, cal)
+        return _of_counts(np.minimum(rows, 1) if once else rows, cal)
     level = float(values[use].mean()) if at.size else 0.0  # so that sums stay exact
     out = _of_values(rows, np.bincount(at, values[use] - level, minlength=cal.size), cal)
     return out if out.reason else replace(out, left=out.left + level, right=out.right + level)
@@ -385,7 +403,7 @@ class Course:
 
 def course(
     day: np.ndarray, cal: Calendars, *, values: np.ndarray | None = None,
-    keep: np.ndarray | None = None,
+    keep: np.ndarray | None = None, once: bool = False,
 ) -> Course:
     """What a figure of :func:`around` shows.
 
@@ -395,6 +413,7 @@ def course(
     use = _rows_used(day, cal, values, keep)
     at = (day[use] - cal.first).astype(int)
     rows = np.bincount(at, minlength=cal.size).astype(float)
+    rows = np.minimum(rows, 1) if once else rows
     step = np.arange(-f.beside, f.days + f.beside)
     beside = (step < 0) | (step >= f.days)
     on = cal.on[0]

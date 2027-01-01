@@ -153,8 +153,11 @@ nobody chose the date. In every table with days in it that is a natural experime
 itself every year. The days of the feast (whole weeks, so weekdays count alike) are compared with
 those beside them, and this difference with the one on the same days of other years. The p-value
 comes from moving the calendar: its dates change places between the years and all of them are
-shifted. Rows that come in lots count as few events. natex computes the dates itself, for the
-years from 1900 to 2100. A group is asked about only if it has enough rows for 20 of them to fall
+shifted. Where rows come in lots every day with new rows counts once, as above. Few rows allow no
+large factors: what the same days of other years say is pulled towards an even spread, and no more
+rows are expected on the days of a feast than the fullest stretch of that year held. If there are
+only three feasts, at least five have to be expected at each. natex computes the dates itself, for
+the years from 1900 to 2100. A group is asked about only if it has enough rows for 20 of them to fall
 into the weeks around the feast. In 2,000 made-up tables each of three kinds without an effect
 p ≤ .05 comes up in 5.1% to 5.3% and p ≤ .01 in 0.8% to 1.1% (same script).
 
@@ -525,7 +528,7 @@ policies, amounts and feasts are corrected as families of their own.
 | as round | other values that are as round hold as many rows | piles at one value |
 | others stay calm | all other rows change at the same moment, and by more: something happened to everybody, such as another way of counting. At a feast: by half as much or more. For an amount: the end that moves less still moves by more than the two ends differ | `did`, `exposure`, `feast` |
 | only there | at the same cutoff the other rows move the same way by half as much or more, or the two changes do not differ clearly | `within` |
-| same days without it | these days are unusual in years without the feast too, by more than half of the effect | `feast` |
+| same days without it | these days are unusual in years without the feast too: by more than half of the effect, or for numbers of rows by more than 1.4 times | `feast` |
 | year after year | the years that go the other way count for more than a third of the others, or most of the effect is gone without one year | `feast` |
 | no single day | at a feast: the size depends on a few days with very many rows. For a temporary change: most of it is gone without the day that has the most rows, although other periods have rows on several days. All sizes of a new model and all tables of one paper are one event. Decides on its own | `feast` (numbers of rows), temporary changes |
 | not only a season | next to the time around it there is no change, only the lack of what other years have at that time: a summer without the usual peak. Then four other years or more have to be known, and alike. Decides on its own | temporary changes, where a season was taken out |

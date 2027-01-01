@@ -79,7 +79,7 @@ from natex.sweep.did import (
 from natex.sweep.dose import DoseEffect, dose_effect, unit_of
 from natex.sweep.exposure import exposure_break, exposures, held, outcome_of
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
-from natex.sweep.lots import LEAST, Arrivals, arrivals, by_event
+from natex.sweep.lots import LEAST, Arrivals, arrivals, by_event, by_the_day
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.spells import SPELL, Scanners, by_counting, counted, exact_ends, in_series
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
@@ -1691,11 +1691,12 @@ def _feast_tests(table, job, rng, replicas) -> list[Test]:
         values, keep = rows_at(table, key, job.group)
         use = np.isfinite(day) & (True if keep is None else keep) & (
             True if values is None else np.isfinite(values))
+        once = values is None and by_the_day(r, keep).days  # rows come in lots
         m = unanswered(when) if isinstance(when, str) else around(
-            day, when, values=values, keep=keep)
+            day, when, values=values, keep=keep, once=once)
         if m.p_value <= REFINE_BELOW and replicas < MORE_CALENDARS:
             more = more or calendars(feast, day, rng, MORE_CALENDARS)
-            m = around(day, more, values=values, keep=keep)
+            m = around(day, more, values=values, keep=keep, once=once)
         last = nan if m.reason else float(r.values[day >= when.first + when.on[0, -1]].min())
         out.append(Test("feast", r.key, key, "jump", job.group, None, last, (last, last),
                         (last, last), nan, m.p_value, m.p_value, nan, 0, sum(m.n), *m.n,
