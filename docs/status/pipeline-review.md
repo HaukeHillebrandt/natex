@@ -81,6 +81,7 @@ What mattered most, and what became of it:
 | A cutoff can depend on two columns at once | found at one spot | `corner` finds limits that hold only below or above a value of another column. A slanted line is still found spot by spot |
 | The treatment can be a number: a dose, a price | yes or no | `dose` for amounts that units change in steps, `exposure` for amounts that were there before |
 | Every column may explain the treatment before the search begins | the running variables only | `natex discover` also takes out what the columns say that were declared as fixed before the treatment |
+| A difference in differences needs two periods | one row per unit and period, or nothing | also two columns side by side, `score_2021` and `score_2022`, as most surveys that ask twice have them. Who was low by chance and came back is told apart from who was helped |
 | All columns and rows are searched together | pairs of the first four columns, 5,000 rows | all pairs of up to ten columns, and up to 100,000 rows if few such searches are needed. What is left out is named |
 | DEE uses all places where the treatment jumps to correct the comparison of everybody | the cutoffs along one column, and one smooth correction | all usable cutoffs, and each side of a cutoff is corrected by its own error. In 40 tables with cutoffs in two columns the interval held the truth in 36 of 38 answers, with the best cutoff alone in 12 |
 
@@ -209,6 +210,13 @@ list of large models was six times that of the others, and in the full list two 
 typical model had grown past the size from which the list takes it. natex cannot hold two tables
 against each other yet.
 
+People who get help had often just done badly, and who did badly by chance is better the next time
+without any help. With one earlier year natex graded such a gain strong, or moderate, in 10 of 12
+made-up tables in which the help did nothing. With more years it told the bad year as an event of
+its own and lost the help beside it. Now the gain is also measured against others who had been as
+low, a single year next to another change is no event, and nothing is strong where nobody can see
+how the groups moved before.
+
 Real series also do what made-up ones did not. They change twice, and each change hides the other
 one. They change for a while and return: a lockdown was told as something that lasted. They have
 one month that is ten times as high as any other. And several states adopt the same law at
@@ -249,6 +257,8 @@ gave no number. A refusal did not say what was missing.
   sharper. Rules that need more than two variables are found late or not at all. And where such a
   limit only makes a treatment more likely, `natex sweep` is silent: `natex survey` and
   `natex discover` have to be asked.
+- Three columns for three years (`pay74`, `pay75`, `pay78`) are read one by one. Two are read as
+  before and after, and from four on they become rows.
 - Two groups that part slowly look much like two that part at one date. With a few hundred rows
   natex mostly says nothing then, also where it was a date.
 - Where the distance between two groups follows a curve, the interval for a bend of it holds the

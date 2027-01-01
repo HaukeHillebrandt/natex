@@ -32,10 +32,12 @@ from natex.sweep.exposure import (
     SlopeSeries,
     UnitCells,
     held,
-    limits as amounts_between,
     outcome_of,
     ready_for,
     slopes_of,
+)
+from natex.sweep.exposure import (
+    limits as amounts_between,
 )
 from natex.sweep.figures import (
     _elsewhere,
@@ -87,6 +89,7 @@ from natex.sweep.findings import (
     logs_of,
     most_elsewhere,
     name_of,
+    parallel_before,
     season_words,
 )
 from natex.sweep.local import (
@@ -963,15 +966,13 @@ def examine_exposure(
              for q in th.change]
     least = f"by {moved[0] if calm is th.change[0] else moved[-1]} at least"
     checks = [
-        _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
-                 f"{way} was drifting before, but steadily, and that drift is taken out (p = "
-                 f"{gap.course_p:.2g} for a change of course)",
-                 f"{way} already changed course before (p = {gap.course_p:.2g})",
-                 "too few earlier periods to check the trend") if drifting else
-        _verdict("parallel before", gap.pretrend_p, gap.pretrend_p > 0.05,
-                 f"{way} was not already drifting before (p = {gap.pretrend_p:.2g})",
-                 f"{way} was already drifting before (p = {gap.pretrend_p:.2g})",
-                 "too few earlier periods to check the trend"),
+        parallel_before(
+            gap.course_p, f"{way} was drifting before, but steadily, and that drift is taken out "
+            f"(p = {gap.course_p:.2g} for a change of course)",
+            f"{way} already changed course before (p = {gap.course_p:.2g})",
+        ) if drifting else parallel_before(
+            gap.pretrend_p, f"{way} was not already drifting before (p = {gap.pretrend_p:.2g})",
+            f"{way} was already drifting before (p = {gap.pretrend_p:.2g})"),
         _shuffled(p_null, null.size),
         *([_bends_most(fake, "dates", most_elsewhere(fit))] if t.kind == "kink" else [
             _placebo(fake.p_value, fake.effects.size, "dates"), _no_wave(case, s)]),

@@ -33,6 +33,7 @@ import pandas as pd
 from scipy.ndimage import median_filter
 from scipy.stats import spearmanr
 
+from natex.data.cells import find_cells, total_rows
 from natex.data.levels import later, split_cells
 from natex.data.parse import (
     ID_WORDS,
@@ -58,7 +59,6 @@ from natex.data.parse import (
     without_codes,
     yes_no,
 )
-from natex.data.cells import find_cells, total_rows
 from natex.data.records import NOTE, only_repeats, record_columns
 from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import _base_first, _step, find_copies, raw
@@ -218,6 +218,7 @@ class ColumnTable:
     # column computed from another one -> (that one, its own values, the other's values)
     products: dict[str, tuple[str, str]] = field(default_factory=dict)  # treated × after
     pairs: np.ndarray | None = None  # unit of every row when units are seen twice, -1 unknown
+    side_by_side: bool = False  # both periods stand in one row of the file, in two columns
     # settings that the caller says were assigned
     arms: dict[str, Arms] = field(default_factory=dict)
     rows_are: str = "rows"  # what one row is, in the plural: "models", "patients"

@@ -752,6 +752,36 @@ def test_a_finding_about_one_group():
     assert f.effect.ci[0] < 14 < f.effect.ci[1]
 
 
+def _launches(at_once, others=440, seed=0):
+    """Models by day. In two weeks all models of one kind, ``at_once`` of them, are from one firm,
+    which makes none of that kind at other times."""
+    rng = np.random.default_rng(seed)
+    days = np.sort(rng.integers(0, 1400, others))
+    kind = rng.choice(["text", "picture"], others, p=[0.6, 0.4])
+    firm = np.where((rng.random(others) < 0.06) & (kind == "text"), "G",
+                    rng.choice(list("ABCDEF"), others))
+    burst = (days >= 700) & (days < 714) & (kind == "picture")
+    frame = pd.DataFrame({"day": days, "kind": kind, "firm": firm})[~burst]
+    more = pd.DataFrame({"day": 700 + np.linspace(0, 13, at_once).round(), "kind": "picture",
+                         "firm": "G"})
+    out = pd.concat([frame, more], ignore_index=True)
+    return out.assign(date=(pd.Timestamp("2021-01-01") + pd.to_timedelta(out.day, unit="D")).dt
+                      .strftime("%Y-%m-%d")).drop(columns="day")
+
+
+@pytest.mark.parametrize("rows, strong", [(4, False), (16, True)])
+def test_what_rests_on_a_few_rows_is_not_strong_and_says_so(rows, strong):
+    """Four models of one launch were "100% instead of 0%", and strong."""
+    f = _finding(_launches(rows), "did", "firm = G", "kind = picture")
+    assert f.test.p_value < 0.05 and f.effect.estimate > 0.8
+    assert f"There are {rows} visits with kind = picture at that time." in f.sentence
+    few = [c for c in f.checks if c.name == "enough rows"]
+    assert len(few) == (not strong)
+    if few:
+        assert few[0].passed is None and few[0].needed and f.grade != "strong"
+        assert few[0].detail == "only 4 visits with kind = picture at that time"
+
+
 def test_a_finding_about_the_number_of_rows():
     df = _visits(during=("2019-09-01", "2019-10-01"), rush=2.5)
     f = _finding(df, "arrivals", ROWS)

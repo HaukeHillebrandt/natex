@@ -40,7 +40,8 @@ rationale recorded by the final review (docs/status/final-review.md §D).
 Two checkers went through what `natex sweep` graded strong or moderate in 287 tables of Epoch AI
 ([review](pipeline-review.md)). Sixteen of the last 24 finds did not hold up. Each idea below would
 have caught one of them or told a real one better. None is built: each can also hide a real effect,
-so its error rates have to be measured first.
+so its error rates have to be measured first. The last three rows are about things that the search
+does not know at all.
 
 | Idea | What it would have changed |
 |---|---|
@@ -52,4 +53,5 @@ so its error rates have to be measured first.
 | Split a rise in rows into units under way and rows per unit | Entries on data centres tripled: twice as many sites, each looked at more often |
 | Know that a column was computed when its rule is not in the table | The type of chip followed from the opening day |
 | Report what comes back every year | Governments cut the internet during exams each summer. The search takes that for the season |
+| Read three columns for three years (`pay74`, `pay75`, `pay78`) as rows | Two columns are read as before and after, and four or more as rows. Three are still three quantities, also in the best-known table on job training |
 | Cutoffs that return every year, and cases that go by lot to judges | Two designs of the literature that the search does not know |

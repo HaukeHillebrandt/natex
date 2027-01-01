@@ -70,6 +70,7 @@ from natex.sweep.did import (
     AdoptionEffect,
     GroupSeries,
     adoption_effect,
+    from_the_same_start,
     gap_effect,
     group_series,
     held_out_group,
@@ -121,6 +122,7 @@ CLEAR = 0.01  # share of false alarms among findings this clear that "strong" al
 PLACES = ("rd", "within", "corner", "its", "did", "subset", "exposure", "density", "arrivals",
           "feast")
 SEARCHED, RULE, SIZE = "clear after the search", "known rule", "clear size"
+SAME_START = "same start"
 NEAREST = "at the date itself", "at the cutoff itself"
 KEPT, FILLED = "table kept alike", "the world, not the table"
 SAME_NUMBER, SISTERS = "same number of rows", "other tables"
@@ -219,6 +221,7 @@ class Finding:
     also: list[str] = field(default_factory=list)  # what else changes at the same point
     evidence: dict = field(default_factory=dict)  # arrays behind the figure
     comparison: bool = True  # is there anything to compare with?
+    table: ColumnTable | None = None  # where it was found, if not in the table as it is
 
     def add(self, check: Check, first: bool = False) -> None:
         """One more check, made after the finding was first graded."""
@@ -848,6 +851,23 @@ def _verdict(name: str, value: float | None, passed: bool, yes: str, no: str, na
     if value is None or not np.isfinite(value):
         return Check(name, None, na)
     return Check(name, bool(passed), yes if passed else no)
+
+
+def parallel_before(p: float, yes: str, no: str, other: str = "earlier") -> Check:
+    """Did both sides move alike when nothing had happened yet? Where the table is too short to
+    tell, nothing is strong: whoever gets a new rule may have been on a way of their own."""
+    return replace(_verdict("parallel before", p, p > 0.05, yes, no,
+                            f"too few {other} periods to check the trend"), needed=True)
+
+
+def quiet_before(gaps: np.ndarray, effect: float) -> Check:
+    """Was there a gap as large as the effect before? Each one counts from the average of the
+    earlier periods, so a single earlier period has none, whatever happened."""
+    most = float(np.abs(gaps).max()) if gaps.size > 1 else float("nan")
+    return _verdict("quiet before", most, most < abs(effect),
+                    "no earlier period shows a gap as large as the effect",
+                    "an earlier period already shows a gap as large as the effect",
+                    "too few earlier periods")
 
 
 def _sharp(t: Test, timed: bool) -> Check:
@@ -1908,16 +1928,15 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     both, where, rows = sides.others, _where(r, t), table.rows_are
     at = where.partition(" ")[2]
     checks = [
-        _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
-                 "the gap to the others was drifting before, but steadily, and that drift is taken "
-                 f"out (p = {gap.course_p:.2g} for a change of course)",
-                 f"the gap to the others already changed course before (p = {gap.course_p:.2g})",
-                 "too few earlier periods to check the trend") if drifting else
-        _verdict("parallel before", gap.pretrend_p, gap.pretrend_p > 0.05,
-                 f"the gap to the others was not already drifting before (p = "
-                 f"{gap.pretrend_p:.2g})",
-                 f"the gap to the others was already drifting before (p = {gap.pretrend_p:.2g})",
-                 "too few earlier periods to check the trend"),
+        parallel_before(
+            gap.course_p,
+            "the gap to the others was drifting before, but steadily, and that drift is taken out "
+            f"(p = {gap.course_p:.2g} for a change of course)",
+            f"the gap to the others already changed course before (p = {gap.course_p:.2g})",
+        ) if drifting else parallel_before(
+            gap.pretrend_p,
+            f"the gap to the others was not already drifting before (p = {gap.pretrend_p:.2g})",
+            f"the gap to the others was already drifting before (p = {gap.pretrend_p:.2g})"),
         # "but not for the others": the others have to stay calmer than this group
         replace(_placebo(p_space, rivals.size, "groups"), decisive=True),
         calm,
@@ -2355,14 +2374,16 @@ _DAY = re.compile(r"(\d\d? )?[A-Z][a-z]{2} \d{4}")  # Nov 1992, 15 Nov 1992
 
 
 def _later(late: Variable, timed: bool = True) -> str:
-    """The second of two periods in words: "in 1981", "in Nov 1992", "afterwards". Of two settings:
-    "where examples = yes". Of what may be either: "afterwards (after = yes)"."""
+    """The second of two periods in words: "in 1981", "in year 2", "in Nov 1992", "at time 2",
+    "afterwards". Of two settings: "where examples = yes". Of what may be either: "afterwards
+    (after = yes)"."""
     level = late.key.partition(" = ")[2]
     if timed and _DAY.fullmatch(level):
         return f"{'on' if level[0].isdigit() else 'in'} {level}"
     if timed and level[:1].isdigit():
-        year = name_words(late.source) & {"year", "yr"}
-        return f"in {level}" if year else f"in {late.source} {level}"
+        if name_words(late.source) & {"year", "yr"} and int(re.match(r"\d+", level)[0]) > 31:
+            return f"in {level}"
+        return f"{'at' if late.source == 'time' else 'in'} {late.source} {level}"
     if late.after or late.transform == "ended":
         return "afterwards" if timed else f"afterwards ({settings(late)[1]})"
     return f"where {settings(late)[1]}"
@@ -2389,6 +2410,37 @@ def _held_fixed(y, a, on, known, alike: list[Variable]) -> Check:
     return _verdict("other variables", ratio, ratio > 0.4,
                     f"remains when {k} other variables are held fixed",
                     f"mostly gone when {k} other variables are held fixed", "")
+
+
+def same_start(v: Variable, start: tuple[float, tuple[float, float]] | None, estimate: float,
+               means: np.ndarray, rows_are: str) -> tuple[list[Check], str]:
+    """Who is low by chance comes back by itself, with or without help. If help goes to those who
+    are low, the change alone tells too much. Of units that started at the same level it tells too
+    little if the groups really differ. So both have to say that something happened.
+
+    ``start``: the change among units that started alike, with its interval; ``means``: the others
+    before and after, and the group before and after. The check and, where less is left, a sentence.
+    """
+    if start is None:
+        return [], ""
+    b, ci = start
+    way, level = np.sign(estimate), float(means[1, 1])
+    size, interval = _change(v, Effect(b, float("nan"), ci, level - b, level))
+    there = (way * np.array(ci) > 0).all()
+    gone = not there and way * b <= 0.4 * abs(estimate)
+    low = means[1, 0] < means[0, 0]
+    which = "lower" if low else "higher"
+    less = "" if way * b >= 0.75 * abs(estimate) else (
+        f" Compared with {rows_are} that started at the same level it is {size}: some of the "
+        f"change may be that who was {'low' if low else 'high'} by chance comes back by itself.")
+    return [Check(
+        SAME_START, True if there else False if gone else None,
+        f"also compared with {rows_are} that started at the same level: {size} (95% interval "
+        f"{interval})" if there else
+        f"mostly gone next to {rows_are} that started at the same level ({size}; 95% interval "
+        f"{interval}). The group started {which}, and who is {which} by chance comes back by itself"
+        if gone else f"unclear next to {rows_are} that started at the same level: {size} (95% "
+        f"interval {interval})", decisive=True)], less
 
 
 def _who_moved(means: np.ndarray, jump: str, there: str) -> str:
@@ -2427,16 +2479,19 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
         np.where(keep, y, np.nan), a, on, table.pairs, towns).estimate, known, categories)
     alike = [x for x in table.of_kind("numeric") if x.source not in (v.source, g.source)
              and x.key not in table.products and np.isfinite(x.values[known]).mean() > 0.9]
-    same = _held_fixed(y, a, on, known, alike) if alike and table.pairs is None else Check(
-        "other variables", None, "no other variables to hold fixed")
     rows_are, timed = table.rows_are, _is_time(table, late)
+    same, less = same_start(v, from_the_same_start(y, a, on, table.pairs), e.estimate, e.means,
+                            rows_are)
+    if not same:
+        same = [_held_fixed(y, a, on, known, alike) if alike and table.pairs is None else Check(
+            "other variables", None, "no other variables to hold fixed")]
     checks = [
         Check("parallel before", None, "only two periods: nobody can see whether the groups moved "
               "in parallel before" if timed else "only two settings: nobody can see whether the "
               "groups would have changed alike"),
         replace(_placebo(p, others.size, "groups"), decisive=e.others.size >= 3),
         _one_group(drop, e),
-        same,
+        *same,
         _size(e.ci),
         *_in_percent(v, e.estimate, lambda z: two_periods(
             z, a, on, table.pairs, towns).estimate),
@@ -2451,7 +2506,7 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
         _title(t, _who_moved(m, _jump(eff, told), there),
                f"jump {there}, compared with the others"),
         _answer(t, eff, told, f"{seen} instead of {told.the_left} that the change among the "
-                f"others implies{told.both}.",
+                f"others implies{told.both}.{less}",
                 f"{seen}, and the change among the others implies {told.left}", "jump"),
         f"{CAUSAL} {who(g)} and the others would otherwise have changed alike, which "
         f"two {'periods' if timed else 'settings'} cannot show." + (
@@ -2699,17 +2754,12 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     differ, fades = e.differ_p <= 0.05, e.fades
     parts = [_in_part(*x) for x in zip((e.start, e.later), e.levels, strict=True)]
     checks = [
-        replace(_verdict("parallel before", e.pretrend_p, e.pretrend_p > 0.05,
-                         f"{adopters} were not already drifting away (p = {e.pretrend_p:.2g})",
-                         f"{adopters} were already drifting away before (p = {e.pretrend_p:.2g})",
-                         "too few earlier periods to check the trend"), needed=often),
+        parallel_before(
+            e.pretrend_p, f"{adopters} were not already drifting away (p = {e.pretrend_p:.2g})",
+            f"{adopters} were already drifting away before (p = {e.pretrend_p:.2g})"),
         _placebo(e.p_value, e.placebo.size, "assignments", larger, lowest),
         _no_single_unit(e, ids, table.labels(t.unit)),
-        _verdict("quiet before", float(np.abs(before).max()) if before.size else None,
-                 before.size > 0 and np.abs(before).max() < abs(e.estimate),
-                 "no earlier period shows a gap as large as the effect",
-                 "an earlier period already shows a gap as large as the effect",
-                 "no earlier periods"),
+        quiet_before(before, e.estimate),
         _size(parts[0].ci if fades else e.ci),
     ]
     if often or np.isfinite(e.left):

@@ -121,23 +121,27 @@ def loyal(unit: np.ndarray, g: np.ndarray) -> np.ndarray:
     return known & share.isin([0, 1]).to_numpy()
 
 
-def dates_of(when: np.ndarray, at: float | None = None) -> np.ndarray:
+def dates_of(when: np.ndarray, at: float | None = None,
+             beside: tuple[bool, bool] = (False, False)) -> np.ndarray:
     """The positions of the periods that may be the first ones after a change. In a long panel one
-    odd year at an end is no new course."""
+    odd year at an end is no new course, and neither is one right before another change, or right
+    after it (``beside``): those who had a bad year get help, and are better from the next on."""
     if at is not None:
         first = np.array([np.searchsorted(when, at - 1e-9)])
         return first[(first > 0) & (first < when.size)]
     side = int(np.clip(when.size // 4, 1, 4))
-    return np.arange(side, when.size - side + 1)
+    start, end = (max(side, 2) if b else side for b in beside)
+    return np.arange(start, when.size - end + 1)
 
 
 def parted(
     unit: np.ndarray, t: np.ndarray, y: np.ndarray, g: np.ndarray, rng: np.random.Generator, *,
-    at: float | None = None, replicas: int = 499,
+    at: float | None = None, replicas: int = 499, beside: tuple[bool, bool] = (False, False),
 ) -> BreakTest:
     """Did the units with ``g`` change more than the others at some date, or ``at`` a given one?
 
-    ``unit``: an id per row, -1 unknown. Units that change sides are left out."""
+    ``unit``: an id per row, -1 unknown. Units that change sides are left out. ``beside``: another
+    change of the same group comes right before the first period, or right after the last one."""
     d = pd.DataFrame({"u": unit, "t": t, "y": y, "g": g})[loyal(unit, g)].dropna()
     group = d.groupby("u")["g"].first().to_numpy() == 1
     n1, n0 = int(group.sum()), int((~group).sum())
@@ -145,7 +149,7 @@ def parted(
         return untestable("jump", "fewer than two units of the group, or of the others", len(d))
     Y = d.pivot_table(index="u", columns="t", values="y", aggfunc="mean")
     when = Y.columns.to_numpy(dtype=float)
-    first = dates_of(when, at)
+    first = dates_of(when, at, beside)
     if when.size < FEWEST_PERIODS or not first.size:
         return untestable("jump", f"fewer than {FEWEST_PERIODS} periods", len(d))
     units = _Units(Y.to_numpy(), when, first)

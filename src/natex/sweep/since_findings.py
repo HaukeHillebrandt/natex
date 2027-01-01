@@ -5,9 +5,16 @@ from __future__ import annotations
 
 import numpy as np
 
+from natex.sweep.amounts import unit_words
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import Test
-from natex.sweep.did import BESIDE, AdoptionEffect, group_series, in_space_placebo
+from natex.sweep.did import (
+    BESIDE,
+    AdoptionEffect,
+    from_the_same_start,
+    group_series,
+    in_space_placebo,
+)
 from natex.sweep.findings import (
     CAUSAL,
     ITSELF,
@@ -25,12 +32,14 @@ from natex.sweep.findings import (
     _size,
     _the,
     _told,
-    _verdict,
     _where,
     called,
     grade_of,
     jump_of_group,
     other_labels,
+    parallel_before,
+    quiet_before,
+    same_start,
     what_others_do,
     who,
 )
@@ -80,25 +89,27 @@ def tell_since(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     n, rows = e.n_treated + e.n_control, table.rows_are
     larger = int((np.abs(e.placebo) >= abs(e.estimate) * (1 - 1e-9)).sum())
     before = e.path["gap"][e.path["event_time"] < 0]
-    group = "units in the group"
+    path, group = e.trajectories, "units in the group"
+    late = path["time"] >= path["adoption"][0]
+    means = np.array([[np.nanmean(path[k][w]) for w in (~late, late)]
+                      for k in ("control", "treated")])
+    same, less = ([], "") if (~late).sum() > 1 else same_start(
+        v, from_the_same_start(v.values, np.where(np.isfinite(r.values), r.values >= t.cutoff,
+                                                  np.nan), g.values, table.units[unit]),
+        e.estimate, means, unit_words(unit)[1])
     checks = [
-        _verdict("parallel before", e.pretrend_p, e.pretrend_p > 0.05,
-                 f"the gap to the others was not already drifting before (p = {e.pretrend_p:.2g})",
-                 f"the gap to the others was already drifting before (p = {e.pretrend_p:.2g})",
-                 "too few earlier periods to check the trend"),
+        parallel_before(
+            e.pretrend_p,
+            f"the gap to the others was not already drifting before (p = {e.pretrend_p:.2g})",
+            f"the gap to the others was already drifting before (p = {e.pretrend_p:.2g})"),
         _placebo(e.p_value, e.placebo.size, "groups drawn among the units", larger),
         _no_single_unit(e, table.units[unit], table.labels(unit), group),
-        _verdict("quiet before", float(np.abs(before).max()) if before.size else None,
-                 before.size > 0 and np.abs(before).max() < abs(e.estimate),
-                 "no earlier period shows a gap as large as the effect",
-                 "an earlier period already shows a gap as large as the effect",
-                 "no earlier periods"),
+        quiet_before(before, e.estimate),
+        *same,
         _at_once(t.gain, "the others"),
         _size(e.ci),
     ]
-    path = e.trajectories
-    late = path["time"] >= path["adoption"][0]
-    level = float(np.nanmean(path["treated"][late]))
+    level = float(means[1, 1])
     eff = Effect(e.estimate, e.se, e.ci, level - e.estimate, level)
     story, calm = _others(table, t, e, rng.spawn(1)[0])
     change, said = other_labels(table, t)
@@ -110,7 +121,7 @@ def tell_since(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
         t, eff, told, f"{average} is {told.right} instead of {told.the_left} that its own past "
         f"and all other {rows} imply{told.both}.",
         f"{average} is {told.right}, and its past and all other {rows} imply {told.left}", "jump")
-    sentence += said + f" That is {e.n_treated} of {n} units ({unit})."
+    sentence += less + said + f" That is {e.n_treated} of {n} units ({unit})."
     least = e.smallest_p
     if least > t.level or 0.01 < least and t.p_value < 1.5 * least:
         sentence += (f" With so few units p cannot fall below 1/{1 / least:.0f}, however large the "

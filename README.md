@@ -474,7 +474,7 @@ Does it work on tables whose answer is known? Three scripts say how often:
 |---|---|---|
 | `run_published.py` | 150 tables from textbooks, searched blind: are the effects from the literature among the findings? | 6 of 13 found, two of them graded strong; [table](benchmarks/README.md) |
 | `run_review_cases.py` | 42 small tables on which version 0.3 failed: what does each version say? | [before and after](docs/status/pipeline-review.md) |
-| `run_sweep_calibration.py` | 22 kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
+| `run_sweep_calibration.py` | 24 kinds of made-up tables: how many false alarms, how many planted breaks found? | [error rates](docs/method_cards/sweep.md) |
 
 Older ones follow the KDD-2018 evaluation protocol for the LoRD3 scan (power against
 discontinuity strength across polynomial orders, estimator convergence, Bernoulli against
@@ -518,7 +518,7 @@ Legacy scan outputs are not ground truth in parity tests.
 
 ## Project status
 
-Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 5869
+Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 5953
 offline tests across Python 3.11 to 3.14 in CI, `uv run pytest -m backtest` collects 32
 real-data backtests, and `uv run ruff check src tests` is clean.
 

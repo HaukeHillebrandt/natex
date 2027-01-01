@@ -779,6 +779,35 @@ def two_periods(
                    p_value=p, others=others)
 
 
+def from_the_same_start(
+    y: np.ndarray, after: np.ndarray, group: np.ndarray, unit: np.ndarray | None,
+) -> tuple[float, tuple[float, float]] | None:
+    """How much more the group has afterwards than others that started at the same level, and a 95%
+    interval: the later value of every unit, given its first one. None without units seen twice.
+
+    If help goes to those who were low, perhaps by chance, this is the answer, and the change alone
+    tells too much. If the groups differ for good, the change is the answer, and this one tells too
+    little. The truth lies between the two if one of them is right (Angrist and Pischke 2009)."""
+    if unit is None:
+        return None
+    d = pd.DataFrame({"u": unit, "g": group, "a": after, "y": y})[
+        (unit >= 0) & np.isfinite(y) & np.isfinite(after) & np.isfinite(group)]
+    wide = d.pivot_table(index="u", columns="a", values=["y", "g"], aggfunc="mean").dropna()
+    if not len(wide) or wide.shape[1] != 4:
+        return None
+    wide = wide[wide["g"][0.0] == wide["g"][1.0]]
+    first, then, g = (c.to_numpy() for c in (wide["y"][0.0], wide["y"][1.0], wide["g"][0.0]))
+    if min((g == 1).sum(), (g == 0).sum()) < 8 or np.ptp(first) == 0:
+        return None
+    X = np.c_[np.ones(g.size), g, first - first.mean()]
+    inv = np.linalg.pinv(X.T @ X)
+    b = inv @ X.T @ then
+    left = (then - X @ b) / (1 - np.einsum("ij,jk,ik->i", X, inv, X))  # HC3
+    se = float(np.sqrt((inv @ (X.T * left**2) @ X @ inv)[1, 1]))
+    q = float(stats.t.ppf(0.975, g.size - 3)) * se
+    return float(b[1]), (float(b[1]) - q, float(b[1]) + q)
+
+
 def _rows_twice(y, after, group, unit, least: int) -> TwoPeriods:
     nan = float("nan")
     y, after, group = (np.asarray(v, dtype=float) for v in (y, after, group))

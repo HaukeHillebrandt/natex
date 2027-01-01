@@ -596,11 +596,11 @@ def _draw_did(plt, table, f: Finding):
     return fig
 
 
-def _legend_below(ax) -> None:
+def _legend_below(ax, columns: int = 2) -> None:
     """A legend under the axis, where it covers no dot."""
     ax.figure.subplots_adjust(bottom=0.24)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=2, fontsize=8.5, frameon=False,
-              labelcolor=INK, columnspacing=1.6, handlelength=2.2)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.17), ncol=columns, fontsize=8.5,
+              frameon=False, labelcolor=INK, columnspacing=1.6, handlelength=2.2)
 
 
 def _smooth(x: np.ndarray, y: np.ndarray, w: np.ndarray) -> np.ndarray:
@@ -691,8 +691,8 @@ def _draw_waves(plt, table, f: Finding):
     v, late, g = table[t.target], table[t.running], table[t.group]
     e, share = f.evidence["waves"], v.kind == "binary"
     n = e.counts
-    note = (f"{_design(f)} · {int(n[1].sum()):,} {table.rows_are} with {called(g)}, "
-            f"{int(n[0].sum()):,} others")
+    rest, own = n[:, 1] if table.side_by_side else n.sum(axis=1)  # one row of the file each
+    note = f"{_design(f)} · {int(own):,} {table.rows_are} with {called(g)}, {int(rest):,} others"
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
     cells = [v.values[(g.values == i) & (late.values == j) & np.isfinite(v.values)]
              for i in (0, 1) for j in (0, 1)]
@@ -714,8 +714,7 @@ def _draw_waves(plt, table, f: Finding):
             dashes=(3, 2), zorder=4, marker="D", markevery=[1], markerfacecolor="white",
             markersize=7, label=f"{who(g)}, if changed like the others")
     ax.grid(True, axis="y")
-    ax.legend(loc="best", fontsize=8.5, frameon=True, framealpha=0.85, edgecolor="none",
-              labelcolor=INK)
+    _legend_below(ax, 3)
     value_axis(ax.yaxis, v, table.rows_are)
     _changes_panel(side, v, e, [c.std(ddof=1) / np.sqrt(c.size) for c in cells], who(g),
                    "from before to after" if _timed(f) else "between the two settings")

@@ -37,8 +37,50 @@ def test_a_group_that_never_changes_is_compared_with_the_others_however_few_the_
     found = sweep(_firms(years), replicas=199, rng=np.random.default_rng(0)).findings
     assert found[0].headline.startswith("A jump in sales for treated in 2010, ")
     assert not [f.headline for f in found if "F0" in f.headline]
-    assert found[0].effect.estimate == pytest.approx(2.0, abs=0.8) and found[0].grade == "strong"
+    assert found[0].effect.estimate == pytest.approx(2.0, abs=0.8)
+    # with one year before, nobody can see whether the two groups moved alike
+    assert found[0].grade == ("strong" if years > 3 else "moderate")
     assert "That is 20 of 50 units (firm)." in found[0].sentence
+
+
+def _lessons(years, start, effect, seed, units=300):
+    """Lessons from the year ``start`` on for pupils who did badly in the year before, be it a bad
+    day or not. Who had one is back to normal a year later, with or without lessons."""
+    rng = np.random.default_rng([years, start, seed])
+    usual, day = rng.normal(50, 8, units), rng.normal(0, 6, (years, units))
+    low = rng.random(units) < 1 / (1 + np.exp((usual + day[start - 1] - 46) / 4))
+    score = usual + effect * (low & (np.arange(years)[:, None] >= start)) + day
+    k, u = (x.ravel() for x in np.indices(score.shape))
+    return pd.DataFrame({"pupil": [f"P{i:03d}" for i in u], "year": 2015 + k,
+                         "lessons": np.where(low, "yes", "no")[u], "score": score.ravel().round(1)})
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("effect, grade", [(0.0, "weak"), (5.0, "moderate")])
+def test_with_one_year_before_who_had_a_bad_day_is_compared_with_others_who_had_one(
+        effect, grade, seed):
+    d = _lessons(3, 1, effect, seed)
+    r = sweep(d, rng=np.random.default_rng(seed), replicas=199, designs=["did"])
+    lead = r.findings[0]
+    checks = {c.name: c for c in lead.checks}
+    assert lead.test.group == "lessons" and lead.grade == grade
+    assert checks["parallel before"].passed is checks["quiet before"].passed is None
+    assert checks["same start"].passed is (True if effect else False)
+    assert "units (pupil) that started at the same level" in checks["same start"].detail
+    said = [m for m in r.remarks if m.startswith("maybe only back to normal")]
+    assert len(said) == (0 if effect else 1)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_one_bad_year_right_before_the_lessons_is_no_event_of_its_own(seed):
+    """It was told as a drop in 2019, "strong", and the lessons of 2020 were lost beside it."""
+    r = sweep(_lessons(8, 5, 5.0, seed), rng=np.random.default_rng(seed), replicas=199,
+              designs=["did"])
+    lead = r.findings[0]
+    assert lead.test.cutoff == 2020 and lead.test.group == "lessons"
+    assert lead.effect.estimate == pytest.approx(5.0, abs=2.0) and lead.grade != "strong"
+    assert not {c.name: c.passed for c in lead.checks}["parallel before"]
+    assert not [f.headline for f in r.findings[1:] if f.grade != "weak"]
 
 
 def test_a_date_can_be_named_in_a_short_panel():
@@ -94,6 +136,9 @@ def test_what_cannot_be_asked_says_so():
     assert np.isnan(_asked(d, rng).p_value) and "fewer than two units" in _asked(d, rng).reason
     assert np.isnan(_asked(_firms(2), rng).p_value)
     assert list(dates_of(np.arange(3.0))) == [1, 2] and not dates_of(np.arange(3.0), at=7.0).size
+    assert list(dates_of(np.arange(5.0), beside=(False, True))) == [1, 2, 3]
+    assert list(dates_of(np.arange(5.0), beside=(True, False))) == [2, 3, 4]
+    assert not dates_of(np.arange(2.0), beside=(False, True)).size
 
 
 @pytest.mark.parametrize("seed", range(4))

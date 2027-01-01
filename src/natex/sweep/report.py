@@ -236,7 +236,8 @@ def _draw(args) -> tuple[Path | None, Path | None]:
 
 def _draw_all(entries: list[_Entry], out: Path, workers: int) -> str | None:
     """Draw the figures; returns the reason when they cannot be drawn."""
-    tasks = [(e.result.table, e.finding, out / e.folder / "figures", e.stem) for e in entries]
+    tasks = [(e.finding.table or e.result.table, e.finding, out / e.folder / "figures", e.stem)
+             for e in entries]
     try:
         if workers <= 1 or len(tasks) < 3:
             drawn = [_draw(t) for t in tasks]

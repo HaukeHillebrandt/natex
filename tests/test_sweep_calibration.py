@@ -35,4 +35,4 @@ def test_the_summary_has_a_line_per_world_and_no_hit_rate_where_nothing_was_plan
     assert "With a reported finding" in head
     assert line.startswith("| series |") and line.endswith("| – | – |")
     assert {w for w, world in bench.WORLDS.items() if world.hit is None} == {
-        "survey", "records", "panel", "series", "growing field"}
+        "survey", "records", "panel", "series", "growing field", "a bad day"}

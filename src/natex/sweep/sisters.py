@@ -116,7 +116,7 @@ def ask_again(
     Where it is not there although the table is as large, it is weak. Yields what was asked."""
     held = [[f for f in r.found if f.grade != "weak"] for r in results]
     for r, mine in zip(results, held, strict=True):
-        for f in mine:
+        for f in [f for f in mine if f.table is None]:
             answers: list[Answer] = []
             for o in results:
                 a = None if o is r else _ask(f, r, o, rng, replicas)

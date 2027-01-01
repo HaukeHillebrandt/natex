@@ -63,7 +63,7 @@ def _measure(before: str, after: str, said: str) -> str:
     """What the column holds, once the year or date that is ``said`` is taken from its name."""
     after = re.sub(rf"\[?\(?(?:yr|fy)?\s*{re.escape(said)}\)?\]?", "", after, flags=re.IGNORECASE)
     words = [w.strip(" _-.:,/[]()") for w in (before, after)]
-    words = [w for w in words if w.lower() not in _EMPTY]
+    words = [w + ")" * (w.count("(") - w.count(")")) for w in words if w.lower() not in _EMPTY]
     return " ".join(words) or "value"
 
 
@@ -231,8 +231,8 @@ def longer(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
     if not wide:
         note = None
         if texts:
-            note = (f"{len(texts)} columns are named after dates ({texts[0]}, {texts[1]}, ...), but "
-                    "there are no numbers in them, so they were read one by one")
+            note = (f"{len(texts)} columns are named after dates ({texts[0]}, {texts[1]}, ...), "
+                    "but there are no numbers in them, so they were read one by one")
         elif (of_a_year := _beside_year(df, named=False)) is not None:
             cols = next(iter(of_a_year[2].values()))
             note = (f"{cols[min(cols)]} to {cols[max(cols)]} are the months of a year that the "

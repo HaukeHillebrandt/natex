@@ -996,11 +996,16 @@ def _note_down(table: ColumnTable, rel, rule: TwoColumns) -> None:
 
 def without_amounts(table: ColumnTable, hits: Sequence) -> list:
     """Breaks without those of an amount at a place where more rows get any of it: they get more
-    because more of them get something. It is looked up there like every other column."""
+    because more of them get something. It is looked up there like every other column. But if the
+    amount says far more clearly that something happened, those who had some got more as well: a
+    training raises what people earn, and not only how many earn anything. And what one group of
+    people gets more often than the others says nothing about another group."""
     def paid(t) -> bool:
         return t.target in table and table[t.target].kind == "numeric" and any(
-            o.running == t.running and o.target in table and table[o.target].kind == "binary"
+            o.running == t.running and (o.group == t.group or t.design not in ("did", "waves"))
+            and o.target in table and table[o.target].kind == "binary"
             and o.cutoff_ci[0] <= t.cutoff_ci[1] and t.cutoff_ci[0] <= o.cutoff_ci[1]
+            and o.p_value**2 <= t.p_value
             and amount_of(table[t.target].values, table[o.target].values) for o in hits)
 
     return [t for t in hits if not paid(t)]

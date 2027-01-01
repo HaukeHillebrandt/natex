@@ -28,6 +28,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shlex
 from collections.abc import Collection, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -39,6 +40,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from natex.data.before_after import before_and_after
 from natex.data.drawn import still_to_come, without_drawn
 from natex.data.parse import (
     date_in,
@@ -102,7 +104,6 @@ from natex.sweep.cuts import (
     without_other_axis,
 )
 from natex.sweep.derived import corner_slack, raw
-from natex.sweep.edges import cutoffs_of, other_edge, rule_words
 from natex.sweep.designs import (
     COLUMNS,
     EVERYWHERE,
@@ -122,11 +123,12 @@ from natex.sweep.designs import (
     natural_points,
     part_of,
     plan,
-    switches_at,
     relations,
     run_job,
+    switches_at,
 )
 from natex.sweep.did import apart, came_back, group_series, movers
+from natex.sweep.edges import cutoffs_of, other_edge, rule_words
 from natex.sweep.exposed import amount_or_group
 from natex.sweep.exposure import can_be_amount, not_followed
 from natex.sweep.findings import (
@@ -137,6 +139,7 @@ from natex.sweep.findings import (
     NONE,
     RULE,
     SAME_NUMBER,
+    SAME_START,
     SETTLED,
     Finding,
     TooLittle,
@@ -166,6 +169,7 @@ from natex.sweep.news import always_there, filled_in, tell, under_what_was_measu
 from natex.sweep.other_laws import each_alone
 from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment, paid, treatments
 from natex.sweep.refusals import (
+    CAME_BACK,
     INSTEAD,
     NEEDS,
     NO_ANSWER,
@@ -175,9 +179,9 @@ from natex.sweep.refusals import (
     explained,
     fitted,
     left_out,
+    no_answers,
     no_design,
     no_steps,
-    no_answers,
     not_asked,
     nothing_clear,
     nothing_to_test,
@@ -264,10 +268,10 @@ class SweepResult:
     @property
     def remarks(self) -> list[str]:
         """The notes that whoever asked has to read: how a named date was understood, what was
-        asked in another way than named, where nothing is clear, and what these data cannot
-        answer."""
+        asked in another way than named, where nothing is clear, what may be no change, and what
+        these data cannot answer."""
         return [n for n in self.notes if n.startswith((
-            READ_AS, INSTEAD, NOT_CLEAR, NO_ANSWER, NOTHING))]
+            READ_AS, INSTEAD, NOT_CLEAR, CAME_BACK, NO_ANSWER, NOTHING))]
 
     def save(self, folder: str | Path) -> Path:
         """Write ``tests.csv`` and ``findings.json``. Places are in the units of the table there,
@@ -295,14 +299,14 @@ class SweepResult:
         return out
 
     def describe(self, f: Finding) -> dict:
-        t = f.test.row()
-        places = {k: _in_units(self.table, f.test.running, t[k]) for k in PLACES}
+        t, table = f.test.row(), f.table or self.table
+        places = {k: _in_units(table, f.test.running, t[k]) for k in PLACES}
         return {
             "headline": f.headline, "clear": f.test.clear,
             "grade": f.grade if f.test.clear else NONE, "about_the_table": f.news,
             "sentence": f.sentence,
             "assumption": f.assumption, "also": f.also,
-            "test": {**t, **places, "scanned": _scanned(self.table, t)},
+            "test": {**t, **places, "scanned": _scanned(table, t)},
             "effect": asdict(f.effect), "held_out_effect": f.evidence.get("held_out_effect"),
             "checks": [asdict(c) for c in f.checks],
         }
@@ -1526,6 +1530,71 @@ def sweep(
     and ``rules`` (columns that follow a cutoff rule).
     """
     rng = np.random.default_rng(0) if rng is None else rng
+    both = dict(ignore=ignore, targets=targets, groups=groups, assigned=assigned, fdr=fdr,
+                max_findings=max_findings, replicas=replicas, workers=workers, rows=rows, name=name)
+    out = _sweep_once(df, rng=rng, running=running, designs=designs, at=at, search=search,
+                      units=units, about=about, **both)
+    if isinstance(df, ColumnTable) or not search or units is not None or running is not None or (
+            designs is not None and "waves" not in designs):
+        return out
+    return _before_and_after(out, df, rng, **both)
+
+
+def _before_and_after(out: SweepResult, df: pd.DataFrame, rng: np.random.Generator, *,
+                      ignore, targets, groups, assigned, **more) -> SweepResult:
+    """``out`` and who changed more between two periods that are two columns of the table.
+
+    That needs one row per period, and everything else the table as it is: a score of the first
+    year may decide who gets help. So the table is read a second time, for this question only."""
+    frame, _ = without_codes(plain_columns(df))
+    for b in before_and_after(frame.drop(columns=[c for c in ignore if c in frame])):
+        about = [q for q, pair in b.columns.items() if targets is None or {q, *pair} & {*targets}]
+        who = None if groups is None else [
+            g for g in groups if re.split(r" (?:[=<>]|<=|>=) ", g)[0] in b.rows]
+        if not about or who == []:
+            continue
+        dates = {v.source for v in out.table.of_kind("time") if v.source in b.rows}
+        table = build_table(b.rows, rows=more["rows"], keep=[*about, *(who or ())], ignore=sorted(
+            dates | {a for a in assigned if a in b.rows}))
+        table.side_by_side = True
+        if table.pairs is None and table.n == len(b.rows):  # few rows, or named by a date
+            table.pairs = np.tile(np.arange(table.n // 2), 2)
+        twin = _sweep_once(table, rng=rng, designs=["waves"], targets=about, groups=who, **more)
+        if not twin.asked:
+            continue
+        for f in twin.findings:
+            f.table = twin.table
+        silent = (NO_ANSWER, NOTHING)
+        notes = [n for n in out.notes if not n.startswith(silent) or out.asked and "waves" not in n]
+        out = replace(
+            out, tests=pd.concat([t for t in (out.tests, twin.tests) if len(t)], ignore_index=True),
+            findings=sorted([*out.findings, *twin.findings], key=lambda f: (
+                not f.test.clear, GRADES.index(f.grade))),
+            events=[*out.events, *twin.events], notes=[*notes, b.note, *(
+                n for n in twin.notes if n.startswith(CAME_BACK))])
+    return out
+
+
+def _came_back(findings: list[Finding], most: int = 3) -> list[str]:
+    """Who gained more than the others, but perhaps only after a bad day. Help often goes to those,
+    and whoever asks about it should read why there is no answer."""
+    told = [f"{CAME_BACK}: {f.headline}. It is {c.detail}" for f in findings if f.test.clear
+            for c in f.checks if c.name == SAME_START and c.passed is False]
+    more = len(told) - most
+    return told[:most] + [f"{CAME_BACK}: {more} more such change{'s' * (more > 1)}, only listed in "
+                          "findings.json"] * (more > 0)
+
+
+def _sweep_once(
+    df: pd.DataFrame | ColumnTable, *, rng: np.random.Generator, ignore: Sequence[str] = (),
+    running: Sequence[str] | None = None, targets: Sequence[str] | None = None,
+    groups: Sequence[str] | None = None, designs: Sequence[str] | None = None,
+    at: Sequence[tuple[str, object, str | None]] = (), assigned: Sequence[str] = (),
+    search: bool = True, fdr: float = 0.05, max_findings: int = 40, replicas: int = 499,
+    workers: int = 1, units: str | None = None, rows: str = "rows", name: str = "table",
+    about: str = "",
+) -> SweepResult:
+    """:func:`sweep` of a table as it is."""
     only = {k: [*names] for k, names in (("designs", designs), ("targets", targets),
                                          ("running", running), ("groups", groups),
                                          ("search", None if search else ())) if names is not None}
@@ -1893,6 +1962,7 @@ def sweep(
     ends, more = only_ended([f.test for f in findings], [
         f.test for f in findings if f.grade != "weak"], [e.members for e in events], of_series, ask)
     findings, further = [f for f in findings if id(f.test) not in ends], further + more
+    notes += _came_back(findings)
     if shadowed := shadowed - sum(n for e, n in behind if not e.hides):  # it is no finding itself
         notes.append(_seen_otherwise(table, events, shadowed))
     members = {v.key: v.members for v in (*table.variables, *table.combined) if v.members}

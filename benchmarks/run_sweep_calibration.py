@@ -4,8 +4,9 @@
 Every world below makes a small table of the kind people have: a survey, dated
 records, a panel, monthly series, a field that grows exponentially. Five worlds
 contain curves, trends, groups, autocorrelation and missing values, but no break:
-every finding there is a false alarm. Seventeen more contain one planted break that the
-sweep has to find without being told anything; two of them end again.
+every finding there is a false alarm. So it is in a sixth one, where help went to those who
+had a bad day. Eighteen more contain one planted break that the sweep has to find without being
+told anything; two of them end again.
 
 The unit is the TABLE, because that is what a user runs: the share of break-free
 tables with at least one reported finding, and the share of tables in which the
@@ -304,6 +305,24 @@ def _rush(rng):
         "day", kind="stable", ignore_index=True)
 
 
+def _two_tests(rng, help=0.0, n=600):
+    """A test in two years, side by side. Some pupils have lessons in between: those who did badly
+    in the first test, be it by chance, or if the lessons ``help``, those who know little."""
+    knows = rng.normal(50, 10, n)
+    first = knows + rng.normal(0, 5, n)
+    lessons = rng.random(n) < _sig((45 - (knows if help else first)) / 4)
+    return pd.DataFrame({
+        "pupil": [f"P{i:03d}" for i in range(n)], "class": rng.choice([*"abcdef"], n),
+        "sex": rng.choice(["f", "m"], n), "brothers and sisters": rng.poisson(1.3, n),
+        "minutes to school": np.round(rng.gamma(4, 5, n)), "lessons": np.where(
+            lessons, "yes", "no"), "score 2021": np.round(first, 1),
+        "score 2022": np.round(knows + 3 + help * lessons + rng.normal(0, 5, n), 1)})
+
+
+def _lessons(rng):
+    return _two_tests(rng, 5.0)
+
+
 def _tax_notch(rng):
     df = _survey(rng, 2500)
     x = df["income"].to_numpy(float)
@@ -393,18 +412,23 @@ WORLDS = {
                          _until("size", "its did", 2017.496)),
     "rush": World(_rush, "three times as many sales as usual in one month",
                   _until("number of rows", "arrivals", 2017.329)),
+    "a bad day": World(_two_tests, "600 pupils with a score of two years in two columns; lessons "
+                       "that do nothing go to those who did badly in the first test"),
+    "lessons": World(_lessons, "the same, but the lessons go to those who know little: +0.5 SD",
+                     lambda f, c: f.test.design == "waves" and f.test.target == "score"
+                     and "lessons" in f.test.group),
 }
 
 
 # the tables of a world depend on its place here: new worlds go last and leave the others alone
 LATER = ("rule for one region", "allies", "moving holiday", "cutoff of each school",
          "two conditions", "two conditions, unrecorded", "tax in steps", "capped benefit",
-         "wage floor", "dear space", "for a while", "rush")
+         "wage floor", "dear space", "for a while", "rush", "a bad day", "lessons")
 PLACES = [*sorted(WORLDS.keys() - set(LATER)), *LATER]
 
 
 def _cutoff(out: SweepResult, f: Finding) -> float:
-    return natural(out.table[f.test.running], f.test.cutoff)
+    return natural((f.table or out.table)[f.test.running], f.test.cutoff)
 
 
 def one_table(task: tuple[str, int, int]) -> dict:

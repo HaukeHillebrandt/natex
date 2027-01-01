@@ -411,6 +411,37 @@ def two_traits(x: np.ndarray, y: np.ndarray) -> bool:
     return bool(np.corrcoef(_ranks(x), _ranks(y))[0, 1] ** 2 <= 0.98)
 
 
+def _both_rows(table: ColumnTable) -> tuple[np.ndarray, np.ndarray]:
+    """The first and the second row of every unit that has two."""
+    if table.pairs is None:
+        return (np.zeros(0, dtype=int),) * 2
+    order = np.argsort(table.pairs, kind="stable")
+    order = order[table.pairs[order] >= 0]
+    _, start, size = np.unique(table.pairs[order], return_index=True, return_counts=True)
+    return order[start[size == 2]], order[start[size == 2] + 1]
+
+
+def _made_of_two(table: ColumnTable) -> set[tuple[str, str]]:
+    """Of units seen twice: (what is measured, yes/no column that is made of it), such as "passed"
+    for a score of 50 and more afterwards, or "improved". Nothing happened to these groups."""
+    if table.pairs is None:
+        return set()
+    one, two = _both_rows(table)
+    groups = [g for g in table.of_kind("binary") if np.array_equal(
+        g.values[one], g.values[two], equal_nan=True)]
+    out = set()
+    for v in table.variables:
+        if v.kind == "time" or np.array_equal(v.values[one], v.values[two], equal_nan=True):
+            continue
+        for x in (v.values[one], v.values[two], v.values[two] - v.values[one]):
+            for g in groups:
+                on, off = (x[(g.values[one] == k) & np.isfinite(x)] for k in (1, 0))
+                if min(on.size, off.size) >= 5 and (
+                        on.min() > off.max() or on.max() < off.min()):
+                    out.add((v.key, g.key))
+    return out
+
+
 def relations(table: ColumnTable) -> Relations:
     """Find rounded or rescaled copies of a variable and columns assigned by a cutoff rule."""
     rel = Relations(apart=_alternatives(table))
@@ -485,6 +516,7 @@ def relations(table: ColumnTable) -> Relations:
         if table[b].kind == "binary":
             rel.same |= {(a, v.key) for v in table.of_kind("numeric") if a != v.key and (
                 a, v.key) not in rel.rules and amount_of(v.values, table[b].values)}
+    rel.same |= _made_of_two(table)
     for when, column in _names_of_periods(table):
         rel.same |= {(when, v.key) for v in table.variables if v.source == column
                      and v.transform == "level" and (when, v.key) not in rel.rules}
@@ -721,9 +753,11 @@ def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]
             out += [ag for ag in pair if _period_and_group(table, *ag, key)]
     if not table.of_kind("time"):
         late = [w for v in table.of_kind("binary") if (w := after(v)) is not None]
+        one, two = _both_rows(table) if table.side_by_side else (slice(0), slice(0))
         for v in table.of_kind("binary") if len(late) == 1 else []:
             if v.transform in ("flag", "level") and v.key not in table.products and (
-                    v.source != late[0].source):
+                    v.source != late[0].source) and np.array_equal(
+                    v.values[one], v.values[two], equal_nan=True):  # two columns are no group
                 out.append((late[0], v))
     return list({(a.key, g.key): (a, g) for a, g in out}.values())
 
@@ -1425,7 +1459,8 @@ def run_job(
             tests, by_units = dict(result.tests), False
             if "jump" in tests and table.periods(r.key) and job.ends is None:
                 tests["jump"], by_units = clearer(tests["jump"], parted(
-                    table.units[table.panel.unit], x, y, g, rng, at=job.at, replicas=replicas))
+                    table.units[table.panel.unit], x, y, g, rng, at=job.at, replicas=replicas,
+                    beside=tuple(np.isfinite(job.between or (np.inf, np.inf)))))
             for t in tests.values():
                 if by_units and t.kind == "jump":
                     found = _record(job, key, t, rows=used.sum(), timed=timed)

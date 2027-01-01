@@ -21,14 +21,15 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from natex.data.parse import name_words
+from natex.sweep.beside import not_complete
 from natex.sweep.breaks import bin_series, row_scanner
 from natex.sweep.columns import ColumnTable, Variable, steps_at
 from natex.sweep.designs import (
     ROWS,
     Test,
     arriving,
-    by_week,
     borders,
+    by_week,
     count_edges,
     periods_of,
     periods_out,
@@ -63,19 +64,19 @@ from natex.sweep.findings import (
     _size,
     _the,
     _title,
-    changed_elsewhere,
     _told,
     _verdict,
     _window,
     called,
+    changed_elsewhere,
     grade_of,
+    in_averages,
+    parallel_before,
     season_words,
     step_name,
     who,
-    in_averages,
 )
-from natex.sweep.beside import not_complete
-from natex.sweep.local import ITSELF, HeldOut, drop_groups
+from natex.sweep.local import ITSELF, MIN_SIDE, HeldOut, drop_groups
 from natex.sweep.sides import MOVED, calm
 from natex.sweep.spells import (
     SPELL,
@@ -432,6 +433,8 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
     if own is not None:
         others[g.source] = own[everyone]
     drop = drop_groups(without, np.ones(x.size, dtype=bool), others)
+    during_it = course(s).inside
+    there = int(s.n_treated[during_it].sum())
     both = gap_effect(replace(s, treated=s.control, control=0 * s.control), first, SPELL,
                       rho=t.rho, end=end)
     together = both.p_value <= 0.01 and abs(both.estimate) >= abs(n.estimate)
@@ -442,15 +445,13 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         both.p_value <= MOVED and both.estimate * n.estimate > 0,
     )
     checks = [
-        _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
-                 "the gap to the others was drifting before and after, but steadily, and that "
-                 f"drift is taken out (p = {gap.course_p:.2g} for a change of course)",
-                 "the gap to the others changed course at other times as well (p = "
-                 f"{gap.course_p:.2g})",
-                 "too few other periods to check the trend") if drifting else
-        _verdict("parallel before", gap.pretrend_p, gap.pretrend_p > 0.05,
-                 "the gap to the others was not drifting before and after (p = "
-                 f"{gap.pretrend_p:.2g})", "", "too few other periods to check the trend"),
+        parallel_before(
+            gap.course_p, "the gap to the others was drifting before and after, but steadily, and "
+            f"that drift is taken out (p = {gap.course_p:.2g} for a change of course)",
+            "the gap to the others changed course at other times as well (p = "
+            f"{gap.course_p:.2g})", "other") if drifting else parallel_before(
+            gap.pretrend_p, "the gap to the others was not drifting before and after (p = "
+            f"{gap.pretrend_p:.2g})", "", "other"),
         replace(_placebo(p_space, rivals.size, "groups"), decisive=True),
         _verdict(CALM, both.p_value, not together,
                  f"all other {rows} " + (
@@ -466,8 +467,9 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         *_not_only_a_season(r, seen, None if v.taken is None else spell_size(course(group_series(
             x, y + v.taken[everyone], flag, split=borders(t, first, end), panel=panel)),
             width=n.width)), _size(n.ci),
+        *([Check("enough rows", None, f"only {there} {rows} with {called(g)} at that time",
+                 needed=True)] if alone and there < MIN_SIDE else ()),
     ]
-    during_it = course(s).inside
     level = float(np.average(s.treated[during_it], weights=s.n_treated[during_it]))
     e = Effect(n.estimate, n.se, n.ci, level - n.estimate, level, bandwidth=n.width)
     told, whom = _told(v, e), who(g)
@@ -487,6 +489,8 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         f"imply {told.left}",
         WHAT)
     mine, rest = f"{rows} with {called(g)}", f"other {rows}"
+    if alone and there < 3 * MIN_SIDE:
+        sentence += f" There are {there} {mine} at that time."
     for one, used, these, those in ((1, s.n_treated, mine, rest), (0, s.n_control, rest, mine)):
         here = int((flag == one).sum())
         sentence += _left_out(here - int(used.sum()), here, these, f"there are no {those} from the "

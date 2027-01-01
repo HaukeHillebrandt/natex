@@ -63,7 +63,7 @@ then writes down every question:
 | `exposure` | Does y depend more, or less, on an amount from some date on: pay on the share of low wages in a county, the price of a flat on its size? | rows or units with less of the amount |
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while, once or more often? Three periods are enough. | units that never switch or switch later; if it comes and goes, also the same units without it |
 | `dose` | By how much does y move for every unit of an amount that units change in steps, each at its own date and by its own size: a minimum wage, a tax rate, a price, a speed limit? | units that had kept theirs until then |
-| `waves` | Did one group change more than the others between two periods? For tables with two periods (two years, two dates, before and after), or with a column `treated × after`. Of two groups, such as public and private, only the one that changed more is told. | the change among the others |
+| `waves` | Did one group change more than the others between two periods? For tables with two periods (two years, two dates, before and after), also where these are two columns (`score_2021`, `score_2022`), or with a column `treated × after`. Of two groups, such as public and private, only the one that changed more is told. | the change among the others |
 | `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
 | `arrivals` | Does the number of new rows per period jump or bend, or is it different for a while, in total or for a group? | the time before |
 | `feast` | Does y, or the number of rows, change at Easter, in Ramadan, at Diwali or at the Chinese New Year? For dates that know the day, over three years or more. | the days before and after, and the same days of years in which the feast falls elsewhere |
@@ -118,10 +118,36 @@ a gap that goes up and down by more than its firms explain, and a gap that grows
 slowly, if that describes it as well as a jump. From ten periods on both questions are asked, of
 the gap and of the units, and the clearer answer is told; its p-value pays for the other one. If
 nearly the same units are found by the search described next, they go by the name of the column.
-In 1,000 made-up panels of each of three kinds, 30 units over 3 to 16 years with 2, 4 or 10 of
-them in a group to which nothing happens, p ≤ .05 comes up in 5.2% (independent years), 3.4%
-(years that carry on) and 4.2% (random walks), and p ≤ .01 in 0.9%, 0.8% and 0.7%
+People often get help after a bad year, and that year is no event of its own: next to a change
+that is known already, one single period is not looked at. In 24 made-up panels of 300 pupils over
+six or eight years, with lessons for those who were low in the year before, the low year had been
+told in 13 as a strong drop. Now none has a strong finding, and 16 have the lessons as a moderate
+one that says that the two groups did not move alike before. Their size is then too large, 5.8 to
+7.6 points where 5 are true, because the bad year is one of the years that the time afterwards is
+compared with. In 1,000 made-up panels of each of three kinds, 30 units over 3 to 16 years with 2,
+4 or 10 of them in a group to which nothing happens, p ≤ .05 comes up in 5.2% (independent years),
+3.4% (years that carry on) and 4.2% (random walks), and p ≤ .01 in 0.9%, 0.8% and 0.7%
 (`benchmarks/run_test_calibration.py`).
+
+**Before and after in two columns.** Whoever asks people twice often keeps one row for each of them
+and two columns for each question: `score_2021` and `score_2022`, `weight before` and `weight
+after`, `pretest` and `posttest`, `bmi_t1` and `bmi_t2`, `pain week 0` and `pain week 12`. Such a
+table is read twice: as it is, because the first score may also decide who gets help, and with one
+row per person and year, to ask who changed more (`waves`). A yes/no column that is switched on
+between the two years makes a group of its own, "law new in 1990". A group that is made of the
+numbers themselves, such as "improved" or "passed", is none. Incomes before and after tax are
+numbers of one time, and `T1` and `T2` alone may be two treatments. Three columns for three years
+are not read in this way yet, and what was so in one of them (no work in 1974) makes no group.
+
+Who is low by chance comes back by itself. If help goes to those who did badly in a first test,
+they gain without any help, and the change tells too much. The other answer, the later value given
+the first one, tells too little if the groups really differ. If one of the two is right, the truth
+lies between them (Angrist and Pischke 2009). So a finding has to be clear in both ("same start"),
+and where the second one is smaller by a quarter or more the paragraph tells it as well. In a table
+of 1,130 men of whom some had a job training (`jtrain98`, Wooldridge), earnings rose by 8.8 thousand
+dollars more for the trained [7.8, 9.7], and by 2.5 [1.7, 3.4] next to men who had earned as much
+before. The book's own estimate is 2.4. The same is asked of a group of units in a longer table if
+only one period lies before the change: nothing else shows there whether the two groups moved alike.
 
 **Units that change together.** Four states of sixteen that change in the same year have to stand
 out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does
@@ -805,7 +831,9 @@ discoveries they would make the other designs less careful.
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
 | possible levels | one of the two levels is a share below 0% or above 100%, and more than a fifth of the change lies there (a straight line may end a little beyond) | shares and percentages |
-| parallel before | the gap to the others already changed course before; for `policy`, `dose`, or where no drift had to be modelled, any drift counts; cannot be run for `waves` | `did`, `exposure`, `policy`, `dose` |
+| enough rows | never fails, and is listed where the group has fewer than ten rows during a temporary change: four models of one launch are "100% instead of 0%". Never strong then. Below thirty the sentence says how many there are | temporary changes in `did`, where rows do not depend on each other |
+| same start | next to units that started at the same level most of the change is gone (60% or more, and the interval includes zero): who is low or high by chance comes back by itself. Open if only the interval includes zero. Decides on its own | `waves`, where units are seen twice, and `did` where the units decide and only one period lies before the date |
+| parallel before | the gap to the others already changed course before; for `policy`, `dose`, or where no drift had to be modelled, any drift counts. Cannot be run for `waves`, and stays open where too few earlier periods show a drift: nothing is strong then | `did`, `exposure`, `policy`, `dose` |
 | no wave | a smooth course that goes up and down describes the slopes as well as the jump does, or nearly: there are good and bad times for those with much of the amount | jumps in `exposure` |
 | all along the amount | the change does not grow from the lowest over the middle to the highest third of the amount, or most of it is gone without the tenth with the least and the tenth with the most: a few extreme rows make the slope | `exposure` |
 | same kind of rows | most of the change is gone when every period gets the same mix of amounts, or among the units that are there before and after | `exposure` |
@@ -814,7 +842,7 @@ discoveries they would make the other designs less careful.
 | not another label | what one label of a column loses in the periods next to the date, the other labels get (three quarters of it or more, and more than they usually change by), while all together stay within a tenth: 800 records that were "unknown" are "low" or "high" from then on. The same if one label goes and nearly the same one comes. The sentence says from where to where they moved. Listed only where it fails. Decides on its own | `did`, `arrivals`, for numbers of rows and amounts that add up |
 | in percent, too | the group gains more in numbers, and the others more in percent: which side gains more depends on how one counts. Listed only where it fails. Decides on its own | `did`, `waves`, for positive plain numbers |
 | in percent, too; in odds, too | all change by the same percentage. That is more where the values are larger anyway, and has nothing to do with the amount. Shares are compared in odds: near 0% or 100% there is no room to move | `exposure`, not for logarithms or where values are negative |
-| quiet before | an earlier period shows a gap as large as the effect. Earlier gaps are measured like later ones, against units that do not have the policy yet, or have not changed the amount | `policy`, `dose`, and `did` where the units decide |
+| quiet before | an earlier period shows a gap as large as the effect. Earlier gaps are measured like later ones, against units that do not have the policy yet, or have not changed the amount. Open with a single earlier period, which is what the others are measured from | `policy`, `dose`, and `did` where the units decide |
 | the more, the more | among the units that changed an amount, those that went further did not change more: it may count that it changed, and not how far. Only an amount can show this. Open where all went about as far, or where the units are too few to tell | `dose` |
 | back when it goes back | where the amount went the other way the outcome did not. Open where hardly any unit went the other way | `dose` |
 | gone afterwards | half of the change or more is still there after the rule has ended, or once the amount is back where it was. For an amount it stays open where the units that went back cannot tell | `policy`, rules that end, `dose` |
@@ -823,7 +851,8 @@ discoveries they would make the other designs less careful.
 | other tables | where several tables are searched at once, every strong or moderate finding is asked again at its place in the others that have the same columns and the same group. It fails if it is missing, or goes the other way, in as many tables as show it. Missing means: no answer of yes among at least as many rows, and the size found here outside of the interval. Decides on its own. A table that shares most of its rows with this one cannot confirm anything, but a longer copy in which the change is gone counts. In Python: `natex.sweep.sisters.ask_again(results, rng)` | all but `subset`, `corner`, `trial`, `feast` |
 
 *Strong*: at least four checks ran, all passed, at least one of them repeated the result (a
-placebo or held-out rows), none of the first two is open, and there is a comparison.
+placebo or held-out rows), none of the first two is open, nor is "parallel before", and there is a
+comparison.
 *Moderate*: at most one failed. *Weak*: two failed, or one failed and the result is not clear
 after the search, or one failed at a value that nothing explains, or nothing repeated the result
 there, or one failed that decides on its own or names another explanation, or the size may be zero,
@@ -1002,8 +1031,9 @@ tested is reported as that, with the reason, and not as one without a break.
 ## How often it errs
 
 Sixty made-up tables of each kind, searched blind (`benchmarks/run_sweep_calibration.py`). The
-first five kinds have no break, so everything reported there is a false alarm. The others have
-one, planted at a place the search is not told. Reported means strong or moderate.
+first five kinds and the one called "a bad day" have no break, so everything reported there is a
+false alarm. The others have one, planted at a place the search is not told. Reported means strong
+or moderate.
 
 | Kind | Contain | Tables | Questions each | With a reported finding | With a strong one | Planted break found | and leads the report |
 |---|---|---|---|---|---|---|---|
@@ -1029,14 +1059,24 @@ one, planted at a place the search is not told. Reported means strong or moderat
 | dear space | 1,500 dated sales, from one day on twice the size costs twice as much | 60 | 262 | 80% | 53% | 68% | 68% |
 | for a while | sizes are 60% larger (0.9 SD) for three months | 60 | 264 | 38% | 3% | 37% | 35% |
 | rush | three times as many sales as usual in one month | 60 | 266 | 38% | 0% | 38% | 37% |
+| a bad day | 600 pupils with a score of two years in two columns; lessons that do nothing go to those who did badly in the first test | 60 | 165 | 17% | 0% | – | – |
+| lessons | the same, but the lessons go to those who know little: +0.5 SD | 60 | 164 | 47% | 0% | 45% | 45% |
 
-Of the 300 tables without a break 7 had a reported finding, and none a strong one. In 31 of the
-1,020 tables with one something is reported, but not the planted break. In 22 of these it is the
-same event told in another way: only the treatment that jumps (8 tables of the score rule), another
-date (7 of the dear space), the upper end of the gap (4 of the threshold), a group with a few others
-in it (2 of the allies), or all rows instead of one kind (1 of the moving holiday). The other 9 are
-false alarms. In 6 of the 480 tables with daily dates a strong finding was about a feast at which
-nothing was planted: that is the 1% which q ≤ 0.01 allows.
+Of the 300 tables of the first five kinds 7 had a reported finding, and none a strong one. In 32
+of the 1,080 tables with a break something is reported, but not the planted one. In 22 of these it
+is the same event told in another way: only the treatment that jumps (8 tables of the score rule),
+another date (7 of the dear space), the upper end of the gap (4 of the threshold), a group with a
+few others in it (2 of the allies), or all rows instead of one kind (1 of the moving holiday). The
+other 10 are false alarms. In 6 of the 480 tables with daily dates a strong finding was about a
+feast at which nothing was planted: that is the 1% which q ≤ 0.01 allows.
+
+Before and after in two columns is the hardest kind. Where the lessons do nothing, 10 of 60 tables
+have a reported finding, none a strong one. Four say that the lessons helped: next to pupils with
+the same first score, those with lessons happened to be better in the second test. In 4,000 more
+tables of this kind the check against bad days let 3% through. Five take it for a cutoff that
+lessons become rarer the better the first score is, which happens steeply but smoothly, and one
+names the girls. Where the lessons help by half a SD they are found in 27 of 60 tables. In the
+others two scores cannot tell help from a bad day, and the finding is weak and says so.
 
 A lasting break that is only just clear after the search counts as weak, on purpose, and weak
 findings are not in this table. (A change that ended again has to pass a stricter measure anyway and

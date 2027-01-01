@@ -46,8 +46,9 @@ from natex.sweep.findings import (
     _the,
     _title,
     _told,
-    _verdict,
     grade_of,
+    parallel_before,
+    quiet_before,
     with_other_laws,
 )
 from natex.words import format_number
@@ -328,18 +329,13 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
         if e.smallest_p > CLEAR else ""
     before = e.path["gap"][e.path["event_time"] < 0]
     checks = [
-        _verdict("parallel before", e.pretrend_p, e.pretrend_p > 0.05,
-                 "before their first step the units that changed it were not already drifting that "
-                 f"way (p = {e.pretrend_p:.2g})",
-                 "before their first step the units that changed it were already drifting away "
-                 f"(p = {e.pretrend_p:.2g})", "too few earlier periods to check the trend"),
+        parallel_before(
+            e.pretrend_p, "before their first step the units that changed it were not already "
+            f"drifting that way (p = {e.pretrend_p:.2g})", "before their first step the units that "
+            f"changed it were already drifting away (p = {e.pretrend_p:.2g})"),
         _placebo(e.p_value, e.placebo.size, "assignments", larger, lowest),
         _no_single_unit(e, ids, table.labels(t.unit), "units that changed it"),
-        _verdict("quiet before", float(np.abs(before).max()) if before.size else None,
-                 before.size > 0 and np.abs(before).max() < abs(e.estimate),
-                 "no earlier period shows a gap as large as the effect",
-                 "an earlier period already shows a gap as large as the effect",
-                 "no earlier periods"),
+        quiet_before(before, e.estimate),
         _larger_steps(e, v, step),
         _other_way(e, v, step),
         _size(e.ci),

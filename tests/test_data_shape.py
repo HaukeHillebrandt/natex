@@ -214,8 +214,8 @@ def test_months_of_no_year_are_mentioned():
     df.insert(0, "Region", [f"R{k}" for k in range(12)])
     same, note = longer(df)
     assert same is df
-    assert note == ("Jan to Dec are the months of a year that the table does not name, so they were "
-                    "read one by one. With a column \"year\" they are read as time")
+    assert note == ("Jan to Dec are the months of a year that the table does not name, so they "
+                    "were read one by one. With a column \"year\" they are read as time")
     assert note in sweep(df, rng=rng, replicas=9).notes
     out, note = longer(df.assign(year=2020))
     assert list(out) == ["Region", "year", "year + month", "value"] and len(out) == 144

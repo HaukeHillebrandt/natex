@@ -60,6 +60,7 @@ from natex.words import all_of, any_of, one_of, value_text
 # how the notes begin that whoever asked has to read
 NO_ANSWER, INSTEAD, NOTHING = "no answer", "asked as", "nothing to test"
 NOT_CLEAR = "nothing clear"  # the answer to a question about a place that somebody named
+CAME_BACK = "maybe only back to normal"  # a gain of those who started low, perhaps by chance
 AS_WELL = "a curve without a break describes"
 LISTED = 6  # so many columns are named
 READ_AS = "read as"  # a value that only its column explains, such as 05/10/2016
@@ -77,7 +78,8 @@ NEEDS = {
                 "something a row or a unit has",
     "policy": "a date and a yes/no column that switches on for some units and not for others",
     "dose": "a date and a number that units change in steps, some of them while others do not",
-    "waves": "two periods and a yes/no column that says who is in the group",
+    "waves": "two periods, as rows or as two columns, and a yes/no column that says who is in the "
+             "group",
     "trial": "a column that somebody set, named with --assigned",
     "feast": f"a date that knows the day, over {FEWEST_FEASTS} years or more",
 }
@@ -210,8 +212,8 @@ def _only_steps(table: ColumnTable, rel: Relations | None) -> str | None:
         for v in table.of_kind("numeric"):
             if rel.in_steps(r, v):
                 n = len(rel.rules[r.key, v.key])
-                return (f"{v.key} changes at {n} {'date' if n == 1 else 'dates'} only, as something "
-                        f"does that somebody sets: if it is an outcome, {_ask_for(v)}")
+                return (f"{v.key} changes at {n} {'date' if n == 1 else 'dates'} only, as "
+                        f"something does that somebody sets: if it is an outcome, {_ask_for(v)}")
     return None
 
 
