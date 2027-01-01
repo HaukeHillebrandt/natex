@@ -613,6 +613,11 @@ def made_groups(table: ColumnTable, tests: Sequence) -> list:
     return out
 
 
+def cut_by_search(table: ColumnTable, group: str | None) -> bool:
+    """Are these the rows on one side of a value that the search has chosen, out of many?"""
+    return group is not None and isinstance(g := table[group], Cut) and g.tried > 0
+
+
 def corner_events(table: ColumnTable, tests: Sequence, events: Sequence, rng) -> tuple[list, int]:
     """The breaks that were found among the rows on one side of a cut, as events of their own, and
     how many breaks are left out.

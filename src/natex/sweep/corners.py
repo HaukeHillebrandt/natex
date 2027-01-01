@@ -46,6 +46,7 @@ PLACES = 10  # different places that an edge needs on either side
 ROWS_OF_A_RULE = 40  # that an edge needs in total
 SAMPLE = 1500  # rows with yes and with no that are looked at first
 MOST_OWN = 200  # groups with cutoffs of their own
+OF_A_GROUP = 5  # rows with yes and with no that give a group a cutoff of its own
 FEW_VALUES = 24  # a number with so few values can name a group: persons in a household
 WIDE_GAP = 0.1  # of the range: a group without rows for so long has no cutoff that anybody knows
 # ratios of weights and powers that somebody would choose, the plainest first
@@ -341,16 +342,32 @@ def _own(y: np.ndarray, p: _Parts, own: set[str]) -> Iterator[_Found]:
             keep = up | down
             left = [i for i, k in zip(left, keep) if k]
             ends, up = ends[:, :, keep], up[keep]
+        numbers = np.array([_numbers_rows(p.x[rows, i], who[rows]) for i in left], dtype=bool)
+        if numbers.any():  # the others grow from visit to visit, and the answer switches at a visit
+            left = [i for i, k in zip(left, numbers) if k]
+            ends, up = ends[:, :, numbers], up[numbers]
         for col, i in enumerate(left):
             below, above = (ends[1, :, col], ends[2, :, col]) if up[col] else (
                 ends[3, :, col], ends[0, :, col])
-            both = np.isfinite(below) & np.isfinite(above)
+            told = np.isfinite(p.x[rows, i])
+            size = np.bincount(2 * who[rows][told] + y[rows][told].astype(int),
+                               minlength=2 * len(names)).reshape(-1, 2)
+            both = np.isfinite(below) & np.isfinite(above) & (size >= OF_A_GROUP).all(axis=1)
+            below, above = np.where(both, below, np.nan), np.where(both, above, np.nan)
             if both.sum() < 2 or np.max(below[both]) < np.min(above[both]):
                 continue  # one cutoff for all: a rule of one column, or for some groups only
-            chance = max(_by_group(p, i, at, y, rows, both), _by_score(p, i, at, y, rows, (
-                np.min(above[both]), np.max(below[both]))))
+            chance = max(_by_group(p, i, at, y, rows, both), _by_score(
+                p, i, at, y, rows[both[who[rows]]], (np.min(above[both]), np.max(below[both]))))
             yield _Found("own", chance + np.log(2), (int(i), at), (bool(up[col]), below, above),
                          (int(both.sum()),))
+
+
+def _numbers_rows(x: np.ndarray, who: np.ndarray) -> bool:
+    """Does a column count the rows of every group, such as the visits of each patient?"""
+    known = np.isfinite(x)
+    cells = np.unique(np.column_stack([who[known], x[known]]), axis=0)
+    steps = np.diff(cells[:, 1])[np.diff(cells[:, 0]) == 0]
+    return steps.size > 0 and len(cells) == known.sum() and bool(np.mean(steps == 1) > 0.5)
 
 
 def _by_group(p: _Parts, i: int, at: int, y: np.ndarray, rows: np.ndarray,
