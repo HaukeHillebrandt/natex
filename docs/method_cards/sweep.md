@@ -249,7 +249,10 @@ has to be paid for the search. They are tested as a family of their own:
   fits clearly better (6 BIC points), headline and sentence name it, and a bend is told with the
   range in which it may lie. With `--fdr 1` every named question is answered, also with no. The
   answer then reads "No clear jump …", carries the grade `none`, and says which changes the data
-  still allow;
+  still allow. If a column of the table switches at the place that was named, both are told as one
+  finding. So is a place right beside the switch: 60 for "more than 60", or a date less than a week
+  off; the text says how far. Two places that were named, or a pension from 60 on and free travel
+  from 65 on, stay two;
 - *rules*: a yes/no column that follows another column exactly (a grant from 70 points on), and
   a piecewise linear one (a benefit with a cap, a tax above an allowance), whose corners are
   where a kink design looks. Along time it must fit to the last digit, because a few lines

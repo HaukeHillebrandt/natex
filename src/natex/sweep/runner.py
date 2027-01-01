@@ -160,6 +160,8 @@ from natex.words import any_of, capitalized
 # prepared once for all outcomes
 CHUNK = {"within": 40, "corner": 40, "exposure": 40}
 ALONG = ("rd", "within")  # along a measured variable, where only a rule explains a break
+TOLD = ("rd", "its", "density", "arrivals", "did")  # what a switch for everybody is the reason of
+A_WEEK = 6.5 / 365.25  # years; a date that somebody names fewer days off means the switch nearby
 LATER = ("within", "corner", "dose", "exposure")  # asked last, so that the other answers are the same without them
 
 
@@ -404,6 +406,12 @@ def _of_all_rows(t: Test) -> bool:
     return t.group is None and not t.target.startswith(f"{ROWS}: ")
 
 
+def _same_question(a: Test, b: Test) -> bool:
+    """Do two tests ask the same about one series, wherever they look?"""
+    return (a.design, a.running, a.group, a.kind == SPELL) == (
+        b.design, b.running, b.group, b.kind == SPELL)
+
+
 def _question(t: Test) -> tuple:
     """What was asked: a rule or a person can fix several places under one name."""
     place = None if t.label is None or np.isnan(t.cutoff) else t.cutoff
@@ -438,6 +446,38 @@ def _rule_points(rel: Relations) -> dict[tuple[str, float], tuple[str, ...]]:
         for s in steps:
             at[running, s] = (*at.get((running, s), ()), column)
     return at
+
+
+def _other_side(table: ColumnTable, running: str, a: object, b: object) -> np.ndarray | None:
+    """The values of the axis whose rows are on different sides of two places, or that are in only
+    one of two stretches. None for a place and a stretch."""
+    a, b = (c if isinstance(c, tuple) else (c,) for c in (a, b))
+    x = table[running].values
+    return None if len(a) != len(b) else np.unique(np.concatenate([
+        x[(x >= min(c)) & (x < max(c))] for c in zip(a, b)]))
+
+
+def _named_beside(table: ColumnTable, running: str, here: object, known: Sequence[tuple],
+                  switches: Sequence[tuple]) -> str | None:
+    """The label of a place that somebody named right beside the switch of a column and that means
+    this switch: 60 for "more than 60", or a date that is a few days off.
+
+    Each has to be the nearest to the other. Two places that somebody named are two, and so are
+    a pension from 60 on and free travel from 65 on."""
+    def off(a: object, b: object) -> float:
+        return float(np.max(np.abs(np.subtract(a, b))))
+
+    named = [(c, label) for k, c, label in known if k == running
+             and isinstance(c, tuple) == isinstance(here, tuple)]
+    c, label = min(named, key=lambda q: off(q[0], here), default=(None, None))
+    if c is None or any(r == running and isinstance(o, tuple) == isinstance(c, tuple) and
+                        off(o, c) < off(here, c) for r, o, _ in switches):
+        return None
+    other = _other_side(table, running, here, c)
+    if not other.size:
+        return None  # it is the same place
+    near = off(here, c) <= A_WEEK if table[running].kind == "time" else (other == c).all()
+    return label if near else None
 
 
 def _ask_at(table: ColumnTable, t: Test, rng, replicas: int = 199, **other) -> Test:
@@ -760,12 +800,14 @@ def _who_moved(table: ColumnTable, events: list[Event], rng) -> list[Event]:
     merged: list[Event] = []
     for e in sorted(out, key=lambda e: e.lead.p_value):
         t = e.lead
-        home = next((o for o in merged if o.lead.label == t.label and _same_place(o.lead, t)), None)
+        home = next((o for o in merged if o.lead.label == t.label and (
+            _same_place(o.lead, t) or bool(o.rule) != bool(e.rule) and _same_question(o.lead, t)
+            and abs(o.lead.cutoff - t.cutoff) <= A_WEEK)), None)
         if home is None:
             merged.append(e)
         else:
             home.members += e.members
-            home.given = home.given or e.given
+            home.given, home.rule = home.given or e.given, home.rule or e.rule
             if home.lead.between is None and t.between is not None and home.lead.target == t.target:
                 home.lead = t  # it knows about the next break of this series
     return merged
@@ -1057,9 +1099,22 @@ def sweep(
 
     level = LEVEL if fdr >= 1 else fdr
     points = _rule_points(rel) if search else {}
-    steps = [(r, c, " and ".join(names[:3])) for (r, c), names in points.items()]
     brief = stretches(table, rel) if search else {}  # columns that are different for a while
-    steps += [(r, (a, b), " and ".join(names[:3])) for (r, a, b), names in brief.items()]
+    switches = [*((r, c, names) for (r, c), names in points.items()),
+                *((r, (a, b), names) for (r, a, b), names in brief.items())]
+
+    def switch_at(t: Test) -> tuple[str, ...]:
+        """The columns that switch at a place which somebody named, for everybody."""
+        return next((names for r, c, names in switches if r == t.running and np.size(
+            _other_side(table, r, c, at_once(t))) == 0), ()) if t.design in TOLD else ()
+
+    # where somebody named the place of a switch, the question is asked already; who names a place
+    # right beside one means the switch
+    beside = {(r, c): label for r, c, _ in switches
+              if (label := _named_beside(table, r, c, known, switches)) is not None}
+    steps = [(r, c, beside.get((r, c), " and ".join(names[:3]))) for r, c, names in switches
+             if not any(k == r and np.size(_other_side(table, r, c, at)) == 0
+                        for k, at, _ in known)]
     corners = edges_of(two)
     ruled = _with_q(_run(table, [*(j for j in plan(table, at=steps, **limits)
                                    if j.design in ("rd", "its", "density")),
@@ -1093,6 +1148,11 @@ def sweep(
         hits = [t for i, t in enumerate(tests) if t.clear and i not in off]
         return [t for t in hits if not _told_by_a_pile(t, hits)]
 
+    def echo(t: Test) -> bool:
+        """Is this only the switch nearby, seen from the place that somebody named for it?"""
+        return any(o.target == t.target and o.label == t.label and _same_question(o, t) and
+                   t.gain <= o.gain + CLEARER for o in ruled) if beside else False
+
     def rule_at(t: Test) -> tuple[str, ...]:
         if t.kind == SPELL:
             return brief[min((k for k in brief if k[0] == t.running),
@@ -1118,7 +1178,8 @@ def sweep(
     clear = _as_groups(table, clear + others, rng)
     clear = [t for t in clear if not _told_by_a_pile(t, clear)]
     places = [*ruled, *named, *signs]
-    fixed = [t for tests in (ruled, named, signs) for t in held(tests)]
+    fixed = [t for tests in (ruled, named, signs) for t in held(tests)
+             if tests is not named or not echo(t)]
     hidden, without_it = hide_each_other(searched, {series_of(t) for t in (
         *fixed, *(t for t in clear if t.kind == SPELL))}, ask, opposite, level)
     clear += hidden
@@ -1142,8 +1203,9 @@ def sweep(
         k[:2] == (t.running, t.group) for k in corners)]))
     for e in events:
         e.rule = rule_at(e.lead)
-    for e in _events(held([t for t in named if t.design != "corner"])):
-        e.given = e.lead.label
+        e.given = e.lead.label if e.lead.label in beside.values() else ""
+    for e in _events([t for t in held([t for t in named if t.design != "corner"]) if not echo(t)]):
+        e.given, e.rule = e.lead.label, switch_at(e.lead)
         events.append(e)
     events += _events([t for t in held(signs)
                        if not any(_same_break(t, o) for e in events for o in e.members)])
@@ -1190,7 +1252,10 @@ def sweep(
     quiet = amount_or_switch(table, quiet, said=events)
     for e in quiet:
         e.rule = rule_at(e.lead) if any(t is e.lead for t in ruled) else ()
-        e.given = e.lead.label if any(t is e.lead for t in named) else ""
+        if any(t is e.lead for t in named):
+            e.given, e.rule = e.lead.label, switch_at(e.lead)
+        elif e.rule and e.lead.label in beside.values():
+            e.given = e.lead.label
 
     # what else changes at a cutoff that was found from one column?
     of_series = Known.by_series(changes)
@@ -1483,16 +1548,42 @@ def _examine_events(
             axis = lead.test.running
             lead.sentence += (f" That is where {axis} changes its sign."
                               if lead.test.label == "zero" else f" That is one half of {axis}.")
-        elif e.given:
+        if e.given and lead.test.label not in NATURAL:
             g = next(g for (owner, _), g in zip(picks, own) if owner is e)
-            title, end = _named_place(table, lead.test, e.given, g.spawn(1)[0],
-                                      point_named(lead.test, e.given, tests))
+            title, end = "", _named_off(table, lead.test, e.given, tests)
+            if not end:
+                title, end = _named_place(table, lead.test, e.given, g.spawn(1)[0], (
+                    "It is also the point" if e.rule and lead.test.kind != SPELL else
+                    point_named(lead.test, e.given, tests)))
             lead.headline, lead.sentence = lead.headline + title, lead.sentence + end
         add_per_unit(table, rel, lead, e.rule, e.given, switch if moved else None, e.members)
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
+    said = {e.given for e in events if e.given}
+    axes: dict[str, set[str]] = {}
+    for f in findings:
+        axes.setdefault(f.headline, set()).add(f.test.running)
+    for f in findings:  # two dates of the same rows
+        f.headline += f" (along {f.test.running})" if len(axes[f.headline]) > 1 else ""
     return sorted(findings, key=lambda f: (  # of the same grade, what somebody asked about is first
-        not f.test.clear, GRADES.index(f.grade), np.isnan(f.test.named), f.test.p_value))[:most]
+        not f.test.clear, GRADES.index(f.grade), np.isnan(f.test.named) and
+        f.test.label not in said, f.test.p_value))[:most]
+
+
+def _named_off(table: ColumnTable, t: Test, given: str, tests: Sequence[Test]) -> str:
+    """How far the place that somebody named is from the switch that was meant, if it is."""
+    r = table[t.running]
+    named = min((o.named for o in tests if (o.running, o.label) == (r.key, given) and np.isfinite(
+        o.named)), key=lambda c: abs(c - t.cutoff), default=t.cutoff)
+    if t.kind == SPELL or not _other_side(table, r.key, named, t.cutoff).size:
+        return f" That is, up to a few days, the time named in advance: {given}." if (
+            np.isnan(t.named) and t.label == given and t.kind == SPELL) else ""
+    place = f"{r.key} = {r.place(named)}"
+    far = "right before it" if r.kind != "time" else "{} {}".format(
+        _count(round(365.25 * abs(named - t.cutoff)), "day", "days"),
+        "before" if named < t.cutoff else "after")
+    told = given if given.startswith(f"{r.key} = ") else f"{given} ({place})"
+    return f" The point named in advance lies {far}: {told}."
 
 
 def _named_place(
