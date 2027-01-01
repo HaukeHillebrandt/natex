@@ -81,7 +81,7 @@ from natex.sweep.findings import (
     same_place,
     than,
 )
-from natex.sweep.runner import sweep
+from natex.sweep.runner import SweepResult, sweep
 from natex.sweep.spells import SPELL
 
 UNRECORDED = "(none recorded)"
@@ -1056,6 +1056,17 @@ def _guesses(df: pd.DataFrame, s: Setting, treatment: str | None) -> list[Policy
             for c, v in groups for d in np.intersect1d(periods, s.t[known & (df[c] == v)])[1:]]
 
 
+def _told_as(found: SweepResult, s: Setting, t) -> str | None:
+    """Why a break is no answer of its own: the search tells it as a part of another change. A rise
+    that ended again has two breaks, and a county shows what happened to its whole state."""
+    if not t.q_value <= ALPHA or any(
+            (m.group, m.target, m.kind) == (t.group, t.target, t.kind)
+            for e in found.events for m in e.members):
+        return None
+    told = next((m for e in found.events for m in e.members if m.target == t.target), None)
+    return None if told is None else f"a part of the change of {told.group} in {_dates(s, told)}"
+
+
 def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[ColumnTable, list]:
     """The sweep's search over all groups and dates, for the outcomes of this setting."""
     time = pd.Series(s.t) if not s.dated else pd.Series(
@@ -1082,7 +1093,7 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
         max(s.units, key=lambda u: df[u].nunique())]
     pairs = []
 
-    def add(t: Test, f: Finding | None, asked: bool) -> None:
+    def add(t: Test, f: Finding | None, asked: bool, other: str | None = None) -> None:
         v, g = found.table[t.target], found.table[t.group]
         if v.source in s.reading.cut_from.get(g.source, ()):
             return
@@ -1093,7 +1104,7 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
             judged_by="how much the gap moves at other dates",
             **({} if f is None else _size(s, v, t, f.effect)),
             p_value=t.p_value, corrected_p=t.q_value,
-            reason=t.reason if isinstance(t.reason, str) else None, asked=asked,
+            reason=t.reason if isinstance(t.reason, str) else other, asked=asked,
             n_treated=n1, n_control=n0, finding=f, test=t, rng=rng.spawn(1)[0]))
 
     told: dict[tuple, list[Finding]] = {}  # a group may break twice, or together with others
@@ -1103,7 +1114,7 @@ def _breaks(df: pd.DataFrame, s: Setting, rng: np.random.Generator) -> tuple[Col
         if isinstance(t.group, str) and t.stage == "search" and not isinstance(t.between, tuple):
             first, *more = told.pop((t.group, t.target, t.kind), [None])
             add(Test(**{k: getattr(t, k) for k in COLUMNS}) if first is None else first.test,
-                first, True)
+                first, True, None if first is not None else _told_as(found, s, t))
             for f in more:
                 add(f.test, f, False)
     for f in (f for more in told.values() for f in more):
