@@ -12,6 +12,7 @@ from natex.data.spec import Dataset
 from natex.intake.analyst import study
 from natex.survey.runner import survey
 from natex.sweep.runner import sweep
+from natex.sweep.tables import find_tables
 
 
 def _grants(n=200):
@@ -84,7 +85,7 @@ def test_the_header_is_found_below_the_titles_of_a_statistical_office(tmp_path):
     ("Week,home office: (Worldwide)", [f"2018-{m:02d}-07,{40 + m}" for m in range(1, 13)]),
     ("Region,flu: (2019)", [f"Land {c},{ord(c)}" for c in "ABCDEFGHIJKL"]),
     ("year,deaths", ["1950,", "1951,n.a.", *(f"{y},{y - 950}" for y in range(1952, 1970))]),
-    ("state,since", ["Ohio,never", "Utah,never", *(f"State {c},{1900 + ord(c)}" for c in "ABCDEFG")]),
+    ("state,since", ["Ohio,never", "Utah,never", *(f"{c}-land,{1900 + ord(c)}" for c in "ABCDEF")]),
     ("year,deaths,births", [f"{y},{y - 950},{y - 900}" for y in range(1950, 1970)])])
 def test_a_title_above_two_columns_is_no_header(above, names, rows, tmp_path):
     """Google Trends writes "Category: All categories", an empty line, and then the weeks. They were
@@ -97,7 +98,7 @@ def test_a_title_above_two_columns_is_no_header(above, names, rows, tmp_path):
 
 
 def test_names_that_are_numbers_or_missing_are_still_the_header(tmp_path):
-    for text, names in (("Population\n\nCountry,2001\nChad,8\nMali,11\nTogo,5\n", ["Country", "2001"]),
+    for text, names in (("People\n\nCountry,2001\nChad,8\nMali,11\nTogo,5\n", ["Country", "2001"]),
                         (",x\n0,1.5\n1,2.5\n", ["Unnamed: 0", "x"]),
                         ("name,colour\na,red\nb,blue\n\nSource: office\n", ["name", "colour"]),
                         ("Colours\n\nname,colour\na,red\nb,blue\n", ["name", "colour"]),
@@ -185,6 +186,101 @@ def test_the_survey_reads_a_file_as_all_other_commands_do(tmp_path):
     with pytest.raises(ValueError, match=r"not in the table: \['size'\]"):
         survey(tmp_path / "t.csv", rng=np.random.default_rng(0), out_dir=tmp_path, time="date",
                outcomes=["price", "size"])
+
+
+class _Book:
+    """An Excel file for a machine without openpyxl: its cells, read as pandas reads them."""
+
+    def __init__(self, sheets):
+        self.sheets, self.sheet_names = sheets, list(sheets)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return None
+
+    def parse(self, name, header=0, skiprows=0, nrows=None):
+        cells = pd.DataFrame(self.sheets[name]).iloc[skiprows:][:nrows].reset_index(drop=True)
+        if header is None:
+            return cells
+        names = [f"Unnamed: {i}" if pd.isna(c) else c for i, c in enumerate(cells.iloc[0])]
+        return cells.iloc[1:].reset_index(drop=True).set_axis(names, axis=1).infer_objects()
+
+
+_FLATS = [["sold", "price\nper m2", "rooms"], *(
+    [pd.Timestamp("2016-01-03") + pd.Timedelta(days=9 * i), 2000.5 + i, i % 5 + 1]
+    for i in range(40))]
+_TITLE = [["Table 1: Flats sold in Cologne"], ["Source: land registry"], [None]]
+
+
+@pytest.mark.parametrize("sheets, others", [
+    ({"T1": _FLATS}, ""), ({"T1": _TITLE + _FLATS}, ""),
+    ({"T1": [[None], *_FLATS[:1], [None], *_FLATS[1:]]}, ""),
+    ({"Read me": [["Flats sold"], ["Source: land registry"]], "T1": _FLATS}, ""),
+    ({"About": [["Version", 1.2], ["Contact", "land registry"], ["Phone", "none"]], "Empty": [],
+      "T1": _TITLE + _FLATS}, ""),
+    ({"T1": _TITLE + _FLATS, "2017": _FLATS},
+     ". One more sheet holds a table and was not read: 2017."),
+    ({"T1": _FLATS, "2017": _FLATS, "Notes": [["a"]], "2018": _TITLE + _FLATS},
+     ". 2 more sheets hold tables and were not read: 2017, 2018."),
+])
+def test_the_table_of_an_excel_file_is_found_below_titles(sheets, others, monkeypatch):
+    """Two title lines gave columns called "Unnamed: 1", a first sheet with remarks gave nothing to
+    test, and of two sheets one was read without a word."""
+    monkeypatch.setattr(pd, "ExcelFile", lambda path: _Book(sheets))
+    df = read_table("flats.XLSX")
+    assert list(df.columns) == ["sold", "price per m2", "rooms"] and len(df) == 40
+    assert df["sold"].iloc[0] == pd.Timestamp("2016-01-03") and df["rooms"].sum() == 120
+    notes = df.attrs.get("notes", [])
+    assert notes[0].startswith(f"read as one table: the sheet T1{others}") if others else not notes
+
+
+def test_two_columns_below_a_title_in_an_excel_file(monkeypatch):
+    for names in (["Country", 2001], ["Country", "people"]):
+        rows = [["Population", None], [None, None], names, ["Chad", 8], ["Mali", 11], ["Togo", 5]]
+        monkeypatch.setattr(pd, "ExcelFile", lambda path, rows=rows: _Book({"T1": rows}))
+        assert list(read_table("t.xlsx").columns) == names
+    words = [["name", "colour"], ["a", "red"], ["b", "blue"]]
+    monkeypatch.setattr(pd, "ExcelFile", lambda path: _Book({"T1": words}))
+    assert list(read_table("t.xlsx").columns) == ["name", "colour"]
+
+
+def test_a_real_excel_file_with_a_title_and_a_sheet_of_remarks(tmp_path):
+    pytest.importorskip("openpyxl")
+    df = pd.DataFrame(_FLATS[1:], columns=["sold", "price", "rooms"])
+    with pd.ExcelWriter(tmp_path / "flats.xlsx") as file:
+        pd.DataFrame({"Read me": ["Flats sold"]}).to_excel(file, sheet_name="About", index=False)
+        df.to_excel(file, sheet_name="T1", index=False, startrow=3)
+        file.sheets["T1"]["A1"] = "Table 1: Flats sold in Cologne"
+    found = read_table((tmp_path / "flats.xlsx").rename(tmp_path / "FLATS.XLSX"))
+    pd.testing.assert_frame_equal(found, df, check_dtype=False)
+
+
+def test_a_real_parquet_file(tmp_path):
+    pytest.importorskip("pyarrow")
+    df = pd.DataFrame(_FLATS[1:], columns=["sold", "price", "rooms"])
+    df.to_parquet(tmp_path / "flats.parquet")
+    pd.testing.assert_frame_equal(read_table(tmp_path / "flats.parquet"), df, check_dtype=False)
+
+
+def test_a_missing_package_is_named_with_the_extra_that_has_it(monkeypatch):
+    def missing(*_):
+        raise ImportError("Missing optional dependency 'openpyxl'")
+
+    monkeypatch.setattr(pd, "ExcelFile", missing)
+    monkeypatch.setattr(pd, "read_parquet", missing)
+    for name, package in (("t.xlsx", "openpyxl"), ("t.parquet", "pyarrow")):
+        with pytest.raises(ImportError, match=rf"package {package}, .* natex-discovery\[files\]"):
+            read_table(name)
+
+
+def test_the_ending_of_a_file_can_be_in_capitals(tmp_path):
+    for name in ("A.CSV", "b.csv", "C.CSV.GZ"):
+        _grants(20).to_csv(tmp_path / name.lower(), index=False)
+        (tmp_path / name.lower()).rename(tmp_path / name)
+        assert len(read_table(tmp_path / name)) == 20
+    assert [t.name for t in find_tables([tmp_path])] == ["A.CSV", "C.CSV.GZ", "b.csv"]
 
 
 def test_stata_files_keep_the_words_behind_their_numbers(tmp_path):

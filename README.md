@@ -114,7 +114,8 @@ uv sync --extra dev
 Python 3.11 or later. Core dependencies: numpy, scipy, pandas, scikit-learn, typer,
 pydantic. The import name is `natex`; the distribution is `natex-discovery` (not on PyPI
 yet). Optional extras, all of which degrade gracefully when missing:
-`natex-discovery[plot]` (figures), `natex-discovery[report]` (jinja2 paper templates),
+`natex-discovery[files]` (Excel and Parquet files), `natex-discovery[plot]` (figures),
+`natex-discovery[report]` (jinja2 paper templates),
 `natex-discovery[paperbanana]` (methodology diagrams, own provider key),
 `natex-discovery[ml]` (econml causal forest for DEE), `natex-discovery[gp]`
 (GPyTorch backend), `natex-discovery[llm]` (Anthropic and Gemini guidance backends).
@@ -134,9 +135,9 @@ Nothing after the file name is required. `--rows` and `--about` are used in the 
 search), `--group "income < 20000"` looks only into these rows and compares them with the others, `--assigned arm` names a column that was drawn by lot or set by an experimenter (its
 effect on every other column is measured; no table shows that by itself), `--outcome` asks only about the outcomes you care about, `--ignore` leaves out ids and
 columns computed from others, and `--units state` reads a table with one column per state. CSV,
-TSV, Parquet and Excel files are read; dates, "$1,200", Yes/No and lists in a cell are
-understood. For several tables with different settings, write a plan
-([format](AGENTS.md#plan-files-for-natex-sweep)).
+TSV and Stata files are read, and with `natex-discovery[files]` also Excel and Parquet; dates,
+"$1,200", Yes/No and lists in a cell are understood. For several tables with different settings,
+write a plan ([format](AGENTS.md#plan-files-for-natex-sweep)).
 `out/sweep/` holds `report.html` (one self-contained file), `report.md`, and per table the
 figures, `findings.json` and `tests.csv` with every question that was asked and its answer.
 

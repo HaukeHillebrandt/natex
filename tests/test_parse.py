@@ -174,8 +174,8 @@ def test_votes_scales_and_changes_keep_their_minus_one():
                table([-2, -1, 1, 2], [0.01, 0.04, 0.5, 0.45]),
                table([-1, 0, 1, 2, 3], [0.06, 0.6, 0.2, 0.1, 0.04]),
                table([-1, 1, 2, 3], [0.3, 0.3, 0.3, 0.1]),
-               table([-1, 0, 1], [0.03, 0.17, 0.8], a=r.choice([-1, 1, 2], 500, p=[0.01, 0.5, 0.49]),
-                     b=r.choice([-1, 1, 2], 500, p=[0.01, 0.5, 0.49]))):
+               table([-1, 0, 1], [0.03, 0.17, 0.8], **{  # and two questions
+                   q: r.choice([-1, 1, 2], 500, p=[0.01, 0.5, 0.49]) for q in "ab"})):
         kept, notes = without_codes(df)
         assert kept is df and notes == []
 
@@ -207,7 +207,7 @@ def test_a_named_value_is_written_as_its_column_is():
             (months.strftime("%b %y"), "May 2018", read_value("2018-05-01")),
             ([f"{d.year}:{d.month}" for d in months], "2018:3", read_value("2018-03-01")),
             (months.year * 10 + months.quarter, "20183", read_value("2018-07-01")),
-            ([f"{x},5" for x in range(99)], "12,5", 12.5), ([f"{x},5" for x in range(99)], "12.5", 12.5),
+            *(([f"{x},5" for x in range(99)], cell, 12.5) for cell in ("12,5", "12.5")),
             ([f"{x}k" for x in range(99)], "20k", 20.0), (["950", "1.2k"] * 9, "1.5k", 1500.0),
             (["yes", "no"] * 9, "1", 1.0), (range(99), "1,200", 1200.0)):
         s = pd.Series(list(cells), name="quarter")

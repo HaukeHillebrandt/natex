@@ -33,10 +33,10 @@ HEAD = 50_000  # bytes at the start of a file that show how it is laid out
 
 
 def _head(path: Path) -> bytes:
-    if path.suffix == ".zip":
+    if path.suffix.lower() == ".zip":
         with zipfile.ZipFile(path) as archive, archive.open(archive.namelist()[0]) as f:
             return f.read(HEAD)
-    with (gzip.open if path.suffix == ".gz" else open)(path, "rb") as f:
+    with (gzip.open if path.suffix.lower() == ".gz" else open)(path, "rb") as f:
         return f.read(HEAD)
 
 
@@ -49,6 +49,17 @@ def _reads(cell: str) -> bool:
     return True
 
 
+def _with_numbers(rows: list[list[str]], size: int) -> list[int]:
+    """Which of the first columns hold numbers or dates, going by the lower half of the rows."""
+    body = [r for r in rows[len(rows) // 2:] if len(r) >= size][:40]
+    told = []
+    for c in range(min(size, 12)):
+        cells = pd.Series([r[c] for r in body if not no_value(r[c])], dtype=object)
+        if cells.size and (parse_dates(cells) is not None or parse_numbers(cells) is not None):
+            told.append(c)
+    return told
+
+
 def _below_titles(rows: list[list[str]], size: int, prose: list[bool]) -> int:
     """The header where titles and sources can fill as many cells as it does.
 
@@ -58,12 +69,7 @@ def _below_titles(rows: list[list[str]], size: int, prose: list[bool]) -> int:
     """
     filled = [sum(bool(cell.strip()) for cell in r) for r in rows]
     alone = [n == 1 and bool(r[0].strip()) for r, n in zip(rows, filled, strict=True)]
-    body = [r for r in rows[len(rows) // 2:] if len(r) >= size][:40]
-    told = []
-    for c in range(min(size, 12)):
-        cells = pd.Series([r[c] for r in body if not no_value(r[c])], dtype=object)
-        if cells.size and (parse_dates(cells) is not None or parse_numbers(cells) is not None):
-            told.append(c)
+    told = _with_numbers(rows, size)
 
     def numbers(i: int) -> list[bool]:
         cells = [rows[i][c] for c in told] if len(rows[i]) >= size else []
@@ -100,6 +106,31 @@ def _header(rows: list[list[str]], size: int, prose: list[bool]) -> int:
     return _below_titles(rows, size, prose) if size == 2 or prose[found] else found
 
 
+def _sheet_header(cells: pd.DataFrame) -> int | None:
+    """The row with the names of the columns in a sheet of an Excel file, which has no header yet.
+    None if the sheet holds no table, but remarks or a list of contents."""
+    rows = [["" if pd.isna(x) else str(x) for x in r] for r in cells.itertuples(index=False)]
+    filled = [n for r in rows if (n := sum(bool(cell.strip()) for cell in r))]
+    if len(filled) < 3 or statistics.median(filled) < 2 or not _with_numbers(rows, len(rows[0])):
+        return None
+    return _header(rows, len(rows[0]), [False] * len(rows))
+
+
+def _read_sheets(book: pd.ExcelFile) -> pd.DataFrame:
+    """The first sheet that holds a table. A note names the other ones that do."""
+    names = book.sheet_names
+    header = {s: _sheet_header(book.parse(s, header=None, nrows=100)) for s in names}
+    first, *more = [s for s in names if header[s] is not None] or names[:1]
+    df = book.parse(first, skiprows=header[first] or 0).dropna(how="all").reset_index(drop=True)
+    if more:
+        others = "One more sheet holds a table and was" if len(more) == 1 else (
+            f"{len(more)} more sheets hold tables and were")
+        listed = ", ".join(more[:6]) + ", ..." * (len(more) > 6)
+        df.attrs["notes"] = [f"read as one table: the sheet {first}. {others} not read: {listed}. "
+                             "To look into another sheet, save it as a file of its own"]
+    return df
+
+
 def _layout(head: str) -> dict:
     """What separates the cells, and how many lines stand above the header (:func:`_header`).
 
@@ -122,6 +153,11 @@ def _layout(head: str) -> dict:
             header = _header(rows, size, spaced if rare else [False] * len(rows)) if size > 1 else 0
             best, layout = fit, {"sep": sep, "skiprows": header}
     return layout
+
+
+def _tidy(name: object) -> object:
+    """"18-34\\n(%)" on one line."""
+    return " ".join(name.split()) if isinstance(name, str) else name
 
 
 def _all_columns(path: Path, **how) -> pd.DataFrame:
@@ -165,9 +201,9 @@ def _points(df: pd.DataFrame, again: Callable[..., pd.DataFrame]) -> pd.DataFram
     if odd:
         cell = next(x.strip() for x in next(iter(odd.values())).dropna() if "." in x)
         df.attrs["notes"] = [
-            f"read as a number with decimals: {cell} in {any_of([' '.join(c.split()) for c in odd])}"
-            ". Nothing in the file says whether a point marks decimals or stands between thousands. "
-            "If it stands between thousands, take it out"]
+            f"read as a number with decimals: {cell} in {any_of([_tidy(c) for c in odd])}. Nothing "
+            "in the file says whether a point marks decimals or stands between thousands. If it "
+            "stands between thousands, take it out"]
     return df
 
 
@@ -175,9 +211,16 @@ def read_table(path: str | Path) -> pd.DataFrame:
     """Read a CSV or another text file with one row per line, also compressed (.gz, .zip), an
     Excel (.xlsx), a Stata (.dta) or a Parquet file; ValueError when it is none of these."""
     path = Path(path)
-    other = {".parquet": pd.read_parquet, ".xlsx": pd.read_excel, ".dta": pd.read_stata}
-    if path.suffix in other:
-        return other[path.suffix](path)
+    try:
+        if (kind := path.suffix.lower()) == ".xlsx":
+            with pd.ExcelFile(path) as book:
+                return _read_sheets(book).rename(columns=_tidy)
+        if kind in (other := {".parquet": pd.read_parquet, ".dta": pd.read_stata}):
+            return other[kind](path)
+    except ImportError as exc:  # natex reads text files without openpyxl and pyarrow
+        package = "openpyxl" if kind == ".xlsx" else "pyarrow"
+        raise ImportError(f"{kind} files need the package {package}, which comes with "
+                          "natex-discovery[files]") from exc
     head = _head(path)
     wide = head[:2] in (b"\xff\xfe", b"\xfe\xff")  # Excel's "Unicode text"
     if b"\0" in head and not wide:
@@ -189,7 +232,7 @@ def read_table(path: str | Path) -> pd.DataFrame:
             read = partial(_all_columns, path, encoding=encoding, low_memory=False,
                            skipinitialspace=True, **_layout(head.decode(encoding, errors="ignore")))
             df = _points(read(), read)
-            return df.rename(columns=lambda name: " ".join(name.split()))  # "18-34\n(%)"
+            return df.rename(columns=_tidy)
         except UnicodeDecodeError:
             continue
     raise ValueError(f"cannot decode {path.name}")
