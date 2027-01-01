@@ -34,3 +34,23 @@ rationale recorded by the final review (docs/status/final-review.md §D).
 | Silence sklearn `OptimizeWarning: iprint` stderr noise | docs execution §C row 3 (F-D5) | Not a natex defect (sklearn's LogisticRegression passes `iprint` to a scipy L-BFGS that dropped it) and stdout matches the documented console blocks byte-for-byte; candidate cosmetic fix is a targeted warnings filter around the logistic fits or a dependency floor note. |
 | Guidance-log `seq` <-> request-filename reconciliation | docs execution §C row 21 (F-D6) | After an invalid agent answer falls back to NullBackend, the log `seq` and the request-file counter diverge permanently; no documented claim is violated (AGENTS.md ties sequencing to request files), but logging the request filename in each entry would make reproducibility audits unambiguous. |
 | Spec §4 convenience API surface | spec §4 (F-E1) | The spec draft's `DatasetSpec.from_csv`, `seed=` kwargs, `study(...).report`, and `result.discoveries`/`.to_report()` were superseded by the shipped surface (explicit `rng=` per the one-Generator rule, `Dataset.from_csv`, `DiscoverReport.best()`, bundle + `natex paper`); every shipped doc teaches the real forms — convenience aliases only if users ask for them. |
+
+# What the blind search of January 2027 left open
+
+Two checkers went through what `natex sweep` graded strong or moderate in 287 tables of Epoch AI
+([review](pipeline-review.md)). Sixteen of the last 24 finds did not hold up. Each idea below would
+have caught one of them or told a real one better. None is built: each can also hide a real effect,
+so its error rates have to be measured first.
+
+| Idea | What it would have changed |
+|---|---|
+| Hold a find against a larger table with the same rows, and count a find in two copies once | China's share of large AI models rose six times as much as that of others. In the full list it was two to four times |
+| Tell a climb as a climb when one group leaves the others, as is done for a single series | Mathematics papers climbed from June to September. The headline says August |
+| See two kinds of rows behind one average | The speed of AI chips "jumps" because the slow kind leaves the list |
+| Ask whether a label changed its company | "Speech" models sold through an interface were chat models that can also hear |
+| Count launches, not rows, when one firm's share is compared | Two launches made Google DeepMind the only maker for two weeks |
+| Hold out whole families of rows together | A step in training epochs was the upper end of one family of papers with one recipe |
+| Split a rise in rows into units under way and rows per unit | Entries on data centres tripled: twice as many sites, each looked at more often |
+| Know that a column was computed when its rule is not in the table | The type of chip followed from the opening day |
+| Report what comes back every year | Governments cut the internet during exams each summer. The search takes that for the season |
+| Cutoffs that return every year, and cases that go by lot to judges | Two designs of the literature that the search does not know |
