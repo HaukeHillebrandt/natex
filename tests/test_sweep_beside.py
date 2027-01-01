@@ -1,6 +1,7 @@
 """What the rows next to a date or a cutoff say, in numbers that stand in the table."""
 
 import re
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -209,3 +210,51 @@ def test_only_the_rows_after_the_last_edge_are_of_the_last_month():
     said = not_complete(np.r_[2019.9, 2019.95, inside, 2023.1], edges, 53, "rows", "year")
     assert said == " 3 of 53 rows are left out: the first and the last year may not be complete."
     assert not_complete(inside, edges, 53, "rows", "year") == ""
+
+
+def _monthly(y):
+    when = pd.date_range("2010-01-01", periods=len(y), freq="MS").strftime("%Y-%m-%d")
+    return pd.DataFrame({"date": when, "output": np.round(y, 1)})
+
+
+def test_the_nearest_values_of_a_series_stand_beside_the_lines():
+    """"From 70.3 just before to 99.1 just after", where the table has 96.1 and 114.9."""
+    k = np.arange(90) - 45
+    df = _monthly(50 + 0.3 * k + 12 * (k >= 0) + np.random.default_rng(1).normal(0, 1, 90))
+    f = _found(df, "its", "output")
+    assert f.headline == "A jump in output in Oct 2013"
+    a, b = re.search(r"In the table the average of the 3 values before is (\S+) and of the 3 after "
+                     r"(\S+)\.", f.sentence).groups()
+    assert float(a) == pytest.approx(df.output[42:45].mean(), abs=0.06)
+    assert float(b) == pytest.approx(df.output[45:48].mean(), abs=0.06)
+
+
+def test_no_levels_where_the_interval_includes_no_change():
+    """"From 104 just before to 110 just after", with an interval from -5 to +15."""
+    k = np.arange(90) - 45
+    y = 50 + 12 * (k >= 0) * np.exp(-k.clip(0) / 8)
+    df = _monthly(y + np.random.default_rng(1).normal(0, 1, 90))
+    table, rng = build_table(df), np.random.default_rng(0)
+    t = run_job(table, Job("its", "date", ("output",), at=2013.75, only=("jump",)), rng,
+                replicas=39)[0]  # a month too late
+    f = examine(table, replace(t, p_value=1e-4, named=float("nan")), rng)
+    assert f.effect.ci[0] < 0 < f.effect.ci[1]
+    assert re.match(r"The average of output is \S+ higher just after than just before \(95% interval "
+                    r"\S+ to \S+\)\. That something changes", f.sentence)
+    assert "goes from" not in f.sentence and "In the table the average of the 3" in f.sentence
+
+
+def test_rows_beside_a_cutoff_are_told_where_they_lie_far_from_the_lines():
+    """Prices fell "from 5.7 to 3.4" at a place where the nearest rows rise from 5.2 to 7.4."""
+    rng = np.random.default_rng(2)
+    score = np.sort(rng.uniform(0, 100, 400))
+    level = np.where(score < 50, 20, 26) - 5 * ((score > 46) & (score < 50))
+    df = pd.DataFrame({"score": score.round(2), "pay": (level + rng.normal(0, 1, 400)).round(2)})
+    f = _found(df, "rd", "pay", running="score")
+    said = re.search(r"In the table the average of the 20 rows just below is (\S+) and of the 20 "
+                     r"just above (\S+)\.", f.sentence)
+    near = [df.pay[df.score < f.test.cutoff].tail(20), df.pay[df.score >= f.test.cutoff].head(20)]
+    off = max(abs(near[0].mean() - f.effect.left), abs(near[1].mean() - f.effect.right))
+    assert (said is not None) == (off > 0.25 * abs(f.effect.estimate))
+    if said:
+        assert [float(q) for q in said.groups()] == pytest.approx([q.mean() for q in near], abs=0.06)

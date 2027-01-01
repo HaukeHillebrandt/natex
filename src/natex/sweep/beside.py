@@ -17,20 +17,26 @@ from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import Test, count_of, part_of
 from natex.sweep.findings import (
     Finding,
+    _ends,
     _left_out,
+    _level,
+    _plain,
     _told,
     _where,
+    logs_of,
     name_of,
+    than,
     who,
 )
 from natex.sweep.nearest import LONGEST, steps_of
-from natex.words import capitalized
+from natex.words import apart, capitalized
 
 SPANS = ((1 / 12, "month"), (0.25, "3 months"), (1.0, "12 months"))  # along a calendar
 ENOUGH = 10  # rows on each side of a date that a count needs
 NEAREST_ROWS = 20  # where there is no calendar
 FAR = 4.0  # times the usual distance between two rows: nobody knows what happened in between
 MONTHS = 45 / 365  # and no shorter than that: the name of one month says enough then
+OFF = 0.25  # of a jump: if the nearest rows lie further from the lines than that, it is told
 TOLD = ("its", "rd", "within", "did")  # designs with rows before and after, or below and above
 
 
@@ -184,6 +190,45 @@ def in_counts(table: ColumnTable, f: Finding) -> None:
         f.sentence += f" {against}, the {name_of(v, rows)} is {size.size} afterwards" + (
             "" if size.rough else f" (95% interval {size.interval})") + "."
     f.sentence += rest
+
+
+def in_the_table(table: ColumnTable, f: Finding) -> None:
+    """The ends of two lines can lie far from the nearest values. For a series, and wherever they
+    do, the averages of these stand beside them. Where the interval leaves open whether anything
+    changes, the two levels say more than is known, and only the averages remain."""
+    t, e = f.test, f.effect
+    if t.kind != "jump" or t.design not in ("its", "rd", "within") or "climb" in f.evidence:
+        return
+    v, r = table[t.target], table[t.running]
+    timed = r.kind == "time" and not tells_age(r.key)
+    first, second = ("before", "after") if timed else ("below", "above")
+    told, unclear = _told(f.evidence["values"], e), e.ci[0] <= 0 <= e.ci[1]
+    if unclear and told.size:
+        f.sentence = f.sentence.replace(
+            f"goes from {told.left} just {first} to {told.right} just {second}"
+            f"{'' if timed else ' that point'}{told.both}",
+            f"is {told.size} just {second} {than(told.size)} just {first} (95% interval "
+            f"{told.interval})", 1)
+    if v.kind == "binary":
+        return  # its rows were counted
+    x, y = _rows(table, t)
+    series = table.serial(t.running) and np.unique(x).size == x.size
+    means, few = [], LAST if series else NEAREST_ROWS
+    for side in (x < t.cutoff, x >= t.cutoff):
+        near = np.argsort(np.abs(x[side] - t.cutoff), kind="stable")[:few]
+        if near.size < few:
+            return
+        means.append(float(y[side][near].mean()))
+    off = max(abs(means[0] - e.left), abs(means[1] - e.right))
+    if not (series or unclear or off > OFF * abs(e.estimate)):
+        return
+    a, b = (_level(v, q) for q in means) if _ends(v) is not None else apart(
+        *(_plain(v, q) for q in means))
+    kind = "average" if logs_of(v) is None else "typical value"
+    what = "values" if series else f"{table.rows_are} just"
+    f.sentence += (f" In the table the {kind} of the {few} {what} {first} is {a} and of the {few} "
+                   f"{'' if series else 'just '}{second} {b}"
+                   f"{', with the season in them' if f.evidence['values'].season else ''}.")
 
 
 def why_left_out(table: ColumnTable, f: Finding, reasons: dict[str, list]) -> list:
