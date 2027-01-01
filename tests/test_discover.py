@@ -920,6 +920,16 @@ def test_did_says_which_columns_could_not_describe_the_group():
         "not used to describe the group, because the values change within a unit: survey"]
 
 
+def test_did_says_which_columns_tell_the_treatment_once_more():
+    df = _states().assign(label=lambda d: np.where(d["law"] == 1, "law", "no law"))
+    ds = Dataset(df, DatasetSpec(treatment="law", outcome=None, forcing=[],
+                                 covariates=["survey", "label"], time="year", unit="state"))
+    rec = discover(ds, design="did", rng=np.random.default_rng(0), budget={"q": 4}).best()
+    said = "not used to describe the group, because "
+    assert set(rec.summary["search_notes"]) == {said + "the values change within a unit: survey",
+                                                said + "it is law in other words: label"}
+
+
 def test_did_says_when_it_could_not_try_every_group():
     df, rng = _states(), np.random.default_rng(0)
     for column in ("river", "party", "coast"):  # with 13 values each

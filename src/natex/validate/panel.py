@@ -26,7 +26,8 @@ Null replica kinds (audit item 18 — preserve unit/time dependence):
   drifting units keep these properties. The previous default, one AR(1) process
   fitted to all units, reported random walks at p <= .05 in 25-40% of tables
   and units with their own trends in 68%; this one stays at or below 8%, but
-  not with a handful of slow units: eight of them still gave 23%.
+  not with a handful of slow units (eight of them still gave 23%) or periods
+  (five with autocorrelation .5 gave 14%).
 * ``"rows"`` (default for single people or events, ``CategoricalPanel.thin``) —
   nobody is seen twice, so there is no history to move. Every row keeps what is
   usual for its values and its period and takes the deviation of another row
@@ -62,6 +63,7 @@ from natex.did.suddds import DiDDiscovery, Sides, SuDDDSResult, suddds_scan
 from natex.sweep.did import _gaps as untreated_gaps
 
 _NULL_KINDS = ("auto", "shifted", "rows", "iid", "bernoulli")
+FEW_OTHERS = 4  # fewer units outside the group cannot show how far apart units move
 
 
 # ---------------------------------------------------------------------------
@@ -505,7 +507,9 @@ def _early_step(gap: np.ndarray, group: np.ndarray, s: int) -> tuple[float, floa
     ``s`` periods minus that in all earlier ones, and the group's average of these numbers is
     compared with that of the others. How far such a number strays by chance is what the ups
     and downs of the others around their two levels make of it, or how far apart their numbers
-    lie, whichever is more: slow swings and drifts only show in the second. A group that was
+    lie, whichever is more: slow swings and drifts only show in the second. Fewer than
+    ``FEW_OTHERS`` others say too little about it, and there the numbers of the group's own
+    units count as well: a step that all of them made does not set them apart. A group that was
     clearly more restless than the others (5% level) is judged by its own ups and downs.
     """
     late = np.arange(gap.shape[1]) >= gap.shape[1] - s
@@ -522,19 +526,23 @@ def _early_step(gap: np.ndarray, group: np.ndarray, s: int) -> tuple[float, floa
     free = n.sum(axis=0) - 2  # what each unit adds to our knowledge of its ups and downs
     (mine, usual), (df_mine, df) = ([x[who].sum() for who in (group, ~group)] for x in (left, free))
     estimate = float(step[group].mean() - step[~group].mean())
-    apart = float(step[~group].var(ddof=1)) if m > 1 else float("nan")
+    asked = (~group, group) if m < FEW_OTHERS else (~group,)
+    told = [who.sum() - 1 for who in asked]  # what their numbers add to our knowledge
+    apart = sum(float(((step[who] - step[who].mean()) ** 2).sum()) for who in asked)
     if df == 0:  # two periods: nothing but the numbers themselves
-        var, df = apart * (1.0 / k + 1.0 / m), m - 1
+        df = sum(told)
+        var = apart / df * (1.0 / k + 1.0 / m) if df else float("nan")
     else:
         mine, usual = mine / max(df_mine, 1), usual / df
-        widen = np.fmax(apart / (usual * width[~group].mean()), 1.0) if usual > 0 else 1.0
-        if df_mine and mine > usual * stats.chi2.ppf(0.95, df_mine) / df_mine:
-            unsure = stats.t.ppf(0.975, df_mine) / stats.norm.ppf(0.975)  # few periods tell little
-            mine *= unsure**2
-        else:
-            mine = usual
+        restless = df_mine and mine > usual * stats.chi2.ppf(0.95, df_mine) / df_mine
+        mine = mine if restless else usual
+        usually = sum(c * v * width[who].mean()
+                      for c, v, who in zip(told, (usual, mine), asked, strict=False))
+        widen = max(apart / usually, 1.0) if usually > 0 else 1.0
+        if restless:  # few periods tell little
+            mine *= (stats.t.ppf(0.975, df_mine) / stats.norm.ppf(0.975)) ** 2
         var = widen * (mine * width[group].mean() / k + usual * width[~group].mean() / m)
-        df = df * max(m - 1, 1) / m
+        df = df * max(sum(told), 1) / (sum(told) + 1)
     size = float(np.nanmax(np.abs(gap)))
     if var <= 1e-18 * size**2:  # nobody ever strays, so that any step is one
         return estimate, float(abs(estimate) <= 1e-9 * size)

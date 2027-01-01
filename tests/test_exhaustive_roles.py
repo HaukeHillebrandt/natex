@@ -147,11 +147,11 @@ def test_what_was_not_searched_in_pairs_or_in_all_rows_is_said(monkeypatch, tmp_
 
 
 def test_few_searches_look_at_all_rows_of_a_large_table():
-    """Treated 30% on one side of an oblique line and 55% on the other: too little to see in
+    """Treated 30% on one side of an oblique line and 50% on the other: too little to see in
     5,000 rows."""
     rng, n = np.random.default_rng(702), 20_000
     x = rng.random((n, 2))
-    t = (rng.random(n) < np.where(x[:, 0] + 2 * x[:, 1] > 1.5, 0.55, 0.30)) * 1.0
+    t = (rng.random(n) < np.where(x[:, 0] + 2 * x[:, 1] > 1.5, 0.50, 0.30)) * 1.0
     columns = [Variable(c, c, "numeric", v, "identity") for c, v in zip("ab", x.T)]
     few, every = (search_across(columns, t, None, np.random.default_rng(0), most_rows=rows)
                   for rows in (5000, n))

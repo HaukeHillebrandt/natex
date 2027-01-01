@@ -110,7 +110,7 @@ class Dataset:
         # treatment once more (the category it is a value of, its label, its amount) would
         # explain the treatment completely, and what tells the outcome would let the search
         # read the outcome.
-        self._left_out: dict[str, str] = {}
+        self.repeats: dict[str, str] = {}
         others = {c: why for name in (spec.outcome, spec.treatment) if name is not None
                   for c, why in other_values(df, name).items()}
         for c in spec.covariates:
@@ -118,17 +118,17 @@ class Dataset:
                 continue
             parent = made_from(c, df.columns)
             if parent in spec.covariates:
-                self._left_out[c] = f"made from {parent}"
+                self.repeats[c] = f"made from {parent}"
             for role, name in (("outcome", spec.outcome), ("treatment", spec.treatment)):
                 source = made_from(name, df.columns)
                 if source is not None and source in (c, parent):
-                    self._left_out[c] = f"the {role} is one of its values"
+                    self.repeats[c] = f"the {role} is one of its values"
                 elif name is not None and (again := in_other_words(df[c], df[name], name)):
-                    self._left_out[c] = again
-            if c not in self._left_out and c in others:
-                self._left_out[c] = others[c]
-        if self._left_out:
-            kept = [c for c in spec.covariates if c not in self._left_out]
+                    self.repeats[c] = again
+            if c not in self.repeats and c in others:
+                self.repeats[c] = others[c]
+        if self.repeats:
+            kept = [c for c in spec.covariates if c not in self.repeats]
             spec = spec.model_copy(update={"covariates": kept})
         # Rows are dropped only where a column that defines the design is unknown: the
         # treatment, the running variables, time and unit, and, in a search for a treated
@@ -319,7 +319,7 @@ class Dataset:
         amount), and columns reported for one treatment group only (the dose of a drug
         follows from taking it).
         """
-        excluded = dict(self._left_out)
+        excluded = dict(self.repeats)
         T = self.T if self.treatment_is_binary else np.zeros(self.n)
         numbers: dict[str, np.ndarray] = {}
         dummies: list[pd.DataFrame] = []

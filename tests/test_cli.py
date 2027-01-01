@@ -838,6 +838,20 @@ def test_discover_did_says_which_columns_could_not_describe_the_group(tmp_path):
     assert said[1:] in (out / "paper" / "paper.md").read_text(encoding="utf-8")
 
 
+def test_discover_did_says_that_a_column_is_the_treatment_in_other_words(tmp_path):
+    """The reason was "the values name single rows or tell the time", which is not so."""
+    rng, csv = np.random.default_rng(0), tmp_path / "people.csv"
+    town, year = rng.integers(0, 6, 1200), rng.integers(2000, 2008, 1200)
+    drug = rng.random(1200) < np.where((town < 2) & (year >= 2004), 0.9, 0.2)
+    pd.DataFrame({"town": [f"t{i}" for i in town], "year": year, "drug": drug * 1,
+                  "arm": np.where(drug, "drug", "placebo")}).to_csv(csv, index=False)
+    result = CliRunner().invoke(app, [
+        "discover", str(csv), "--design", "did", "--treatment", "drug", "--time", "year",
+        "--q", "4", "--seed", "0", "--out", str(tmp_path / "out")])
+    assert result.exit_code == 0, result.output
+    assert "not used to describe the group, because it is drug in other words: arm" in result.output
+
+
 def test_discover_did_says_when_it_could_not_try_every_group(tmp_path):
     """Three columns of 16 values can describe more groups than anybody can try. Random starts
     took over without a word, and "nothing found" looked like a complete answer."""

@@ -788,11 +788,13 @@ def quiet(seed, shared=0.0, carry=0.0, early=0.0, since=10, n_units=16, treated=
 
 @pytest.mark.parametrize("table", [
     {}, dict(shared=2.0), dict(carry=0.8), dict(shared=2.0, carry=0.5, treated=1, n_units=4),
-    dict(shared=2.0, treated=1, n_units=2), dict(loud=3.0),
+    dict(shared=2.0, treated=1, n_units=2), dict(loud=3.0), dict(carry=0.8, treated=15),
+    dict(carry=0.95, treated=15),
 ], ids=str)
 def test_what_hits_everybody_is_no_early_move_of_the_group(table):
     """Nothing happens before the date, so about 95 of 100 tables have to pass. The group's own
-    path passed in 97, and in only 71 once a shock of 2 per period hit all units alike."""
+    path passed in 97, and in only 71 once a shock of 2 per period hit all units alike. Slow
+    swings show in how far apart the units move: one unit outside cannot show it, the group can."""
     assert np.mean([quiet(seed, **table).passed for seed in range(100)]) >= 0.88
 
 

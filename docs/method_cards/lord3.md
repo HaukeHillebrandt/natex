@@ -102,8 +102,8 @@ centres, sizes and directions. Different are:
 * the sizes: k, 2k, 4k, ... rows, so that larger tables show smaller jumps. The paper runs over
   all sizes up to a limit;
 * the places: random centres, so many that a row lies in about ten neighbourhoods of each size,
-  with twelve directions and the axes. The paper puts a neighbourhood around every row, with one
-  plane for each neighbour.
+  but at least 80 (20 for sizes above 10,000 rows), with twelve directions and the axes. The paper
+  puts a neighbourhood around every row, with one plane for each neighbour.
 
 This misses moderate jumps that the paper's recipe signals. But with a straight background the
 paper's recipe takes nearly every smooth hump for a cutoff. In 12 tables of 1,000 rows each, a jump
@@ -255,8 +255,8 @@ in a table of people from 50 to 66, is named in 99 of 100 tables of 600 or 800 r
 | treated share jumps by 80 points | 75% | 95% |
 | by 50 points | 5% | 85% |
 | by 30 points | 0% | 23% |
-| by 80 points across an oblique line in two scores | 25% | 90% |
-| by 80 points in one corner, or inside a circle | 15%, 12% | 80%, 60% |
+| by 80 points across an oblique line in two scores | 30% | 97% |
+| by 80 points in one corner, or inside a circle | 12%, 7% | 85%, 60% |
 
 A rule for the sum of three scores, among five columns, is found and an effect of one standard
 deviation noticed in 5 of 15 tables with 150 rows, 9 of 15 with 200 and 13 of 15 with 400.
@@ -290,8 +290,8 @@ minute.
   fewer than 60 schools only if the running variable is declared (see below).
 * **Many variables at once.** The search over all variables together needs more rows with every
   further variable, like the scan of the paper (thesis, Fig 5.5). In 12 tables of 1,000 rows each,
-  an oblique line in two of 2, 4, 6 and 8 variables (treated share 10 to 90%) was found in 12, 9, 9
-  and 1. So with 1,000 rows and eight variables an empty result of this search says nothing. Every
+  an oblique line in two of 2, 4, 6 and 8 variables (treated share 10 to 90%) was found in 12, 12,
+  10 and 1. So with 1,000 rows and eight variables an empty result of this search says nothing. Every
   pair of up to ten variables is searched by itself as well.
 * **Cutoffs that differ between groups** (another threshold in every state) are not found in
   the pooled table. Search each group by itself. `natex sweep` does that for columns with 2 to 12
