@@ -890,16 +890,8 @@ def _read_cells(df: pd.DataFrame, table: ColumnTable) -> pd.DataFrame:
         for _ in range(3):
             rest = [pd.factorize(df[label[o]].astype(str))[0] for o in table.cells if o != k]
             others = np.unique(np.column_stack(rest), axis=0, return_inverse=True)[1].ravel()
-            here = df[label[k]].astype(object).where(df[label[k]].notna(), "")
-            found = total_rows(here[~total], np.unique(others[~total], return_inverse=True)[1].ravel(),
-                               [m[~total] for m in measures])
-            if found is None:
+            if not _mark_total(table, k, df[label[k]], others, measures, total):
                 break
-            name, rows = found
-            total[np.flatnonzero(~total)[rows]] = True
-            whose = f"'{name}'" if name else "the empty name"
-            table.notes.append(f"{k}: the rows of {whose} are the total of the others and are left "
-                               "out.")
     if clock is not None:
         unit = " × ".join(keys)
         parts = [df[label[k]].astype(object).where(df[label[k]].notna(), "?").astype(str)
@@ -910,18 +902,61 @@ def _read_cells(df: pd.DataFrame, table: ColumnTable) -> pd.DataFrame:
         table.units[unit], table.names[unit] = np.where(total, -1, ids), np.where(total, None, both)
         table.panel = Panel(unit, clock.source, int(np.unique(ids[~total]).size),
                             int(np.unique(when[np.isfinite(when)]).size))
-    if total.any():
-        for v in table.variables:
-            v.values = np.where(total, np.nan, v.values)
-        for name, cat in table.categories.items():
-            table.categories[name] = np.where(total, None, cat)
-            table.units[name] = np.where(total, -1, table.units[name])
-        table.variables = [v for v in table.variables
-                           if np.unique(v.values[np.isfinite(v.values)]).size > 1]
+    _without_totals(table, total)
     for v in table.variables:  # which week, which firm, and what goes with the firm
         if v.kind == "binary" and v.transform in ("level", "flag") and (
                 v.source in table.cells or v.transform == "level" and _goes_with(table, v, keys)):
             v.outcome = False
+    return df
+
+
+def _mark_total(table: ColumnTable, column: str, names: pd.Series, others: np.ndarray,
+                measures: list[np.ndarray], total: np.ndarray) -> bool:
+    """Is one of the ``names`` the sum or the average of the others? Then its rows are marked in
+    ``total``, and a note says so."""
+    left = ~total
+    here = names.astype(object).where(names.notna(), "")
+    found = total_rows(here[left], np.unique(others[left], return_inverse=True)[1].ravel(),
+                       [m[left] for m in measures])
+    if found is None:
+        return False
+    name, rows, what = found
+    total[np.flatnonzero(left)[rows]] = True
+    whose = f"'{name}'" if name else "the empty name"
+    table.notes.append(f"{column}: the rows of {whose} are the {what} of the others and are left out.")
+    return True
+
+
+def _without_totals(table: ColumnTable, total: np.ndarray) -> None:
+    """Rows that hold a total are no rows of their own, and say nothing that their parts do not."""
+    if not total.any():
+        return
+    for v in table.variables:
+        v.values = np.where(total, np.nan, v.values)
+    for name, cat in table.categories.items():
+        table.categories[name] = np.where(total, None, cat)
+        table.units[name] = np.where(total, -1, table.units[name])
+    table.variables = [v for v in table.variables
+                       if np.unique(v.values[np.isfinite(v.values)]).size > 1]
+
+
+def _totals_of_panel(df: pd.DataFrame, table: ColumnTable) -> pd.DataFrame:
+    """"All firms" is no firm: it moves whenever one of them does, and no firm can be compared with
+    a number that holds its own."""
+    p = table.panel
+    column = next(c for c in df.columns if str(c) == p.unit)
+    if pd.api.types.is_numeric_dtype(df[column]):
+        return df
+    when = next(v for v in table.of_kind("time") if v.source == p.time).values
+    others = np.unique(np.nan_to_num(when, nan=-1e9), return_inverse=True)[1].ravel()
+    measures = [raw(v) for v in table.of_kind("numeric") if v.source not in (p.unit, p.time)][:6]
+    total, k = np.zeros(table.n, dtype=bool), 0
+    while k < 3 and _mark_total(table, p.unit, df[column], others, measures, total):
+        k += 1
+    if k:
+        _without_totals(table, total)
+        df = df.assign(**{column: df[column].astype(object).where(~total, None)})
+        table.panel = replace(p, n_units=p.n_units - k)
     return df
 
 
@@ -1296,6 +1331,8 @@ def build_table(
     table.panel = _find_panel(df, table)
     for name, cat in table.categories.items():
         table.units[name] = level_ids(cat)
+    if table.panel is not None:
+        df = _totals_of_panel(df, table)
     if table.panel is None:
         table.cells = _find_cells(df, table, words)
         if table.cells:

@@ -2,8 +2,8 @@
 
 **Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `again`, `season`, `did`,
 `subset`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`, `edges`, `feasts`, `trial`,
-`local`, `per_unit`, `findings`, `refusals`, `runner`), figures in `natex.sweep.figures`, pages in
-`natex.sweep.report`.
+`by_date`, `local`, `per_unit`, `findings`, `refusals`, `runner`), figures in
+`natex.sweep.figures`, pages in `natex.sweep.report`.
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--group COL] [--at COL=VALUE=LABEL] [--assigned COL]`.
 **Python:** `natex.sweep.sweep(df, rng=...)`.
@@ -221,8 +221,11 @@ by a coincidence that is missing: in a list of 1,000 events some share the same 
 city by chance, as people share birthdays. If ten pairs or more should and hardly any do, the rows
 are cells (at most five names, and more pairs where they were chosen from many columns). Their
 names are no outcomes then, and nobody counts the rows. Each firm in each city becomes a unit of a
-panel, and rows that are the total of the others ("All firms") are left out: a name says so, or the
-sum does in nine of ten cells. Where units join late, each is followed from then on: its own level
+panel. Here and in every other panel rows that are the total or the average of the others ("All
+firms") are left out, with a note: such a row moves whenever one of its parts does. The numbers
+decide. Two or three parts have to add up to the last digit in three of four cells, more parts
+within 1% in nine of ten. Where the name says it ("World", "All"), it is enough that the row is
+hardly ever smaller than a part, or that it lies between them. Where units join late, each is followed from then on: its own level
 is taken out by a two-way fit, so a small new city does not lower the average. In any panel, what
 never changes within a unit (the continent of a country) is no outcome over time.
 
@@ -554,7 +557,9 @@ nor two periods: they are moderate at best. Some checks decide on their own. Alo
 variable a jump must be sharp, unless the cutoff was known from another column, because steep
 curves are far more common than jumps. A bend must be far larger than the change of the trend at
 other points on both sides, and its interval must exclude zero. A break along another variable
-must remain when the date is held fixed: above a price of 98,000 often only means "sold later".
+must remain when the date is held fixed, as a curve and as a step on the day that parts the rows on
+both sides of the value best: above a price of 98,000 often only means "sold later". A price index
+that passes 720 only once, in April 1978, tells nothing but that date, and the check says so.
 And a break in one group must be larger than the breaks of the other groups at the same date. More rows than before must not come with other notes or sources: who keeps a table in another way
 changes its rows first. A change along an amount must be larger than when the same amounts are shuffled among the rows or
 units, must be no wave, and must be more than one percentage (or one change of the odds) for all.

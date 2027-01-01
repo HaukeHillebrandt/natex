@@ -71,14 +71,64 @@ def test_the_total_is_no_lab():
     assert np.isfinite(table["open_roles"].values[~total]).all()
 
 
+def _shares(rng, names):
+    """An answer in percent for everybody, the first name, and for the groups of people."""
+    parts = rng.uniform(5, 60, len(names) - 1)
+    return zip(names, [round(float(rng.dirichlet(np.ones(parts.size)) @ parts), 1), *parts])
+
+
 def test_a_question_that_begins_with_overall_is_no_total():
     rng = np.random.default_rng(12)
     questions = ["Overall, would you say that life is good?", "Do you like tea?", "Do you ski?"]
-    df = pd.DataFrame([(q, a, w, rng.uniform(5, 60)) for q in questions for w in range(12)
-                       for a in ("All", "18-29", "30-49", "50+")],
+    df = pd.DataFrame([(q, a, w, pct) for q in questions for w in range(12)
+                       for a, pct in _shares(rng, ("All", "18-29", "30-49", "50+"))],
                       columns=["question", "age", "wave", "pct"])
     notes = " ".join(build_table(df).notes)
-    assert "'All' are the total" in notes and "life is good" not in notes
+    assert "'All' are the average" in notes and "life is good" not in notes
+
+
+def _firms(seed, total="Zeta", how="total", names=("Ash", "Birch", "Cedar"), months=60):
+    """Sales of a few firms, one of which grows from a day on, and a row for all of them."""
+    g = np.random.default_rng(seed)
+    y = np.array([100 * (i + 1) + 3 * g.normal(size=months).cumsum() for i in range(len(names))])
+    y[0, 35:] += 40
+    y = np.round(y, 1)
+    rows = y.sum(axis=0) if how == "total" else np.round(y.mean(axis=0), 2)
+    df = pd.DataFrame({"month": np.tile(pd.date_range("2018-01-01", periods=months, freq="MS"),
+                                        len(names) + 1),
+                       "firm": np.repeat([*names, total], months), "sales": np.r_[y.ravel(), rows]})
+    return df.sample(frac=1, random_state=seed).reset_index(drop=True)
+
+
+@pytest.mark.parametrize("total, how", [("All firms", "total"), ("Zeta", "total"),
+                                        ("Zeta", "average"), ("World", "total")])
+def test_a_total_is_no_unit_of_a_panel(total, how):
+    """It moves whenever one of its parts does, and was compared with them."""
+    table = build_table(_firms(1, total, how))
+    groups = {v.key for v in (*table.variables, *table.unit_flags) if v.source == "firm"}
+    assert groups == {"firm = Ash", "firm = Birch", "firm = Cedar"} and table.panel.n_units == 3
+    assert table.notes == [f"firm: the rows of '{total}' are the {how} of the others and are left out."]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_what_only_nearly_adds_up_is_no_total(seed):
+    """Firms with 100, 200 and 300 are: three names, and the third is about the sum of the others,
+    the second about the average. Counts that stay the same add up, too. Neither is a total."""
+    g = np.random.default_rng(seed)
+    df = _firms(seed)
+    alone = df[df.firm != "Zeta"].reset_index(drop=True)
+    size = alone.firm.map({"Ash": 100, "Birch": 200, "Cedar": 300})
+    alone["sales"] = np.round(size + g.normal(0, 0.5, len(alone)), seed % 3)
+    alone["shops"] = alone.firm.map({"Ash": 1, "Birch": 2, "Cedar": 3})
+    assert build_table(alone).notes == [] and build_table(alone).panel.n_units == 3
+
+
+def test_a_name_such_as_world_needs_numbers_that_fit():
+    """A newspaper called World sells less than the others."""
+    df = _firms(3, "World")
+    df.loc[df.firm == "World", "sales"] = np.round(20 + np.random.default_rng(0).normal(0, 2, 60), 1)
+    table = build_table(df)
+    assert table.panel.n_units == 4 and not table.notes
 
 
 def test_people_with_damaged_numbers_are_no_cells():
@@ -125,10 +175,12 @@ def test_two_waves_of_people_stay_people():
     (("Total", "Ada", "Bix"), "Total"), (("World", "Chad", "Peru"), "World")])
 def test_which_names_mean_a_total(scale, total):
     rng = np.random.default_rng(17)
-    df = pd.DataFrame([(f"question {q}", a, rng.uniform(5, 60)) for q in range(30) for a in scale],
+    df = pd.DataFrame([(f"question {q}", a, pct) for q in range(30) for a, pct in _shares(rng, scale)],
                       columns=["question", "lab", "pct"])
     found = total_rows(df["lab"], pd.factorize(df["question"])[0], [df["pct"].to_numpy()])
     assert (None if found is None else found[0]) == total
+    df["pct"] = rng.uniform(5, 60, len(df))  # no name is believed if the numbers say otherwise
+    assert total_rows(df["lab"], pd.factorize(df["question"])[0], [df["pct"].to_numpy()]) is None
 
 
 def test_a_missing_name_is_a_name_too():

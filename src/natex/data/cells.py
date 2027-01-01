@@ -15,7 +15,7 @@ import pandas as pd
 CROSSED = 10.0  # pairs of rows that would share all their names by luck, where hardly any do
 MOST_NAMES = 5  # of a row: twenty yes/no answers name most people too
 _TOTAL = re.compile(  # "All", "All labs", "Total (US)"; "all or most" and "all others" are none
-    r"^(?:(?:all|total|overall|everyone|everybody|world|sum)(?: \([^)]*\))?"
+    r"^(?:(?:all|(?:grand )?total|overall|everyone|everybody|world(?:wide)?|global|sum)(?: \([^)]*\))?"
     r"|(?:all|total) (?:people|(?!other|rest)[\w-]*[^\Ws]s))$", re.IGNORECASE)
 _SCALE = re.compile(  # "some of it", but not "some college"
     r"^(?:none|never|some|most|few|a few|a little|rarely|sometimes|often)(?: (?:of|the) .*)?$",
@@ -67,14 +67,58 @@ def find_cells(names: Mapping[str, np.ndarray]) -> tuple[str, ...]:
     return tuple(ids) if n * (n - 1) / 2 * alike >= enough else ()
 
 
+def _last_digit(x: np.ndarray) -> float:
+    """What the numbers are multiples of: 0.1 for 3.4 and 12.0, 1000 for 14,000."""
+    x = np.abs(x[np.isfinite(x)])
+    return next((10.0**-d for d in range(-9, 10) if np.all(np.abs(x - np.round(x, d)) <= 1e-9 * (
+        1 + x))), 0.0)
+
+
+def _adds_up(y: np.ndarray, others: np.ndarray, mine: np.ndarray, named: bool) -> str | None:
+    """Are the numbers of these rows the "total" of all other rows that share the same other names, or
+    their "average"? None if they are neither.
+
+    Of three towns with 100, 200 and 300 people the third is no total, though the numbers add up,
+    roughly, every year. So with two or three parts it has to be right to the last digit, and with
+    more within 1%. Where the name says it (``named``), it is enough that the row is never less than
+    a part of it, or lies between the parts: shares do not add up, and some parts may be missing.
+    """
+    ok = np.isfinite(y)
+    size, part = others.max() + 1, ok & ~mine & (y != 0)
+    parts, total = np.bincount(others[part], minlength=size), np.bincount(others[part], y[part], size)
+    low, high = np.full(size, np.inf), np.full(size, -np.inf)
+    np.minimum.at(low, others[part], y[part])
+    np.maximum.at(high, others[part], y[part])
+    row = np.flatnonzero(ok & mine & (parts[others] >= 2))
+    if row.size < max(5, 0.2 * mine.sum()):
+        return None
+    at, own = others[row], y[row]
+    if named and min(own.min(), low[at].min()) >= 0 and np.mean(own >= 0.99 * high[at]) >= 0.8:
+        return "total"
+    if named and np.mean((own >= low[at]) & (own <= high[at])) >= 0.8:
+        return "average"
+    if np.unique(own).size < 5:  # three, one and two rooms in every year
+        return None
+    digit = max(_last_digit(own), _last_digit(y[part]))
+    slack = np.maximum(0.51 * digit * (parts[at] + 1), 1e-9 * np.abs(own))
+    off = np.abs(total[at] - own)
+    if np.mean(off <= slack) >= 0.75 or np.median(parts[at]) >= 4 and np.mean(  # a part is missing
+            off <= 0.01 * np.abs(own)) >= 0.9:
+        return "total"
+    wide = high[at] - low[at] > 20 * digit  # else many numbers lie in the middle
+    exact = np.abs(total[at] / parts[at] - own) <= np.maximum(1.01 * digit, 1e-9 * np.abs(own))
+    return "average" if wide.mean() >= 0.9 and exact.mean() >= 0.75 else None
+
+
 def total_rows(
     key: pd.Series, others: np.ndarray, measures: list[np.ndarray]
-) -> tuple[str, np.ndarray] | None:
-    """(name, rows) of the value of ``key`` that is the sum of the others, such as "All labs".
+) -> tuple[str, np.ndarray, str] | None:
+    """(name, rows, what they are) of the value of ``key`` that is the "total" of the others, or
+    their "average", such as "All labs".
 
-    ``others`` numbers the combinations of all other names. In nine of ten combinations that hold
-    at least two parts the row has to be their sum, within 1%. A name that says so is believed
-    without a sum: shares do not add up. Between "none" and "some", "all" is an answer.
+    ``others`` numbers the combinations of all other names. In most combinations that hold at least
+    two parts the row has to be their sum or their average. A name that says so is not believed
+    without a look at the numbers. Between "none" and "some", "all" is an answer.
     """
     label = key.astype(object).where(key.notna(), "")
     codes, levels = pd.factorize(label)
@@ -84,14 +128,8 @@ def total_rows(
         mine = codes == c
         if size[c] < 5 or levels.size < 3:
             continue
-        if not scale and _TOTAL.match(str(levels[c]).strip()):
-            return str(levels[c]), mine
+        named = not scale and bool(_TOTAL.match(str(levels[c]).strip()))
         for y in measures:
-            ok = np.isfinite(y)
-            part = np.bincount(others[ok & ~mine], y[ok & ~mine], others.max() + 1)
-            parts = np.bincount(others[ok & ~mine & (y != 0)], minlength=others.max() + 1)
-            row = np.flatnonzero(ok & mine & (parts[others] >= 2))
-            if row.size >= max(5, 0.2 * size[c]) and np.mean(
-                    np.abs(part[others[row]] - y[row]) <= 0.01 * np.abs(y[row])) >= 0.9:
-                return str(levels[c]), mine
+            if what := _adds_up(y, others, mine, named):
+                return str(levels[c]), mine, what
     return None
