@@ -136,7 +136,9 @@ paragraph the report lists all of them. Then the units that are left are asked a
 often comes in waves. Units that changed at another date are no comparison for the others: every
 group, a single unit too, is measured against those that never changed, as far as the search knows,
 and the sentence names who is left out. A change that is only there next to another group that
-changed is none: a note names it, and says next to whom. Two waves of about the same size can hide
+changed is none: a note names it, and says next to whom. One unit with a law of its own is too few
+to test the law, but if a yes/no column switches for the group within the interval of its date, and
+not for the others, the paragraph says so. Two waves of about the same size can hide
 each other, since a panel in which groups jump now and then has no quiet years to compare with. In
 500 made-up panels each of 16 units over 20 years in which no group moves, p ≤ .05 comes up in 0.4%
 (independent years), 0.2% (years that carry on), 5.4% (random walks), 10.8% (half of the units jump,
@@ -989,7 +991,7 @@ one, planted at a place the search is not told. Reported means strong or moderat
 |---|---|---|---|---|---|---|---|
 | survey | 1,200 people, curved relations | 60 | 242 | 5% | 0% | – | – |
 | records | 1,500 dated sales, trends per kind, season, fat tails | 60 | 259 | 0% | 0% | – | – |
-| panel | 30 areas over 40 quarters, common shocks, autocorrelation | 60 | 275 | 3% | 0% | – | – |
+| panel | 30 areas over 40 quarters, common shocks, autocorrelation | 60 | 272 | 3% | 0% | – | – |
 | series | 5 monthly series over 8 years, one a random walk | 60 | 19 | 3% | 0% | – | – |
 | growing field | 900 dated rows, exponential growth, values that go missing | 60 | 283 | 0% | 0% | – | – |
 | score rule | aid from 60 points raises later pay by 1 SD (fuzzy) | 60 | 591 | 93% | 0% | 80% | 80% |

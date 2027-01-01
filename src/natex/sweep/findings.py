@@ -685,6 +685,34 @@ def changed_elsewhere(t: Test) -> str:
             f"{names}.")
 
 
+def own_switch(table: ColumnTable, t: Test, r: Variable, g: Variable) -> str:
+    """Says which yes/no columns switch for the group, and not for the others, where it leaves them:
+    a tax that one region has from then on. One unit is too few to test a policy, but the reader
+    has to know."""
+    said, own = [], {g.source, table[t.target].source}
+    first, last = min(t.cutoff_ci[0], t.gap[0]), max(t.cutoff_ci[1], t.gap[1])
+    for v in table.variables if t.clear else ():
+        known = np.isfinite(r.values) & np.isfinite(v.values)
+        mine, rest = known & (g.values == 1), known & (g.values == 0)
+        if v.transform != "flag" or v.source in own or not mine.any():
+            continue
+        x, y = r.values[mine], v.values[mine]
+        start = x[y == y[x.argmax()]].min()  # from when on it is what it is at the end
+        before, after = x < start, x >= start
+        if min(np.unique(x[before]).size, np.unique(x[after]).size) < 3 or (
+                np.ptp(y[before]) > 0 or np.ptp(y[after]) > 0) or not (
+                first <= x[before].max() < start <= last):
+            continue
+        sides = [v.values[rest & side] for side in (r.values < start, r.values >= start)]
+        if min(q.size for q in sides) and abs(sides[1].mean() - sides[0].mean()) > 0.1:
+            continue  # it switches for the others as well
+        place = r.place(start)
+        when = "at the same time" if start == t.cutoff else (
+            f"{'on' if re.fullmatch('[0-9]+-[0-9]+-[0-9]+', place) else 'in'} {place}")
+        said.append(f" “{v.key}” switches {'on' if y[after][0] else 'off'} for {who(g)} {when}.")
+    return "".join(said[:2])
+
+
 def _left_out(n: int, of: int, what: str, why: str) -> str:
     """Rows or units on which an answer does not rest."""
     return f" {n:,} of {of:,} {what} {'is' if n == 1 else 'are'} left out: {why}." if n > 0 else ""
@@ -1945,7 +1973,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     sentence += season_words(v.season) + usual_words(table, v)
     change, said = other_labels(table, t)
     checks += change
-    sentence += said
+    sentence += said + own_switch(table, t, r, g)
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
             f"moving alongside the other {rows}, with the slight drift that it had before" if drift
             else f"moving in parallel with the other {rows}")

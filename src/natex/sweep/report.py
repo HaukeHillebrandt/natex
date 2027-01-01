@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
+from natex.data.parse import decimal_year_to_date
 from natex.report.page import write_page
 from natex.sweep.corners import Made
 from natex.sweep.figures import lead_figure, support_figure
@@ -46,6 +47,9 @@ OPEN = {  # the same, where an answer is only missing and not no
     "placebo groups": "there are too few other groups to rule out luck",
     NEAREST[0]: "it takes several steps, so no single date points to one cause",
     "sharp": "a gradual change would look much the same"}
+NO_COMPARISON = {  # why the others do not show what would have happened, where there are others
+    "did": "the gap was already drifting before", "exposure": "the gap was already drifting before",
+    "waves": "nobody can see whether the groups moved alike before"}
 CAUSAL_NOTE = ("“Strong” means that the break is real, abrupt and not explained by the usual "
                "artefacts. Whether it is causal rests on the assumption at the end of each "
                "paragraph, which no test can prove.")
@@ -120,7 +124,7 @@ def _why_not_strong(f: Finding) -> str:
     why += [OPEN.get(c.name, c.detail) for c in f.checks if c.needed and c.passed is None and
             c.name not in MISSING]
     if not f.comparison:
-        why.append("there is no comparison group")
+        why.append(NO_COMPARISON.get(f.test.design, "there is no comparison group"))
     if not any(c.passed for c in f.checks if c.name.startswith(("placebo", "held-out"))):
         why.append("nothing repeated the result")
     return "; ".join(why)
@@ -136,7 +140,9 @@ def _how_exact(r: SweepResult, f: Finding) -> str:
     if t.gap[0] <= t.cutoff_ci[0] and t.cutoff_ci[1] <= t.gap[1]:
         return ""  # between two neighbouring values: no table can be more exact
     v = r.table[t.running]
-    first, last = (v.place(c) for c in t.cutoff_ci)
+    days = v.transform == "date" and np.ptp(t.cutoff_ci) <= 2 / 12 and any(
+        decimal_year_to_date(c).day != 1 for c in t.cutoff_ci)
+    first, last = (v.place(c) if days else v.show(c) for c in t.cutoff_ci)
     what = "date" if v.kind == "time" else "point"
     return "" if first == last else \
         f"The {what} is not exact: it lies between {first} and {last} (95% interval)."

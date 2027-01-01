@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from natex.data.parse import dates_to_decimal_years
 from natex.sweep.columns import build_table
 from natex.sweep.designs import Job, run_job
 from natex.sweep.findings import Check, examine
@@ -76,6 +77,70 @@ def test_the_interval_of_a_date_in_a_daily_series_names_the_days(tmp_path):
     told = sweep_page([r], tmp_path, figures=False)["findings"][0]["paragraph"]
     place = re.search(r"lies between (\S+) and (\S+) \(95% interval\)", told)
     assert place and place[1] <= "2023-02-28" and "2023-03-01" <= place[2]
+    # over most of a year, or from one month to another, days would say too much
+    month = dates_to_decimal_years(pd.Series(pd.to_datetime(["2023-03-01", "2023-04-01"])))
+    for ends, months in (((2022.7, 2023.6), "Sep 2022 and Aug 2023"),
+                         (tuple(month), "Mar 2023 and Apr 2023")):
+        f = replace(r.findings[0], test=replace(r.findings[0].test, cutoff_ci=ends))
+        again = sweep_page([replace(r, findings=[f])], tmp_path, figures=False)["findings"][0]
+        assert f"lies between {months} (95% interval)" in again["paragraph"]
+
+
+def _regions(tax=0.0, drift=0.0, seed=3, also=None, until=2022):
+    """Nights in hotels of 16 regions, 1995 to 2021. Region F has a tourist tax from 2014 on."""
+    rng, rows = np.random.default_rng(seed), []
+    for k in range(16):
+        level, name = rng.normal(900, 100), f"Region {'ABCDEFGHIJKLMNOP'[k]}"
+        for year in range(1995, until):
+            on = name == "Region F" and year >= 2014
+            rows.append((name, year, "Yes" if on or name == also and year >= 2016 else "No",
+                         level + 18 * (year - 1995) + drift * (year - 1995) * (name == "Region F")
+                         + tax * on + rng.normal(0, 12)))
+    return pd.DataFrame(rows, columns=["region", "year", "tourist_tax", "nights"])
+
+
+def _told_of(df, tmp_path):
+    r = sweep(df, rng=np.random.default_rng(0), replicas=199, designs=["did"])
+    page = sweep_page([r], tmp_path, figures=False)["findings"]
+    return next(f for f in page if "for Region F" in f["headline"])
+
+
+@pytest.mark.parametrize("also", [None, "Region K"])
+def test_what_switches_for_the_group_where_it_leaves_the_others_is_told(tmp_path, also):
+    """One region with a tax is no policy that can be tested against the luck of the draw. But
+    that it leaves the others in the year of its tax is what a reader has to know."""
+    told = _told_of(_regions(-150, also=also), tmp_path)
+    assert "“tourist_tax” switches on for Region F at the same time." in told["paragraph"]
+
+
+def test_a_column_that_switches_for_everybody_or_at_another_time_is_no_reason(tmp_path):
+    df = _regions(-150)
+    everybody = df.assign(tourist_tax=np.where(df.year >= 2014, "Yes", "No"))
+    later = df.assign(tourist_tax=np.where((df.region == "Region F") & (df.year >= 2018), "Yes",
+                                           "No"))
+    back = df.assign(tourist_tax=np.where((df.region == "Region F") & df.year.between(2014, 2017),
+                                          "Yes", "No"))
+    for other in (everybody, later, back):
+        assert "switches" not in _told_of(other, tmp_path)["paragraph"]
+
+
+def test_a_group_that_was_drifting_away_has_others_to_compare_it_with(tmp_path):
+    """The verdict said "there is no comparison group" below "than at all of 14 other groups"."""
+    told = _told_of(_regions(-150, drift=-9), tmp_path)
+    assert "at the same pace" in told["paragraph"]
+    assert told["verdict"].startswith("Moderate evidence: the gap was already drifting before (")
+
+
+def test_two_periods_have_a_comparison_group_but_no_past(tmp_path):
+    rng, n = np.random.default_rng(1), 3000
+    north, after = rng.random((2, n)) < 0.5
+    df = pd.DataFrame({
+        "region": np.where(north, "north", "south"), "period": np.where(after, "after", "before"),
+        "wage": 12 + 1.5 * north + 0.4 * after + 1.5 * (north & after) + rng.normal(0, 3, n)})
+    r = sweep(df, rng=rng, replicas=199, designs=["waves"])
+    told = sweep_page([r], tmp_path, figures=False)["findings"][0]
+    assert "nobody can see whether the groups moved alike before" in told["verdict"]
+    assert "no comparison group" not in told["verdict"]
 
 
 def test_a_date_that_somebody_named_has_no_interval(births, tmp_path):

@@ -115,7 +115,7 @@ about tables in general; the error rates of the new search on ordinary tables ar
 | ... when the score has whole points (1,500 rows) | 100% | 0% | 100% |
 | A rule that raises take-up from 35% to 65% is found (2,000 rows) | 100% | 0% | 75% |
 | A subsidy below an income of 30 is found next to a column that restates age | 100% | 0% | 75% |
-| Eligibility and take-up in one table: the jump of the take-up is found | 100% | 0% | 92% |
+| Eligibility and take-up in one table: the jump of the take-up is found | 100% | 0% | 100% |
 | An effect on a yes/no outcome (graduated) is measured, and the interval is right | 100% | 0% | 92% |
 | 60% of those just below pushed themselves over the cutoff: called usable | 0% | 67% | 0% |
 
