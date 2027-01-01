@@ -30,7 +30,7 @@ from natex.dee.vknn import (
     strong_experiments,
 )
 from natex.estimate.local2sls import local_2sls
-from natex.rdd.evidence import Design
+from natex.rdd.evidence import Design, place
 from natex.rdd.roles import (
     determined,
     evenly_spaced,
@@ -40,6 +40,7 @@ from natex.rdd.roles import (
     steady,
     units,
 )
+from natex.sweep.breaks import refine_jump
 from natex.sweep.columns import ColumnTable
 from natex.sweep.local import pick_bandwidth
 from natex.validate.placebo import hc1_ols, perfect_split
@@ -49,6 +50,8 @@ USABLE = ("credible", "design")  # what the search calls a cutoff without an obj
 MOST_ROWS = 20_000  # the places use the 3,200 rows nearest to a cutoff
 MOST_GAPS = 0.1  # share of the rows that a further cutoff may cost
 MOST_ALIKE = 0.9  # correlation of two axes; from 0.97 on, the effects at both went wrong by 0.4
+ALONE = 0.995  # a line with so much of its direction in one column tilts by less than a tenth
+ONCE_MORE = 0.1  # share of the rows between two cutoffs, below which a line is no second one
 FEWEST_GROUPS = 3  # places along a cutoff
 BESIDE = 30  # rows on each side of a cutoff that show whether a column changes with the rule
 STRAIGHT = 0.7  # part of the widest window without a visible bend that the places use
@@ -302,7 +305,9 @@ def pool(
     treatment = designs[0].treatment
     t = numbers(frame, treatment)
     usable = [d for d in designs if d.treatment == treatment and d.status in USABLE]
-    cuts, not_used = _together(usable or designs[:1], t)
+    usable, repeats = _by_column(usable or designs[:1], t)
+    cuts, not_used = _together(usable, t)
+    not_used |= repeats
     blind = frame.drop(columns=outcomes)
     if len({_key(d) for d in cuts}) > 1:
         cuts, coarse = _at_one_level(cuts, blind, unit, t, rng)
@@ -436,6 +441,43 @@ def _axis(d: Design) -> _Axis:
     if len(b.running) == 1:
         return _Axis(d.running[0], b.running[0].values, b.running[0].show)
     return _Axis(_short(d), _across(d)[0])
+
+
+def _by_column(designs: list[Design], t: np.ndarray) -> tuple[list[Design], dict[str, str]]:
+    """Two cutoffs in a column hide each other, so the search may see one only along a line in
+    several columns. A line that runs across one of them alone is a cutoff in it like the others
+    there, or one of these once more: then it is named, and why it is not used."""
+    known, out, repeats = [d for d in designs if len(d.running) == 1], [], {}
+    for d in designs:
+        one = _in_one_column(d, t)
+        if one is not d:
+            x = one.boundary.position[np.isfinite(one.boundary.position)]
+            same = next((o for o in known if _key(o) == _key(one) and np.mean(
+                (x >= o.boundary.cutoff) != (x >= one.boundary.cutoff)) < ONCE_MORE), None)
+            if same is not None:
+                repeats[d.where] = f"it is {same.where} once more"
+                continue
+            known.append(one)
+        out.append(one)
+    return out, repeats
+
+
+def _in_one_column(d: Design, t: np.ndarray) -> Design:
+    """A line that runs across one of its columns alone, as a cutoff in that column. Any other
+    design stays as it is."""
+    b = d.boundary
+    if len(b.running) == 1 or np.abs(b.normal).max() < ALONE:
+        return d
+    j, near = int(np.abs(b.normal).argmax()), np.isfinite(b.position)
+    x, c = b.running[j].values, float(b.center[j])
+    reach = np.ptp(x[near]) / 8  # as far as the search itself moved the line
+    c, gap, interval = refine_jump(x[near], t[near], c, c - reach, c + reach)
+    if np.isnan(c):
+        return d
+    b = replace(b, position=x, cutoff=c, gap=gap, interval=interval, running=(b.running[j],),
+                normal=np.ones(1), scale=np.ones(1), center=np.array([c]))
+    where, cutoff, interval = place(b)
+    return replace(d, boundary=b, where=where, cutoff=cutoff, interval=interval)
 
 
 def _together(designs: list[Design], t: np.ndarray) -> tuple[list[Design], dict[str, str]]:

@@ -10,6 +10,8 @@ from scipy import stats
 from natex.data.spec import Dataset, DatasetSpec
 from natex.dee.cutoffs import agreement, pool, same_error
 from natex.dee.vknn import Cutoff, places_along
+from natex.rdd.evidence import Design
+from natex.rdd.search import Boundary
 from natex.sweep.columns import Variable
 
 
@@ -148,6 +150,54 @@ def test_a_cutoff_between_schools_does_not_cost_the_pupils(best):
                                         f"only {left} of 6,000 would count"}
     both = pooled(frame, *designs[1:], others=["score", "size"])
     assert both.data.n == left  # alone it is used, with what it has
+
+
+def between(low=-0.6, high=0.8, n=4000):
+    """A grant is likelier at scores from ``low`` to ``high``."""
+    frame, rng = table(n), np.random.default_rng(8)
+    inside = (frame.score >= low) & (frame.score < high)
+    return frame.assign(grant=(np.where(inside, 1.2, -1.2) + rng.normal(size=n) > 0).astype(int))
+
+
+def line(frame, at, normal=(1.0, 0.0), near=0.3):
+    """A cutoff that the search saw only among the rows near one point, along a line."""
+    vs = tuple(Variable(c, c, "numeric", frame[c].to_numpy()) for c in ("score", "distance"))
+    away = np.stack([v.values for v in vs], axis=1) - [at, near]
+    way, nan = np.array(normal) / np.linalg.norm(normal), float("nan")
+    position = np.where(np.linalg.norm(away, axis=1) < 0.6, away @ way, nan)
+    b = Boundary(position, 0.0, (-0.02, 0.02), (-0.01, 0.0), 30.0, 0.001, 0.001, False, 0.2, 0.8,
+                 9.0, vs, way, np.ones(2), np.array([at, near]))
+    return Design("grant", b, f"score = {at:g}, near distance = {near:g}", nan, (nan, nan), True,
+                  len(frame), 0, None, None, {}, status="credible")
+
+
+@pytest.mark.parametrize("line_first", [False, True])
+def test_a_line_across_one_column_is_a_cutoff_in_that_column(line_first):
+    """Two cutoffs in a column hide each other, and then the search sees one of them only beside a
+    second column. Before, it was left out: "it goes along with score = 0.8 so closely that rows
+    cannot be shared out between the two"."""
+    frame = between()
+    designs = [found(frame, cutoff=0.8), line(frame, -0.57, (1.0, 0.05))]
+    p = pooled(frame, *designs[::-1 if line_first else 1])
+    assert {d.where for d in p.designs} == {"score = 0.8", "score = −0.6"} and p.not_used == {}
+    assert p.axes == ["score", "distance"]
+    assert {e.cutoff for e in p.places("grant").experiments} == {0, 1}
+
+
+@pytest.mark.parametrize("line_first", [False, True])
+def test_a_line_beside_a_known_cutoff_is_that_one_once_more(line_first):
+    """As two cutoffs they would take each other's rows."""
+    frame = between()
+    designs = [found(frame, cutoff=0.8), line(frame, 0.72)]
+    p = pooled(frame, *designs[::-1 if line_first else 1])
+    assert [d.where for d in p.designs] == ["score = 0.8"]
+    assert p.not_used == {"score = 0.72, near distance = 0.3": "it is score = 0.8 once more"}
+
+
+def test_a_slanted_line_stays_one():
+    frame = between()
+    p = pooled(frame, line(frame, -0.6, (1.0, 0.3)))
+    assert p.designs[0].running == ["score", "distance"] and p.n_axes == 1
 
 
 def test_it_is_said_when_not_all_rows_are_used(monkeypatch):
