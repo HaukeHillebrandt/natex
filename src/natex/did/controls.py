@@ -44,6 +44,7 @@ from natex.did.panel import CategoricalPanel
 from natex.did.suddds import DiDDiscovery
 from natex.estimate.simplex import fit_simplex_weights, weighted_counterfactual
 from natex.sweep.did import _gaps as untreated_gaps
+from natex.sweep.did import whole_gaps
 
 MAX_ADDED_UNITS = 60  # units GESS tries at every step when the group is a list of units
 
@@ -140,14 +141,19 @@ class UntreatedFit:
 def fit_untreated(
     panel: CategoricalPanel, y: np.ndarray, tau_mask: np.ndarray, ctrl_mask: np.ndarray, t0: float
 ) -> UntreatedFit:
-    """What the outcome would have been: a level per unit plus a level per period."""
+    """What the outcome would have been: a level per unit plus a level per period.
+
+    Before the date the group has a part in the levels of the periods, and that hides as large a
+    part of what set it apart. So ``y0`` takes those levels from the others alone there.
+    """
     kept = _kept_its_policy(panel)
     use = np.isfinite(y) & ((tau_mask & (kept | (panel.t >= t0))) | (ctrl_mask & kept))
     Y, n, treated, periods, row, col = unit_by_period(panel, y, tau_mask, use)
     y0, change = np.full(panel.n, np.nan), np.full(treated.size, np.nan)
     if treated.any() and not treated.all():
-        gap, _ = untreated_gaps(Y, n > 0, np.where(treated, t0, np.inf), periods)
-        y0[use] = (Y - gap)[row, col]
+        first = np.where(treated, t0, np.inf)
+        gap, _ = untreated_gaps(Y, n > 0, first, periods)
+        y0[use] = (Y - whole_gaps(np.where(n > 0, Y, 0.0), n > 0, first, periods))[row, col]
         n = np.where(np.isfinite(gap), n, 0)
         post = periods >= t0
         sides = [(np.where(n > 0, gap, 0.0) * n)[:, s].sum(axis=1) for s in (post, ~post)]

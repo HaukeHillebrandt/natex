@@ -972,3 +972,19 @@ def test_the_order_of_the_rows_changes_neither_the_dose_nor_the_drawn_gap(treate
     before = drawn.times < 8.0
     np.testing.assert_allclose(drawn.gap[before], 0.0, atol=1e-6)
     np.testing.assert_allclose(drawn.gap[~before], 3.0, atol=1e-6)
+
+
+@pytest.mark.parametrize("treated", [3, 1])
+def test_a_drift_before_the_date_is_drawn_as_large_as_it_was(treated):
+    """Units with the policy rise by 1 per period before it. They have a part in the levels of
+    those periods, and where three of four get the policy only a quarter of the rise was drawn."""
+    df = staircase(n_units=4, treated=treated)
+    df["y"] += df["t"] * (df["unit"] < treated)
+    panel, disc = unit_discovery(df, range(treated), 8.0)
+    drawn = period_gaps(panel, disc)
+    before = drawn.times < 8.0
+    assert np.polyfit(drawn.times[before], drawn.gap[before], 1)[0] == pytest.approx(1.0)
+    assert drawn.gap[before].mean() == pytest.approx(0.0, abs=1e-9)
+    # after it nothing changes: 3 from the policy, and the rise since the middle of the time before
+    np.testing.assert_allclose(drawn.gap[~before], 3.0 + drawn.times[~before] - 3.5)
+    assert did_effect(panel, disc).tau == pytest.approx(11.0)
