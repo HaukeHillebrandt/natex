@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from natex.sweep.again import beyond, clearest, neighbours
-from natex.sweep.breaks import scan_breaks
+from natex.sweep.breaks import row_scanner, scan_breaks
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import Test as Asked
 from natex.sweep.did import _gap_scanner, group_series
@@ -225,8 +225,10 @@ def test_more_rows_from_one_month_to_another():
     assert "left out: the last month may not be complete" not in more.sentence
 
 
-def test_three_breaks_are_three_findings():
-    df = monthly(np.random.default_rng(1), (30, 4.0), (60, -7.0), (90, 5.0))
+@pytest.mark.parametrize("seed", range(3))
+def test_three_breaks_are_three_findings(seed):
+    """The level never returns to where it was, so nothing here is a change that ended again."""
+    df = monthly(np.random.default_rng(seed), (30, 5.0), (60, 5.0), (90, -15.0))
     out = sweep(df, rng=np.random.default_rng(0))
     found, others = told(out, 2012.5, 2015, 2017.5, near=0.2)
     assert others == 0
@@ -394,3 +396,50 @@ def test_two_places_of_the_same_name_are_both_answered():
     r = sweep(d, rng=np.random.default_rng(0), designs=["rd"], targets=["result"], replicas=99,
               fdr=1, search=False, at=[("points", 30, "a limit"), ("points", 45, "a limit")])
     assert sorted(round(f.test.cutoff) for f in r.findings) == [30, 45]
+
+
+def one_step(n, at, size, seed=0, first=1990):
+    """Deaths of ``n`` years that are ``size`` times the noise higher from index ``at`` on."""
+    y = 100 + 3 * np.random.default_rng(seed).normal(size=n) + 3 * size * (np.arange(n) >= at)
+    return pd.DataFrame({"year": first + np.arange(n), "deaths": y.round(1)})
+
+
+@pytest.mark.parametrize("n, at", [(30, 4), (30, 26), (18, 9), (12, 6)])
+def test_four_periods_on_a_side_are_enough_where_each_has_one_row(n, at):
+    """What is new is what most people look at, and many series are short."""
+    f = sweep(one_step(n, at, 7), rng=np.random.default_rng(0)).findings[0]
+    assert f.headline == f"A jump in deaths in {1990 + at}" and f.grade == "moderate"
+    assert f.effect.ci[0] < 21 < f.effect.ci[1]
+
+
+@pytest.mark.parametrize("last", [2, 3])
+def test_a_jump_in_the_newest_periods_is_no_bend_before_them(last):
+    """Nobody can tell it from a few odd periods, so the report only says that something changes."""
+    r = sweep(one_step(120, 120 - last, 10, first=1900), rng=np.random.default_rng(0))
+    assert not r.findings
+    assert [n for n in r.notes if "deaths changes within three periods of an end" in n]
+
+
+def test_next_to_a_known_break_ten_periods_are_needed():
+    """Where a break lies is not known to the month, and what changes just beside it is the same
+    change. Towards the end of the table there is no such doubt."""
+    x = np.arange(60.0)
+    free, _ = row_scanner(x, serial=True)
+    assert free.position[[0, -1]].tolist() == [4, 56]
+    after, _ = row_scanner(x, serial=True, between=(-0.5, np.inf))
+    assert after.position[[0, -1]].tolist() == [10, 56]
+    both, _ = row_scanner(x, serial=True, between=(-0.5, 60.0))
+    assert both.position[[0, -1]].tolist() == [10, 50]
+
+
+def test_a_bend_near_the_end_stays_a_bend():
+    n, rng = 120, np.random.default_rng(1)
+    y = 3 * rng.normal(size=n) + 6 * np.clip(np.arange(n) - 105, 0, None)
+    f = sweep(pd.DataFrame({"year": 1900 + np.arange(n), "deaths": y}), rng=rng).findings[0]
+    assert f.test.kind == "kink" and abs(f.test.cutoff - 2005) <= 3
+
+
+def test_a_short_series_without_a_change_stays_quiet():
+    told = [len(sweep(one_step(n, 0, 0, seed), rng=np.random.default_rng(0), replicas=99).findings)
+            for seed in range(8) for n in (12, 16)]
+    assert sum(told) <= 1

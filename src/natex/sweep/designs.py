@@ -55,6 +55,7 @@ from natex.sweep.breaks import (
     BreakTest,
     refined,
     row_scanner,
+    rows_of_series,
     untestable,
 )
 from natex.sweep.columns import (
@@ -78,6 +79,7 @@ from natex.sweep.did import (
 from natex.sweep.dose import DoseEffect, dose_effect, unit_of
 from natex.sweep.exposure import exposure_break, exposures, held, outcome_of
 from natex.sweep.feasts import FEASTS, around, calendars, days_of, unanswered
+from natex.sweep.lots import LEAST, Arrivals, arrivals
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.spells import SPELL, Scanners, by_counting, counted, exact_ends, in_series
 from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
@@ -995,6 +997,18 @@ def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None,
     return 2.0 * np.sqrt(c + 3.0 / 8.0)
 
 
+def arriving(r: Variable, edges: np.ndarray, keep: np.ndarray | None = None,
+             unit: np.ndarray | None = None) -> tuple[np.ndarray, Arrivals]:
+    """:func:`counts` of the rows with a value of ``r`` (of those to ``keep``), or of the days on
+    which they arrive if one event often brings several rows, and what was counted."""
+    x = r.values[np.isfinite(r.values)]
+    mine = x if keep is None else x[keep]
+    if unit is not None or r.kind != "time":
+        return counts(x, edges, keep, unit), Arrivals(mine)
+    what = arrivals(r, mine, edges)
+    return counts(what.x, edges), what
+
+
 def count_of(z):
     """How many rows stand behind a value on the scale of :func:`counts`."""
     return np.maximum((np.maximum(z, 0.0) / 2.0) ** 2 - 3.0 / 8.0, 0.0)
@@ -1184,7 +1198,6 @@ def _series(table: ColumnTable, job: Job, bins: int = MAX_BINS) -> Iterator[
     inside = table[job.group].values == 1 if job.design == "within" else np.ones(table.n, bool)
     cache: dict[tuple, tuple | str] = {}
     alone = r.kind == "time" or r.key == table.series  # the rows of a series are not those of units
-    need = 20 if alone else ROWS_NEEDED.get(job.design, 20)
     for key in job.targets:
         y = table.along(r.key, key).values
         unit = None if alone else table.dependent(job.running, key)
@@ -1193,13 +1206,16 @@ def _series(table: ColumnTable, job: Job, bins: int = MAX_BINS) -> Iterator[
         if sig not in cache:
             if len(cache) >= 24:
                 cache.clear()
+            need = rows_of_series(x[ok], table.serial(r.key)) if alone else (
+                ROWS_NEEDED.get(job.design, 20))
             few = f"only {int(ok.sum())} complete rows (need {need})" if ok.sum() < need else None
             if few is None and unit is not None and job.design == "within" and (
                     k := np.unique(unit[ok]).size) < UNITS_NEEDED:
                 few = f"only {k} units (need {UNITS_NEEDED})"
             cache[sig] = few or row_scanner(
                 x[ok], serial=table.serial(r.key), max_bins=bins, split=borders(job, *job.places),
-                unit=None if unit is None else unit[ok], at=None if job.ends else job.at, most=2)
+                unit=None if unit is None else unit[ok], at=None if job.ends else job.at, most=2,
+                between=job.between)
         ready = cache[sig]
         if job.design == "within" and table[key].kind == "binary":  # as in the table of a group
             rarer, least = min((y[ok] == v).sum() for v in (0, 1)), rows_needed(int(inside.sum()))
@@ -1342,18 +1358,21 @@ def count_tests(
     unit = table.repeated(job.running)
     unit = None if unit is None else unit[known]
     for key in job.targets:
-        c = counts(x, edges, unit=unit)
-        inside = total = int(n.sum())
+        g, inside, total = None, int(n.sum()), int(n.sum())
         if key != ROWS:
-            g = table[key.removeprefix(f"{ROWS}: ")].values[known]
-            c, total = counts(x, edges, g == 1, unit), int((g == 1).sum())
-            inside = int(np.histogram(x[g == 1], edges)[0][use].sum())
+            g = table[key.removeprefix(f"{ROWS}: ")].values[known] == 1
+            inside, total = int(np.histogram(x[g], edges)[0][use].sum()), int(g.sum())
+        c, what = arriving(table[job.running], edges, g, unit)
         c = without_season(table[job.running], edges, c,
                            shape=np.stack(shapes) if shapes else None)[0][use]
-        tests = grid.scan(c, rng, replicas=replicas) if total >= 50 else {
-            k: untestable(k, "fewer than 50 rows in the group", total) for k in asked}
-        if SPELL in asked and total >= 50:
-            tests[SPELL] = made.of(grid).scan(c, own, replicas=replicas, noise=counted(c.size))
+        few = ("fewer than 50 rows in the group" if total < 50 else
+               f"the rows of the group lie on fewer than {LEAST} days" if what.x.size < LEAST
+               else None)
+        tests = grid.scan(c, rng, replicas=replicas) if few is None else {
+            k: untestable(k, few, total) for k in asked}
+        if SPELL in asked and few is None:
+            tests[SPELL] = made.of(grid).scan(c, own, replicas=replicas,
+                                              noise=counted(c.size, what.lot))
         if not timed and job.at is None and tests["jump"].p_value <= REFINE_BELOW:
             tests["jump"] = tests["jump"].each(
                 lambda t: _refine_density(t, x, float(edges[1] - edges[0])))

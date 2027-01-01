@@ -15,7 +15,7 @@ from difflib import get_close_matches
 import numpy as np
 import pandas as pd
 
-from natex.sweep.breaks import FEWEST
+from natex.sweep.breaks import FEWEST, ends_known, rows_beside, rows_of_series
 from natex.sweep.columns import ColumnTable, Variable, rows_needed
 from natex.sweep.cuts import Cut
 from natex.sweep.derived import raw
@@ -375,17 +375,19 @@ def _sides(r: Variable, at: float) -> tuple[str, str]:
 
 def _beside(
     r: Variable, t: Test, places: np.ndarray, n: np.ndarray, rows: str, periods: str, *,
-    least: int,
+    least: int | tuple[int, int],
 ) -> list[str]:
     """What is missing on either side of a named place: rows (``n`` at each of the ``places``), or
-    different places, of which there must be four. A stretch of time needs them before and after
-    it, and something in it."""
+    different places, of which there must be four. ``least``: of the rows, or before and after. A
+    stretch of time needs them before and after it, and something in it."""
     at, end = t.named, t.end if t.kind == SPELL else t.named
     out, around = [], (_sides(r, at)[0], _sides(r, end)[1])
     if t.kind == SPELL and np.isfinite(at) and not ((places >= at) & (places < end)).any():
         out.append(f"no {rows} {during(r, at, end, whole=True)}")
-    for side, where in zip((places < at, places >= end), around) if np.isfinite(at) else ():
-        few = _few(int(n[side].sum()), rows, where, least)
+    least = (least, least) if isinstance(least, int) else least
+    for side, where, need in zip((places < at, places >= end), around, least) if np.isfinite(
+            at) else ():
+        few = _few(int(n[side].sum()), rows, where, need)
         out += few
         if not few or n[side].sum() > side.sum():
             out += _few(int(side.sum()), periods, where, 4)
@@ -399,11 +401,13 @@ def _curve(table: ColumnTable, t: Test) -> list[str]:
     unit = None if alone else table.dependent(r.key, t.target)
     ok = np.isfinite(r.values) & np.isfinite(table.along(r.key, t.target).values)
     x = r.values[ok if unit is None else ok & (unit >= 0)]
-    return [*_few(x.size, f"complete {table.rows_are}", "",
-                  20 if alone else ROWS_NEEDED.get(t.design, 20)),
+    serial = table.serial(r.key)
+    return [*_few(x.size, f"complete {table.rows_are}", "", rows_of_series(x, serial) if alone else
+                  ROWS_NEEDED.get(t.design, 20)),
             *_few(np.unique(x).size, f"different values of {r.key}", "", FEWEST),
-            *_beside(r, t, *np.unique(x, return_counts=True), table.rows_are,
-                     f"values of {r.key}", least=int(np.clip(0.03 * x.size, 10, 40)))]
+            *_beside(r, t, *(seen := np.unique(x, return_counts=True)), table.rows_are,
+                     f"values of {r.key}", least=rows_beside(
+                         seen[1], serial, ends_known(t.between)))]
 
 
 def _part(table: ColumnTable, t: Test) -> list[str]:

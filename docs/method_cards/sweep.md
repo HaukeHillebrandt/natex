@@ -112,6 +112,17 @@ p ≤ .01 in 76 of 100 tables with 400 to 1,600 rows and in 64 of 100 panels of 
 to 45 periods, in 32 where good years carry on, and in 4 with twelve units. A change that builds up
 slowly needs far more.
 
+**Numbers of rows.** One launch can fill thirty rows, one for every setting that was tested, and it
+is one event. So natex looks at how rows arrive within the months: if they share a day, or lie
+within three days of each other, more often than chance has it, they come in lots. Then every day
+with new rows counts once, however many there are, and the report speaks of "days with new rows".
+Where more than a third of the days have rows, two events would often share one; there it stays with
+the rows, and takes their number for as uncertain as lots of that size make it. Days that stand for
+a whole month, such as the first or the 15th, tell nothing and are left out of this. In 30 made-up
+lists of launches in which nobody had a special month, 7 had a strong or moderate finding while
+every row counted, and none has one now; a month with eight times as many launches as usual is found
+in 25 of 40 lists.
+
 **Feasts.** What happens at Christmas may be the winter. Easter, Ramadan, Diwali and the Chinese
 New Year follow the moon, so the same day of the year comes with the feast and without it, and
 nobody chose the date. In every table with days in it that is a natural experiment which repeats
@@ -313,6 +324,25 @@ their sign together; in a single time series compared along another variable, bl
 neighbouring periods do. On every such data set the complete search is repeated, so the p-value
 of the best of a hundred positions is the p-value of a best-of-a-hundred. Very small p-values are
 extrapolated with an exponential tail that is never thinner than that of a likelihood ratio.
+
+A break needs ten rows or more on both sides, and a question twenty in all. What is new is what most
+people look at, though, and many series have one number a year. So where every period has one row,
+four periods between a break and the end of the table are enough, and twelve in all. Next to a break
+that is known already ten stay necessary: where that one lies is not known to the period, and what
+changes right beside it is the same change. A change within the last three periods, or the first
+three, cannot be told from a few odd ones, and to the search it looks like a bend shortly before.
+Where a smooth curve with a jump that close to an end describes the series better than the best
+break does, nothing is told but a note that the end has to be looked at again. In made-up series
+without a break, 1,000 each of 12, 15 and 20 periods and 600 each of 30 and 60, a jump or a bend is
+found in 0 to 2 of 100 if neighbouring periods are independent, and in 3 to 8 if they hang together
+(autocorrelation .6 or .8).
+
+A change that ended again is looked for with every beginning and every length, from two periods to a
+quarter of the series. One that lasted from a first event to the end of a second one is told as two
+if each of them is clear without the other and the level was as usual in between, for as long as the
+shorter one lasted. Whether a change ended again is a second question, asked only where something
+clearly changes, and corrected for the number of those series. Where a change that ended describes
+a series better by far than any that lasts, it is told as one, with the p-value of the change.
 
 Four designs work on something derived from the data first. For `did` it is the gap between the
 group and all other rows, period by period. How much it moves by chance is read from the rows

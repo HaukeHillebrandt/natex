@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 from scipy import stats
 
-from natex.sweep.breaks import autocorrelation, bin_series, row_scanner, spline_basis
+from natex.sweep.breaks import LAST, autocorrelation, bin_series, row_scanner, spline_basis
 
 WIDTHS = (0.5, 0.75, 1.0, 1.5, 2.0)
 MIN_SIDE = 10  # rows
@@ -270,10 +270,10 @@ def pick_bandwidth(
     ok = np.isfinite(x) & np.isfinite(y)
     x, y, weight = x[ok], y[ok], _take(weight, ok)
     dl, dr = np.sort(c - x[x < c]), np.sort(x[x >= c] - c)
-    least = MIN_SIDE if weight is None else 5
+    least, usual = (MIN_SIDE, MIN_SIDE) if weight is None else (LAST + 1, 5)
     if min(dl.size, dr.size) < least:
         return float("nan")
-    need = min(2 * least, dl.size, dr.size)
+    need = min(2 * usual, dl.size, dr.size)
     vl, vr = np.unique(dl), np.unique(dr)
     few = min(MIN_VALUES, vl.size, vr.size)
     narrow = float(max(dl[need - 1], dr[need - 1], vl[few - 1], vr[few - 1])) * (1 + 1e-9)
@@ -417,11 +417,12 @@ def placebo_cutoffs(
     """
     ok = np.isfinite(x) & np.isfinite(y)
     x, y, weight = x[ok], y[ok], _take(weight, ok)
-    least = MIN_SIDE if weight is None else 5
     nan = float("nan")
     before, after = np.sort(c - x[x < c]), np.sort(x[x >= c] - c)
+    least, usual = (MIN_SIDE, MIN_SIDE) if weight is None else (LAST + 1, 5)
     if min(before.size, after.size) < least or not h > 0:
         return Placebo(np.zeros(0), np.zeros(0), nan, nan, nan)
+    least = min(before.size, after.size, usual)
     enough = float(max(before[least - 1], after[least - 1])) * (1 + 1e-9)
     short, long = sorted((float(before[-1]), float(after[-1])))
     h = max(min(h, *((short / 1.5, long / 2) if kind == "kink" else (long / 3,))), enough)

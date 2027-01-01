@@ -759,17 +759,17 @@ def test_a_group_without_enough_rows_is_told_from_one_that_does_not_exist():
 
 def test_every_condition_that_fails_is_named_with_what_the_table_has():
     """Two more rows would not help where the date also lies too close to the end."""
-    df = _births().iloc[:18]  # 1960 to 1977
-    why, notes = _refused(df, "its", targets=["births"], at=[("year", 1974, "a law")])
-    assert why == ("only 18 complete rows (need 20); only 4 rows from 1974 on (need 10)")
-    assert notes[-1] == f"no answer for births at year = 1974 (a law): {why}"
-    why, _ = _refused(df, "its", targets=["births"], at=[("year", 1968, "a law")])
-    assert why == ("only 18 complete rows (need 20); only 8 rows before 1968 (need 10)")
+    df = _births().iloc[:11]  # 1960 to 1970
+    why, notes = _refused(df, "its", targets=["births"], at=[("year", 1968, "a law")])
+    assert why == ("only 11 complete rows (need 12); only 3 rows from 1968 on (need 4)")
+    assert notes[-1] == f"no answer for births at year = 1968 (a law): {why}"
+    why, _ = _refused(df, "its", targets=["births"], at=[("year", 1962, "a law")])
+    assert why == ("only 11 complete rows (need 12); only 2 rows before 1962 (need 4)")
     longer = _births()
-    why, _ = _refused(longer, "its", targets=["births"], at=[("year", 2007, None)])
-    assert why == "only 4 rows from 2007 on (need 10)"
+    why, _ = _refused(longer, "its", targets=["births"], at=[("year", 2008, None)])
+    assert why == "only 3 rows from 2008 on (need 4)"
     why, _ = _refused(longer, "its", targets=["births"], at=[("year", 2030, None)])
-    assert why == "no rows from 2030 on (need 10)"
+    assert why == "no rows from 2030 on (need 4)"
     few = _people(n=36)
     why, _ = _refused(few, "rd", targets=["income"], at=[("score", 97, None)])
     assert re.fullmatch(r"only 36 complete rows \(need 40\); (only \d|no) rows? from score = 97 on "
@@ -850,11 +850,12 @@ def test_with_one_unit_p_has_a_floor():
 
 def test_a_run_says_which_named_questions_it_could_not_answer():
     """Without any restriction: one line if nothing at all can be said about the date."""
-    df = _births().iloc[:18].assign(deaths=lambda d: d.births.to_numpy()[::-1] + d.year % 3)
-    r = sweep(df, at=[("year", 1974, "a law")], search=False, replicas=99)
+    df = _births().iloc[:11].assign(deaths=lambda d: d.births.to_numpy()[::-1] + d.year % 3)
+    r = sweep(df, at=[("year", 1968, "a law")], search=False, replicas=99)
     told = [n for n in r.notes if n.startswith("no answer")]
-    assert told == ["no answer at year = 1974 (a law): only 18 complete rows (need 20); only 4 "
-                    "rows from 1974 on (need 10) (its); only 18 rows (need 50) (arrivals)"]
+    assert told == ["no answer at year = 1968 (a law): only 11 complete rows (need 12); only 3 "
+                    "rows from 1968 on (need 4) (its); only 11 rows (need 50); only 11 different "
+                    "values of year (need 15) (arrivals)"]
     assert r.remarks == told
     more = sweep(_births().assign(deaths=lambda d: d.births.to_numpy()[::-1]), search=False,
                  at=[("year", 1990, "a law")], replicas=99)
@@ -866,14 +867,14 @@ def test_the_command_line_says_what_it_could_not_answer(tmp_path):
 
     from natex.cli import app
 
-    _births().iloc[:18].to_csv(tmp_path / "births.csv", index=False)
+    _births().iloc[:11].to_csv(tmp_path / "births.csv", index=False)
     done = CliRunner().invoke(app, [
-        "sweep", str(tmp_path / "births.csv"), "--at", "year=1974=a law", "--outcome", "births",
+        "sweep", str(tmp_path / "births.csv"), "--at", "year=1968=a law", "--outcome", "births",
         "--out", str(tmp_path / "out")])
     said = " ".join(done.output.split())
     assert done.exit_code == 0, said
-    assert ("no answer for births at year = 1974 (a law): only 18 complete rows (need 20); only 4 "
-            "rows from 1974 on (need 10)") in said
+    assert ("no answer for births at year = 1968 (a law): only 11 complete rows (need 12); only 3 "
+            "rows from 1968 on (need 4)") in said
     done = CliRunner().invoke(app, ["sweep", str(tmp_path / "births.csv"), "--design", "rd",
                                     "--out", str(tmp_path / "out")])
     said = " ".join(done.output.split())

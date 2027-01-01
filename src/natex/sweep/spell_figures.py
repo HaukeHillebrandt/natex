@@ -158,24 +158,23 @@ def _of_counts(plt, table: ColumnTable, f: Finding):
     r, edges = table[t.running], f.evidence["edges"]
     width = np.diff(edges)[np.searchsorted(edges, c.at) - 1]  # of the periods in the course
     n, step = _rows_to_count(c.y), step_name(float(edges[1] - edges[0]), r)
+    what = f.evidence["arrivals"].named(table.rows_are)
     fig, (ax, side) = canvas(plt, f.headline, f"{_design(f)} · {int(round(n.sum())):,} "
-                             f"{table.rows_are}, counted per {step}")
+                             f"{what}, counted per {step}")
     _shaded(ax, r, f, c)
     near = _near(c, s)
     for m, color in ((~near, MUTED), (near & ~c.inside, SIDES[0]), (c.inside, SIDES[1])):
         ax.bar(c.at[m], n[m], width=0.82 * width[m], color=color, alpha=0.55, linewidth=0)
-    _implied(ax, c.at[near], _rows_to_count(_line(c, s, c.at[near])))
+    _implied(ax, c.at[near], _rows_to_count(_line(c, s, c.at[near]), f.evidence["spread"]))
     _legend(ax)
     format_axis(ax.xaxis, r, r.key)
-    format_axis(ax.yaxis, None, _measured(f"number of {table.rows_are} per {step}",
+    format_axis(ax.yaxis, None, _measured(f"number of {what} per {step}",
                                           season=f.evidence["season"]))
-    middle = np.array([c.at[c.inside].mean()])
-    level = float(_line(c, s, middle)[0])
     raincloud(side, [n[near & ~c.inside], n[c.inside]], labels=SIDE_BY_SIDE,
-              marks=[float(_rows_to_count(z)) for z in (level, level + s.estimate)],
+              marks=[float(_rows_to_count(z)) for z in (f.effect.left, f.effect.right)],
               bounds=(0, np.inf))
     same_scale(ax, side)
-    side.set_title(f"{capitalized(table.rows_are)} per {step}", loc="left", color=SOFT_INK)
+    side.set_title(f"{capitalized(what)} per {step}", loc="left", color=SOFT_INK)
     side.set_xlabel(f"one dot per {step}")
     format_axis(side.yaxis, None, "")
     return fig

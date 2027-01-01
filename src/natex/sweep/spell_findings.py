@@ -26,9 +26,9 @@ from natex.sweep.columns import ColumnTable, Variable, steps_at
 from natex.sweep.designs import (
     ROWS,
     Test,
+    arriving,
     borders,
     count_edges,
-    counts,
     periods_of,
     periods_out,
     without_season,
@@ -67,6 +67,7 @@ from natex.sweep.findings import (
     season_words,
     step_name,
     who,
+    in_averages,
 )
 from natex.sweep.local import ITSELF, HeldOut, drop_groups
 from natex.sweep.spells import (
@@ -492,23 +493,28 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
 
     def course(keep: np.ndarray | None, left_in: bool = False
                ) -> tuple[Course, np.ndarray, str | None]:
-        z, season = np.where(periods_out(edges, t), np.nan, counts(x, edges, keep)), None
+        z, what = arriving(r, edges, keep)
+        z, season = np.where(periods_out(edges, t), np.nan, z), None
         if not left_in:
             z, season = without_season(
                 r, edges, z, shape=np.stack([*(steps_at(middle, t.between) if t.between else []),
                                              inside.astype(float)]))
         return Course(edges[:-1] + np.diff(edges) / 2, z, np.ones(z.size), inside,
-                      counted(z.size).variance).part(there), z, season
+                      counted(z.size, what.lot).variance).part(there), z, season
 
     c, every, season = course(mine)
     seen = _seen(c, r, t)
     s = seen.size
     if not np.isfinite(s.estimate):
         raise ValueError("too few periods next to the spell")
-    e, scaled = _as_counted(s, counts(x, edges, mine)[inside],
-                            np.histogram(x if mine is None else x[mine], edges)[0][inside])
+    z, what = arriving(r, edges, mine)
+    e, scaled = _as_counted(s, z[inside], np.histogram(what.x, edges)[0][inside])
+    beside = (c.distance <= s.width) & ~c.inside
+    spread = float(np.mean((c.y - s.line[0] - s.line[1] * (c.at - c.at[c.inside][0]))[beside] ** 2))
+    e = in_averages(e, scaled**2 * spread, 0.0)
     rows, time, told = table.rows_are, when(r, t), _told(None, e)
-    of, checks, calm = rows if group is None else f"{rows} with {group}", list(seen.checks), None
+    all_, checks, calm = rows if group is None else f"{rows} with {group}", list(seen.checks), None
+    of = all_.replace(rows, what.named(rows), 1)
     if group is not None:
         rest = spell_size(course(~mine)[0], rho=0.0 if np.isnan(t.rho) else t.rho)
         other = Effect(rest.estimate, rest.se, rest.ci, rest.level - rest.estimate, rest.level)
@@ -522,9 +528,9 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     these = np.ones(x.size, dtype=bool) if mine is None else mine
     during = (x >= t.cutoff - 1e-9) & (x < t.end - 1e-9)
     usual = max((e.left / 2) ** 2 - 3 / 8, 0.0) * inside.sum() if e.left > 0 else 0.0
-    checks += [*_single_day(
+    checks += [*([] if what.days else _single_day(  # no day counts more than once
         r, known, these, during, np.searchsorted(edges, x, side="right"), lambda keep: _over(
-            (these & during & keep).sum() - usual, (these & during).sum() - usual), rows),
+            (these & during & keep).sum() - usual, (these & during).sum() - usual), rows)),
         *_not_only_a_season(r, seen, None if season is None else spell_size(
             course(mine, left_in=True)[0], width=s.width)), _size(s.ci)]
     step = step_name(float(edges[1] - edges[0]), r)
@@ -534,7 +540,8 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
         t, e, told, f"{seen_then} instead of {told.the_left} that {AROUND} implies{told.both}.",
         f"{seen_then}, and {AROUND} implies {told.left}", WHAT) + season_words(season)
     total = x.size if mine is None else int(mine.sum())
-    sentence += _left_out(total - t.rows if t.rows else 0, total, of,
+    sentence += what.why(all_, total)
+    sentence += _left_out(total - t.rows if t.rows else 0, total, all_,
                           f"the last {step} may not be complete")
     return Finding(
         t, e, checks, grade_of(checks, comparison=False),
@@ -544,7 +551,8 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
         f"{CAUSAL} nothing else was different at that time; there is no comparison group.",
         comparison=False,
         evidence=seen.evidence | {
-            "edges": edges, "counts": every, "season": season,
+            "edges": edges, "counts": every, "season": season, "arrivals": what,
+            "spread": spread,
             "placebo": scaled * seen.evidence["placebo"],
             "placebo_own": scaled * seen.evidence["placebo_own"],
             "widths": {m: scaled * w for m, w in seen.evidence["widths"].items()}})

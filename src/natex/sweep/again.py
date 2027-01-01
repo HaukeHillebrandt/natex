@@ -21,7 +21,9 @@ that ended, its first days or a level that takes its time to return, is no secon
 
 Two lockdowns are alike. Each of them is noise to the other one, so neither is clear, and nothing
 says where to look again; or a pair of bends seems to last. So where no change that ended is
-clear, the series is asked without the time of the best one (``hide_each_other``).
+clear, the series is asked without the time of the best one (``hide_each_other``). And where one
+long change is clear, it is asked whether things were as usual for a part of that time
+(``two_in_one``): from the first lockdown to the end of the second one most weeks are unusual.
 
 A question about several groups is answered by the group that breaks most clearly, and one about
 units that change together by the clearest set of them. Once that is known, the others are asked
@@ -43,6 +45,7 @@ AGAIN = ("rd", "within", "its", "did", "density", "arrivals")  # searched along 
 ROUNDS = 5  # so often the search goes on between the breaks it has found
 CLEARER = 6.0  # BIC points (20 times as likely) by which another place or shape must win
 MOST_SPELLS = 4  # of one series that hide each other; what happens more often is no event
+PERHAPS = 0.3  # p-value up to which one that is not clear may still be two that are
 APART = 3.5  # periods: two breaks that are nearer are not looked for, as no line fits in between
 Stretch = tuple[float, float]
 Rows = tuple[Stretch | None, tuple[Stretch, ...]]  # which count: ``between`` and ``outside``
@@ -130,6 +133,37 @@ def ended_again(tests: Sequence[Test], spells: Iterable[Test]) -> set[int]:
     return {i for i, t in enumerate(tests) if t.kind != SPELL and t.clear and any(
         o.clear or _odd(o, lasting.get(where(t), np.inf))
         for o in brief.get(where(t), ()))}
+
+
+def back_after_all(tests: Sequence[Test]) -> list[Test]:
+    """``tests``, where the series that are known to change were asked by themselves whether that
+    lasted.
+
+    Whether a series changes, and whether it was back afterwards, are two questions, and the second
+    one is only asked where the answer to the first one is yes. So its p-value is corrected among
+    those series (Yekutieli 2008), and not among the thousands in which nothing may have happened.
+    Otherwise a clear change that ended, but that missed the limit by a hair, is told as one that
+    lasts.
+
+    Its test is a strict one: a level that falls back quickly along a curve is no temporary change
+    for it. Where that describes the series better by far than any change that lasts, it is told
+    instead, with the p-value of the change."""
+    known: dict[tuple, Test] = {}  # the lasting change that describes the series best
+    for t in tests:
+        if t.kind != SPELL and t.design in AGAIN and t.clear:
+            key = t.design, series_of(t), rows_of(t)
+            known[key] = max(t, known.get(key, t), key=lambda o: o.gain)
+    some = [(i, known[key]) for i, t in enumerate(tests) if t.kind == SPELL
+            for key in [(t.design, series_of(t), rows_of(t))] if key in known]
+    out = list(tests)
+    for (i, lasting), q in zip(some, benjamini_hochberg(np.array(
+            [tests[i].p_value for i, _ in some]))):
+        t = tests[i]
+        if t.gain > lasting.gain and q < t.q_value:
+            out[i] = t = replace(t, q_value=float(q))
+        if not t.clear and t.gain > lasting.gain + CLEARER:
+            out[i] = replace(t, p_value=lasting.p_value, q_value=lasting.q_value)
+    return out
 
 
 def _odd(o: Test, lasting: float) -> bool:
@@ -383,6 +417,11 @@ def hide_each_other(
     for some in chains.values():
         while len(some) > 1 and not some[-1].p_value <= LEVEL:
             some.pop()
+    # the best one may also span them both
+    parts, halved = two_in_one([some[0] for some in chains.values() if len(some) == 1 and
+                                some[0].p_value <= PERHAPS], ask, opposite)
+    answers += halved
+    chains = {k: parts.get(id(some[0]), some) for k, some in chains.items()}
     chains = {k: some for k, some in chains.items() if len(some) > 1 or some[0] is not first[k]}
     # the last one was found without the others, and now they are asked for in the same way
     rest = [(k, i) for k, some in chains.items() for i in range(len(some) - 1)]
@@ -395,6 +434,58 @@ def hide_each_other(
         *(s for s in t.outside if t.cutoff < s[0] and s[1] < t.end)})))
         for k, at, v in zip(first, p, q) for t in chains.get(k, ())]
     return [t for t in out if t.clear], answers + out
+
+
+def two_in_one(
+    spells: Iterable[Test], ask: Ask, opposite: Callable[[Test, Test], bool],
+) -> tuple[dict[int, list[Test]], list[Test]]:
+    """Which of these clear changes that ended are two, with the usual level in between?
+
+    Some are known to leave out a stretch that was as usual. Of the others one half of the time is
+    left out, and the other half shows where a first change ends; without that one the series is
+    asked for the second. The two are told instead if each is clear without the other, if the
+    series was back in between for as long as the shorter one lasted, and if nothing sets that time
+    apart from the time around them both. Returns id of the long one -> its parts, and all answers
+    on the way there."""
+    answers: list[Test] = []
+
+    def reply(asked: list[tuple[Test, tuple[Stretch, ...]]], place: list[Stretch] | None = None
+              ) -> list[Test]:
+        """The best change that ended, without the rows of some more stretches (or that at one
+        ``place``)."""
+        jobs = [_about(t, (t.between, tuple(sorted({*(s for s in t.outside if s not in holes(t)),
+                                                    *out}))), only=(SPELL,)) for t, out in asked]
+        if place is not None:
+            jobs = [replace(j, at=a, end=z) for j, (a, z) in zip(jobs, place)]
+        found = [some[0] for some in (ask(jobs) if jobs else ())]
+        answers.extend(found)
+        return found
+
+    def holes(t: Test) -> list[Stretch]:
+        return [s for s in t.outside if t.cutoff < s[0] and s[1] < t.end]
+
+    def inside(t: Test, a: Test) -> bool:
+        step = t.gap[1] - t.gap[0]
+        return a.p_value <= LEVEL and t.cutoff - step <= a.cutoff and a.end <= t.end + step
+
+    spells = list(spells)
+    halves = [(t, (half,)) for t in spells if not holes(t) for m in [(t.cutoff + t.end) / 2]
+              for half in ((m, t.end), (t.cutoff, m))]
+    one = [(t, a) for (t, _), a in zip(halves, reply(halves)) if inside(t, a)]
+    one += [(t, replace(t, end=s[0])) for t in spells for s in holes(t)[:1]]
+    two = [(t, a, b) for (t, a), b in zip(one, reply([(t, _time_of([a])) for t, a in one]))
+           if inside(t, b) and _back_between(a, b)]
+    two = [(t, *sorted((again, b), key=lambda o: o.cutoff)) for (t, a, b), again in zip(
+        two, reply([(t, _time_of([b])) for t, _, b in two]))
+        if same_spell(a, again) and again.clear and b.clear and not opposite(again, b)]
+    usual = reply([(t, _time_of([a, b])) for t, a, b in two], [(a.end, b.cutoff) for _, a, b in two])
+    out: dict[int, list[Test]] = {}
+    for (t, a, b), between in zip(two, usual):
+        if not between.p_value <= LEVEL or opposite(between, a):
+            out.setdefault(id(t), [replace(x, outside=tuple(sorted({
+                *(s for s in t.outside if s not in holes(t)), *_time_of([y])})))
+                for x, y in ((a, b), (b, a))])
+    return out, answers
 
 
 def _time_of(spells: Iterable[Test]) -> tuple[Stretch, ...]:

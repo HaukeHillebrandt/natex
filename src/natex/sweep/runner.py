@@ -46,6 +46,7 @@ from natex.sweep.again import (
     CLEARER,
     ROUNDS,
     Known,
+    back_after_all,
     beyond,
     clearest,
     ended_again,
@@ -57,9 +58,10 @@ from natex.sweep.again import (
     rows_of,
     series_of,
     strays,
+    two_in_one,
 )
 from natex.sweep.amounts import told_once as amount_or_switch
-from natex.sweep.breaks import SHARP, bin_series
+from natex.sweep.breaks import AT_AN_END, SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, build_table
 from natex.sweep.corners import (
     TwoColumns,
@@ -153,7 +155,7 @@ from natex.sweep.spell_events import (
 )
 from natex.sweep.spells import SPELL, Course, pick_width
 from natex.sweep.trial import assign, perhaps_assigned
-from natex.words import any_of, capitalized
+from natex.words import all_of, any_of, capitalized
 
 # targets per unit of work, when not 12: groups get a cheap look first, and what an amount needs is
 # prepared once for all outcomes
@@ -1050,11 +1052,19 @@ def sweep(
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
                        lambda t: t.design if t.design in ("policy", "dose", "trial", "corner") else
                        "search" if t.design != "feast" else f"feast, {t.target in table}", level)
+    searched = back_after_all(searched)
     if fdr >= 1:  # every answer is wanted, also why there is none
         searched = [explained(table, t) for t in searched]
     notes += no_answers(table, [*named, *(
         t for t in searched if fdr >= 1 and (designs or t.design != "feast"))], targets, groups,
         designs)
+
+    late = [*dict.fromkeys(f"{t.target} for {t.group}" if t.group else t.target
+                           for t in searched if t.reason == AT_AN_END)]
+    if late:
+        notes.append(f"{all_of(late, 6)} {'changes' if len(late) == 1 else 'change'} within three "
+                     "periods of an end of the table: too close to say how, so look again once "
+                     "there are more periods")
 
     further: list[Test] = []
 
@@ -1107,6 +1117,8 @@ def sweep(
     ruled, signs = _with_q(ruled, _of_rules, level), _with_q(signs, lambda t: "natural", level)
     named = [explained(table, t) for t in _with_q(named, lambda t: "known", level)]
     hits += more
+    parts, more = two_in_one([t for t in hits if t.kind == SPELL], ask, opposite)
+    hits, further = [p for t in hits for p in parts.get(id(t), [t])], further + more
 
     # the same place was asked about in the groups without the rule: what they do there is no event of
     # the rule, but counts against it
@@ -1420,8 +1432,12 @@ def _examine_events(
             done.append(((e, t), result))
     findings = []
     for e in events:
-        mine = [f for (owner, _), f in done if owner is e and np.isfinite(f.effect.estimate)]
+        every = [f for (owner, _), f in done if owner is e]
+        mine = [f for f in every if np.isfinite(f.effect.estimate)]
         if not mine:
+            notes += [f"{t.target} clearly changes {_where(table[t.running], t)}, but there are too "
+                      f"few {table.rows_are} next to it to say by how much"
+                      for t in (f.test for f in every[:1]) if t.clear and t.target in table]
             continue
         mine.sort(key=lambda f: (GRADES.index(f.grade), f.test.p_value))
         switch = next((f for f in mine if f.test.clear and (

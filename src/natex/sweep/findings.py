@@ -45,11 +45,11 @@ from natex.sweep.designs import (
     Job,
     Test,
     _align,
+    arriving,
     borders,
     count_grid,
     count_of,
     count_tests,
-    counts,
     natural,
     part_of,
     periods_of,
@@ -1571,6 +1571,22 @@ def _in_one_step(level: float) -> float:
     return max(level, 0.0) / 2
 
 
+def in_averages(e: Effect, left: float, right: float) -> Effect:
+    """``e`` with its levels on the scale of ``counts`` at the average numbers of rows.
+
+    A level is an average of square roots, and its square is less than the average number: by a
+    quarter of the variance with which the periods scatter around it (``left``, ``right``). Where
+    the interval reaches towards no rows at all, there is less to scatter."""
+    def at(z: float, variance: float, seen: float) -> float:
+        part = min(1.0, count_of(z) / count_of(seen)) if count_of(seen) > 0 else 1.0
+        return float(np.sqrt(max(z, 0.0) ** 2 + variance * part))
+
+    level = at(e.left, left, e.left)
+    lo, hi = (at(e.left + q, right, e.right) - level for q in e.ci)
+    end = at(e.right, right, e.right)
+    return replace(e, left=level, right=end, estimate=end - level, ci=(lo, hi))
+
+
 def _in_rows(e: Effect, level: float) -> Effect:
     """Slopes of a count in rows per unit of time, near ``level`` on the scale of ``counts``."""
     each = _in_one_step(level)
@@ -1593,8 +1609,9 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     u = edges[:-1] - t.cutoff
     unit = table.repeated(r.key)
     unit = None if unit is None else unit[np.isfinite(r.values)]
+    c, what = arriving(r, edges, keep, unit)
     every, season = without_season(
-        r, edges, np.where(periods_out(edges, t), np.nan, counts(x, edges, keep, unit)),
+        r, edges, np.where(periods_out(edges, t), np.nan, c),
         shape=np.stack([*ends, (u >= -1e-9).astype(float) if t.kind == "jump" else
                         np.clip(u, 0, None)]))
     z = every[use]
@@ -1606,13 +1623,17 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
         *_abrupt(t, fit, fake, timed), _window(width.estimates, width.stable), _size(fit.ci),
     ]
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
+    u, near = center - t.cutoff, np.abs(center - t.cutoff) < fit.bandwidth
+    spread = tuple(float(np.mean((z - line[0] - line[1] * u)[near & side] ** 2))
+                   for line, side in zip(fit.lines, (u < 0, u >= 0)))
+    e = in_averages(e, *spread) if t.kind == "jump" and np.isfinite(spread).all() else e
     where = _where(r, t)
     rows = table.rows_are if unit is None else f"units ({table.panel.unit})"
-    of = rows if group is None else f"{rows} with {group}"
-    calm = None
+    all_ = rows if group is None else f"{rows} with {group}"
+    of, calm = all_.replace(rows, what.named(rows), 1), None
     if group is not None and timed and t.kind == "jump":  # do the others do the same?
         rest = local_fit(center, without_season(
-            r, edges, np.where(periods_out(edges, t), np.nan, counts(x, edges, ~keep, unit)),
+            r, edges, np.where(periods_out(edges, t), np.nan, arriving(r, edges, ~keep, unit)[0]),
             shape=np.stack([*ends, (u >= -1e-9).astype(float)]))[0][use],
             t.cutoff, t.kind, **series)
         size = _change(None, Effect(rest.estimate, rest.se, rest.ci, rest.left, rest.right))[0]
@@ -1643,8 +1664,9 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     sentence += season_words(season)
     first, last = t.between or EVERYWHERE
     known = x if keep is None else x[keep]
+    sentence += what.why(all_, known.size)
     beyond = known[(known < edges[0]) & (known >= first) | (known > edges[-1]) & (known <= last)]
-    sentence += _left_out(beyond.size, known.size, of, f"the last {step} may not be complete"
+    sentence += _left_out(beyond.size, known.size, all_, f"the last {step} may not be complete"
                           if timed else "they lie at the far ends")
     assumption = (
         f"{CAUSAL} nothing else changed for {who(table[group])} at that moment." if calm
@@ -1658,7 +1680,9 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
                    assumption, comparison=False,
                    evidence={"placebo": fake.effects, "placebo_own": fake.own,
                              "widths": width.estimates, "edges": edges, "counts": every,
-                             "season": season, "pace": (step * _in_one_step(fit.lines[0][0]), per),
+                             "season": season, "arrivals": what,
+                             "pace": (step * _in_one_step(fit.lines[0][0]), per),
+                             "spread": spread,
                              "lines": dict(left=fit.lines[0], right=fit.lines[1])})
 
 

@@ -11,6 +11,7 @@ import pytest
 from natex.data.parse import dates_to_decimal_years
 from natex.sweep.again import (
     CLEARER,
+    back_after_all,
     best_story,
     ended_again,
     hide_each_other,
@@ -158,11 +159,34 @@ def test_two_lockdowns_that_are_alike():
         assert f.effect.ci[0] < 9 * {"minutes": 1, "cost": 3}[f.test.target] < f.effect.ci[1]
 
 
-def test_bends_in_the_middle_of_two_lockdowns_are_none():
+@pytest.mark.parametrize("seed", [3, 4, 5])
+def test_bends_in_the_middle_of_two_lockdowns_are_none(seed):
     """A bend in each of them fits better than nothing, and both were clear. Without the time of
     the lockdowns nothing bends."""
-    told = _told(_swept(_twice(3, 9, 9), "its"))
-    assert [f.test.kind for f in told] == ["spell", "spell"]
+    told = _told(_swept(_twice(seed, 9, 9), "its"))
+    assert {f.test.kind for f in told} == {"spell"}
+    began = [f.test.cutoff for f in told]  # seed 3 has ten odd days in July as well, by chance
+    assert all(min(abs(x - c) for c in began) < 0.02 for x in (2020.205, 2021.027))
+
+
+@pytest.mark.parametrize("seed", [0, 3])
+@pytest.mark.parametrize("times", [[(50, 70)], [(50, 55), (62, 67)], [(45, 48), (54, 66)]])
+def test_one_long_change_is_no_two_and_two_short_ones_are_no_long_one(times, seed):
+    """From the first one to the end of the second most months are unusual. What decides is whether
+    the level was as usual in between, for as long as the shorter one lasted."""
+    e = np.random.default_rng(seed).normal(size=160)
+    for i in range(1, 160):
+        e[i] += 0.3 * e[i - 1]
+    y = e[40:]
+    for first, end in times:
+        y[first:end] += 5
+    told = _told(_swept(pd.DataFrame({
+        "month": pd.date_range("2010-01-01", periods=120, freq="MS"), "minutes": y}), "its"))
+    assert all(f.test.kind == "spell" for f in told)
+    got = sorted((round((f.test.cutoff - 2010) * 12), round((f.test.end - 2010) * 12))
+                 for f in told)
+    assert len(got) == len(times)
+    assert all(abs(a - b) <= 1 for one, two in zip(got, times) for a, b in zip(one, two))
 
 
 def test_three_months_with_more_rows():
@@ -274,6 +298,17 @@ def _answer(kind, cutoff, end=np.nan, *, gain=30.0, p=1e-4, target="cost"):
     return replace(t, kind=kind, cutoff=cutoff, end=end, gain=gain, p_value=p, q_value=p,
                    cutoff_ci=(cutoff - 0.04, cutoff + 0.04), gap=(cutoff - 0.04, cutoff),
                    reason=None)
+
+
+@pytest.mark.parametrize("gain, ended", [(37.0, True), (35.0, False)])
+def test_a_change_is_told_as_what_describes_it_better_by_far(gain, ended):
+    """A level that falls back along a curve is no clear temporary change, as a curve can do that.
+    The jump on the way up was clear, and so it was told as one that lasts."""
+    jump, brief = _answer("jump", 2020.2), _answer("spell", 2020.2, 2020.4, gain=gain, p=0.12)
+    other = replace(_answer("spell", 2015.0, 2015.2, target="minutes", p=0.5), q_value=0.9)
+    got = back_after_all([jump, brief, other])
+    assert got[0] == jump and got[2] == other  # nothing lasting is known about the other series
+    assert got[1].p_value == (jump.p_value if ended else 0.12) and got[1].clear is ended
 
 
 BRIEF = _answer("spell", 2020.2, 2020.4)
@@ -651,15 +686,13 @@ def _releases(seed=0, many=14, one_day=True, months=60):
     return pd.DataFrame({"released": when, "maker": maker, "size": rng.normal(10, 2, len(day))})
 
 
-@pytest.mark.parametrize("one_day, grade", [(True, "weak"), (False, "moderate")])
-def test_all_sizes_of_one_product_are_one_event(one_day, grade):
+@pytest.mark.parametrize("one_day", [True, False])
+def test_all_sizes_of_one_product_are_one_event(one_day):
     """16 rows about one model that came out on one day were told as a rush of models."""
     r = sweep(_releases(one_day=one_day), rng=np.random.default_rng(0), replicas=199)
-    f = next(f for f in r.findings if f.test.kind == "spell" and "maker = A" in f.headline)
-    assert "Apr 2020" in f.headline and f.grade == grade, f.headline
-    told = {c.name: c for c in f.checks}["no single day"]
-    assert told.passed is not one_day
-    assert ("14 of the" in told.detail and "carry one date, 2020-04-16" in told.detail) is one_day
+    told = [f.grade for f in r.findings if f.test.kind == "spell" and "maker = A" in f.headline
+            and "Apr 2020" in f.headline]
+    assert told == ([] if one_day else ["moderate"])
 
 
 def test_waves_of_a_survey_are_days_by_design():

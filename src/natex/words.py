@@ -97,6 +97,11 @@ def number_or_dash(x: object) -> str:
     return format_number(float(x)) if np.isfinite(x) else "\u2014"
 
 
+def all_of(names: list[str], most: int = 12) -> str:
+    """A, B, C and 3 more"""
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
 def any_of(names: list[str], most: int = 4) -> str:
     """A, B or C"""
     if len(names) > most:

@@ -65,6 +65,8 @@ RHO_GRID = (0.0, 0.3, 0.6, 0.8, 0.95)
 EDGE = 0.02  # how close to an edge the steep shapes bend, as a share of the range
 RHO_MARGIN = 30.0  # below this many positions the autocorrelation is rounded up, see below
 FEWEST = 10  # positions: with fewer, a jump and a slope look the same
+LAST = 3  # periods at an end of a series in which no jump can be told
+AT_AN_END = "it changes in the last three periods, or the first: too close to the end to say how"
 MAX_BINS = 120
 # S-shaped changes that count as smooth in the second look: the scale of a logistic curve in
 # shares of the rows (going from 10% to 90% takes 4.4 times as many)
@@ -311,6 +313,7 @@ class BreakScanner:
         counted: bool = False,
         at: float | None = None,
         most: int = 1,
+        known: tuple[bool, bool] = (False, False),
     ) -> None:
         """``per_df`` positions are needed for every degree of freedom of the background.
 
@@ -332,7 +335,9 @@ class BreakScanner:
 
         ``most`` = 2 allows for two breaks of one kind. A crisis has a beginning and an end, and
         next to the one no curve with a break at the other alone describes the data well: two
-        breaks hide each other from a search that can only imagine one."""
+        breaks hide each other from a search that can only imagine one.
+
+        ``known``: do the data begin, and end, at a break that is known?"""
         self.center = np.asarray(center, dtype=float)
         self.start = np.asarray(start, dtype=float)
         self.end = self.center if end is None else np.asarray(end, dtype=float)
@@ -356,19 +361,21 @@ class BreakScanner:
         if m < fewest:
             self.reason = f"only {m} distinct positions (need {fewest})"
             return
-        if min_side is None:
-            min_side = int(np.clip(0.03 * n, 10, 40))
+        before, after = ((min_side, min_side) if min_side is not None else
+                         rows_beside(self.count, serial, known))
         left = np.cumsum(self.count)[:-1]
         j = np.arange(1, m)
-        ok = (left >= min_side) & (n - left >= min_side) & (j >= min_bins) & (m - j >= min_bins)
+        ok = (left >= before) & (n - left >= after) & (j >= min_bins) & (m - j >= min_bins)
         if at is not None:
             ok &= j == np.searchsorted(self.start, at)
         self.position = j[ok]
         if self.position.size == 0:
-            self.reason = f"no cutoff leaves {min_side} rows and {min_bins} positions on both sides"
+            self.reason = (f"no cutoff leaves {max(before, after)} rows and {min_bins} positions on "
+                           "both sides")
             return
         gap = np.abs(np.subtract.outer(self.position, self.position)) < min_bins
-        self._close = gap | (np.abs(np.subtract.outer(left[ok], left[ok])) < min_side)
+        apart = rows_beside(self.count, serial, (True, True))[0] if min_side is None else min_side
+        self._close = gap | (np.abs(np.subtract.outer(left[ok], left[ok])) < apart)
         if self._close.all():
             self.most = 1  # no room for two
         lo, hi = self.center[0], self.center[-1]
@@ -768,7 +775,22 @@ class BreakScanner:
             best, at = best_of(bic1, 1)
             out[kind] = replace(self._result(kind, best, y, at[0], float(gains[0]), p, p_sharp),
                                 pair=pair)
+            if p <= 0.05 and self.serial and self._near_an_end(y, more) < bic1[0].min():
+                out[kind] = untestable(kind, AT_AN_END, int(self.n))
         return out
+
+    def _near_an_end(self, y: np.ndarray, more: float) -> float:
+        """How well a smooth curve describes a series with a jump so close to an end that nobody
+        can tell it from noise. To the search it looks like a bend or a jump a little earlier."""
+        places = np.r_[1: LAST + 1, self.m - LAST: self.m]
+        steps = (np.arange(self.m) >= places[:, None]).T * self.root_w[:, None]
+        ssr = np.full((len(self.models), 1), np.inf)
+        for i in np.flatnonzero(self._easy):
+            mod = self.models[i]
+            v = _lag(y, mod.rho)
+            jumps = _residualised(_lag(steps, mod.rho).T, mod.q, 1e-6) @ v
+            ssr[i] = (v**2).sum() - ((mod.q.T @ v) ** 2).sum() - (jumps**2).max() + more
+        return float(self._ic(ssr, (y**2).sum(axis=0) + more, 1, "bic").min())
 
     def size(
         self, ybar: np.ndarray, kind: str, rng: np.random.Generator, *,
@@ -932,6 +954,30 @@ def refined(t: BreakTest, x: np.ndarray, y: np.ndarray, start: np.ndarray, end: 
                    n_left=left, n_right=t.n - left)
 
 
+def rows_beside(
+    count: np.ndarray, serial: bool, known: tuple[bool, bool] = (False, False),
+) -> tuple[int, int]:
+    """How many rows a break needs before it and after it, with ``count`` of them at every position.
+
+    Where a series has one row per period, LAST + 1 of them are enough: as many periods as rows.
+    Not towards an end that is a ``known`` break, though. Where that one lies is not known to the
+    period, and what seems to change just beside it is the same change."""
+    usual = int(np.clip(0.03 * np.sum(count), 10, 40))
+    few = LAST + 1 if serial and np.max(count, initial=0) <= 1 else usual
+    return usual if known[0] else few, usual if known[1] else few
+
+
+def ends_known(between: tuple[float, float] | None) -> tuple[bool, bool]:
+    """Is there a known break at the beginning, and at the end, of the rows ``between`` two?"""
+    return (False, False) if between is None else (
+        bool(np.isfinite(between[0])), bool(np.isfinite(between[1])))
+
+
+def rows_of_series(x: np.ndarray, serial: bool) -> int:
+    """How many complete rows it takes to look for a break along ``x``."""
+    return 12 if serial and np.unique(x).size == np.size(x) else 20
+
+
 def untestable(kind: str, reason: str, n: int) -> BreakTest:
     nan = float("nan")
     return BreakTest(
@@ -964,9 +1010,10 @@ def scan_breaks(
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
     ok = np.isfinite(x) & np.isfinite(y)
-    if ok.sum() < 20:
-        return {k: untestable(k, f"only {int(ok.sum())} complete rows (need 20)", int(ok.sum()))
-                for k in kinds}
+    need = rows_of_series(x[ok], serial)
+    if ok.sum() < need:
+        return {k: untestable(k, f"only {int(ok.sum())} complete rows (need {need})",
+                              int(ok.sum())) for k in kinds}
     scanner, b = row_scanner(x[ok], serial=serial, kinds=kinds, max_bins=max_bins,
                              unit=None if unit is None else np.asarray(unit)[ok], at=at,
                              most=most)
@@ -977,16 +1024,18 @@ def row_scanner(
     x: np.ndarray, *, serial: bool = False, kinds: tuple[str, ...] = ("jump", "kink"),
     max_bins: int = MAX_BINS, unit: np.ndarray | None = None, at: float | None = None,
     few: bool = False, most: int = 1, split: tuple[float, ...] = (),
+    between: tuple[float, float] | None = None,
 ) -> tuple[BreakScanner, Bins]:
     """Scanner and bins for complete rows ``x``; reuse them for every outcome. ``few`` accepts
     five values, and two on one side of a break: there, a jump and a slope look the same.
-    ``split``: further places at which bins have to end."""
+    ``split``: further places at which bins have to end. ``between``: known breaks at both ends
+    of the rows, infinite where there is none."""
     b = bin_series(x, max_bins, split=split or at)
     cluster = None
     if unit is not None and not serial:
         cluster = (b.index, np.unique(unit, return_inverse=True)[1])
     scanner = BreakScanner(b.center, b.start, b.count, end=b.end, serial=serial, kinds=kinds,
                            cluster=cluster, index=b.index if unit is None else None, at=at,
-                           most=most,
+                           most=most, known=ends_known(between),
                            **({"min_bins": 2, "fewest": 5} if few else {}))
     return scanner, b

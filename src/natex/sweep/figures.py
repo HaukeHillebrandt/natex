@@ -92,8 +92,9 @@ DESIGN_NAMES = {
 }
 
 
-def _rows_to_count(z: np.ndarray) -> np.ndarray:
-    return np.maximum((np.asarray(z, dtype=float) / 2) ** 2 - 3 / 8, 0.0)
+def _rows_to_count(z: np.ndarray, spread: float = 0.0) -> np.ndarray:
+    """``spread``: the variance around ``z``, if it is an average of square roots."""
+    return np.maximum((np.maximum(z, 0.0) ** 2 + spread) / 4 - 3 / 8, 0.0)
 
 
 def _timed(f: Finding) -> bool:
@@ -795,7 +796,8 @@ def _draw_counts(plt, table, f: Finding):
     center, width = edges[:-1] + np.diff(edges) / 2, np.diff(edges)
     h, (first, last) = f.effect.bandwidth, t.between or EVERYWHERE
     step = step_name(float(edges[1] - edges[0]), r)
-    note = f"{_design(f)} · {int(round(np.nansum(n))):,} {table.rows_are}, counted per {step}"
+    what = f.evidence["arrivals"].named(table.rows_are)
+    note = f"{_design(f)} · {int(round(np.nansum(n))):,} {what}, counted per {step}"
     fig, (ax, side) = canvas(plt, f.headline, note)
     after = center >= c
     used = (np.abs(center - c) < h) & (center >= first) & (center <= last) & np.isfinite(n)
@@ -803,14 +805,13 @@ def _draw_counts(plt, table, f: Finding):
         ax.bar(center[m], n[m], width=0.82 * width[m], color=color, alpha=0.55, linewidth=0)
     left_x, right_x = (np.linspace(*q, 50) for q in (
         (max(c - h, edges[0], first), c), (c, min(c + h, edges[-1], last))))
-    left, right = _lines(f)
-    ax.plot(left_x, _rows_to_count(_on(left, left_x - c)), color=SIDES[0], linewidth=2.4)
-    ax.plot(right_x, _rows_to_count(_on(right, right_x - c)), color=SIDES[1], linewidth=2.4)
+    for x, line, spread, color in zip((left_x, right_x), _lines(f), f.evidence["spread"], SIDES):
+        ax.plot(x, _rows_to_count(_on(line, x - c), spread), color=color, linewidth=2.4)
     cut_line(ax, c, cut_words(r, t))
     not_used(ax, t.between, t.outside)
     ax.grid(True, axis="y")
     format_axis(ax.xaxis, r, r.key)
-    format_axis(ax.yaxis, None, _measured(f"number of {table.rows_are} per {step}",
+    format_axis(ax.yaxis, None, _measured(f"number of {what} per {step}",
                                           season=f.evidence["season"]))
     if t.kind == "jump":
         raincloud(side, [n[used & ~after], n[used & after]],

@@ -21,7 +21,6 @@ from natex.sweep.spells import (
     by_counting,
     counted,
     during,
-    lengths,
     of_rows,
     parts,
     placebo_spells,
@@ -52,12 +51,25 @@ def _ar(rng, m, rho):
 # ---------------------------------------------------------------------------------------
 
 
-def test_the_lengths_that_are_tried():
-    assert lengths(5) == [1, 2, 3, 4, 5]
-    assert lengths(30)[-1] <= 30 and len(lengths(30)) < 13
-    pairs = _scanner(80).pairs
-    assert (pairs[:, 1] - pairs[:, 0]).max() <= LONGEST * 80
-    assert pairs[:, 0].min() >= 4 and pairs[:, 1].max() <= 76  # something is left on both sides
+def test_the_spells_that_are_tried():
+    pairs = {(int(a), int(b)) for a, b in _scanner(80).pairs}
+    low, high = min(a for a, _ in pairs), max(b for _, b in pairs)
+    assert low >= 4 and high <= 76  # something is left on both sides
+    assert pairs == {(a, a + k) for k in range(2, int(LONGEST * 80) + 1)
+                     for a in range(low, high - k + 1)}  # every start with every length
+
+
+@pytest.mark.parametrize("length", [12, 30])
+def test_a_spell_is_found_wherever_it_begins(length):
+    """Values that hang together tell a spell from a wave by its two edges alone, so with a start
+    that is a few periods off a long spell would look like noise."""
+    scanner, t = _scanner(120), np.arange(120)
+    for start in range(30, 38):
+        y = np.random.default_rng(start).normal(size=120)
+        for i in range(1, 120):
+            y[i] = 0.5 * y[i - 1] + y[i]
+        found = scanner.locate(y + 7 * ((t >= start) & (t < start + length)))
+        assert abs(found[0] - start) <= 1 and abs(found[1] - start - length) <= 1, start
 
 
 def test_a_spell_is_found_with_both_of_its_ends():
@@ -561,7 +573,8 @@ def test_a_finding_about_an_average():
     assert f.effect.left == pytest.approx(20, abs=1.5)
     assert {c.name: c.passed for c in f.checks} == {
         "placebo dates": True, "window": True, "back afterwards": True, "not every year": True,
-        "held-out halves": True, "no single group": True, "mix of rows": True, "clear size": True}
+        "held-out halves": True, "no single group": True, "mix of rows": True, "no single day": True,
+        "clear size": True}
     assert grade_of(f.checks, comparison=False) == "moderate"  # never strong without a comparison
 
 
