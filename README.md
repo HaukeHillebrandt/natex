@@ -134,8 +134,10 @@ Nothing after the file name is required. `--rows` and `--about` are used in the 
 search), `--group "income < 20000"` looks only into these rows and compares them with the others, `--assigned arm` names a column that was drawn by lot or set by an experimenter (its
 effect on every other column is measured; no table shows that by itself), `--outcome` asks only about the outcomes you care about, `--ignore` leaves out ids and
 columns computed from others, and `--units state` reads a table with one column per state. CSV,
-TSV, Parquet and Excel files are read; dates, "$1,200", Yes/No and lists in a cell are
-understood. `natex sweep data/` searches every table in a folder. One that cannot be used is named
+TSV, Parquet, Excel (.xlsx) and Stata files are read, and .txt files with as many cells in one
+line as in the next; dates, "$1,200", Yes/No and lists in a cell are
+understood. `natex sweep data/` searches every table in a folder, except what natex wrote there, and
+says which files it left out. One that cannot be used is named
 in the report and stops nothing. `--ignore`, `--at` and `--assigned` count in the tables that have
 the column, and a table without the column of `--outcome` or `--group` is left out. For several
 tables with different settings, write a plan ([format](AGENTS.md#plan-files-for-natex-sweep)).

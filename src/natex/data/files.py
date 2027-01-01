@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import re
 import statistics
 import zipfile
 from pathlib import Path
@@ -19,10 +20,10 @@ HEAD = 50_000  # bytes at the start of a file that show how it is laid out
 
 
 def _head(path: Path) -> bytes:
-    if path.suffix == ".zip":
+    if path.suffix.lower() == ".zip":
         with zipfile.ZipFile(path) as archive, archive.open(archive.namelist()[0]) as f:
             return f.read(HEAD)
-    with (gzip.open if path.suffix == ".gz" else open)(path, "rb") as f:
+    with (gzip.open if path.suffix.lower() == ".gz" else open)(path, "rb") as f:
         return f.read(HEAD)
 
 
@@ -51,13 +52,37 @@ def _layout(head: str) -> dict:
     return layout
 
 
+def separator(path: Path) -> str:
+    """What separates the cells of a text file, or nothing if it is no table: notes and licences
+    have commas too, but not as many in every line. A space stands for columns with spaces in
+    between, which :func:`read_table` does not read."""
+    try:
+        head = _head(path)
+    except OSError:
+        return ""  # nobody asked for this file by name
+    wide = head[:2] in (b"\xff\xfe", b"\xfe\xff")
+    if b"\0" in head and not wide:
+        return ""
+    lines = [q for q in head.decode("utf-16" if wide else "latin-1", errors="ignore").splitlines()
+             if q.strip()][:-1 if len(head) == HEAD else None]
+    for sep in "\t|;, ":
+        rows = csv.reader([re.sub(r"\s+", " ", q.strip()) for q in lines] if sep == " " else lines,
+                          delimiter=sep, skipinitialspace=True)
+        sizes = [len(r) for r in rows]
+        size = statistics.mode(sizes) if sizes else 0
+        # R writes the names of the rows without a header, so a first line can be one cell short
+        if len(sizes) > 2 and size > 1 and sizes.count(size) >= 0.75 * len(sizes):
+            return sep
+    return ""
+
+
 def read_table(path: str | Path) -> pd.DataFrame:
     """Read a CSV or another text file with one row per line, also compressed (.gz, .zip), an
     Excel (.xlsx), a Stata (.dta) or a Parquet file; ValueError when it is none of these."""
     path = Path(path)
     other = {".parquet": pd.read_parquet, ".xlsx": pd.read_excel, ".dta": pd.read_stata}
-    if path.suffix in other:
-        return other[path.suffix](path)
+    if (kind := path.suffix.lower()) in other:
+        return other[kind](path)
     head = _head(path)
     wide = head[:2] in (b"\xff\xfe", b"\xfe\xff")  # Excel's "Unicode text"
     if b"\0" in head and not wide:

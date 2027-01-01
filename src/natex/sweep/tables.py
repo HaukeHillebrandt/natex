@@ -19,11 +19,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from natex.data.files import read_table
+from natex.data.files import read_table, separator
 from natex.data.parse import plain_columns
 from natex.data.shape import longer, stacked
 
 SUFFIXES = (".csv", ".tsv", ".csv.gz", ".tsv.gz", ".csv.zip", ".parquet", ".xlsx", ".dta")
+TEXTS = (".txt", ".tab", ".dat")  # a table if there are several cells in every line
+UNREAD = (".xls", ".xlsm", ".xlsb", ".ods", ".numbers", ".sav", ".por", ".sas7bdat", ".xpt", ".rds",
+          ".rda", ".rdata", ".feather", ".dbf", ".sqlite", ".json", ".jsonl", ".zip", ".gz")
 PLAN_KEYS = ("about", "rows", "units", "ignore", "at", "assigned", "running", "targets", "groups",
              "designs")
 
@@ -57,24 +60,57 @@ def _from_plan(path: Path) -> list[TableFile]:
     return out
 
 
-def find_tables(paths: Sequence[str | Path]) -> list[TableFile]:
-    """The tables behind ``paths``: files as they are, folders searched, plans followed."""
-    out: list[TableFile] = []
+def find_tables(paths: Sequence[str | Path], out: str | Path | None = None) -> list[TableFile]:
+    """The tables behind ``paths``: files as they are, folders searched, plans followed.
+
+    What natex wrote is none of them: ``out`` is the folder into which it writes now."""
+    tables: list[TableFile] = []
     for p in map(Path, paths):
         if p.is_dir():
-            found = sorted(q for q in p.rglob("*") if q.is_file() and q.name.endswith(SUFFIXES))
-            out += [TableFile(q, str(q.relative_to(p)) if q.parent != p else q.name)
-                    for q in found]
+            tables += [TableFile(q, str(q.relative_to(p))) for q in _sorted_out(p, out)[0]]
         elif not p.is_file():
             raise ValueError(f"no such file or folder: {p}")
-        elif p.suffix == ".json":
-            out += _from_plan(p)
+        elif p.suffix.lower() == ".json":
+            tables += _from_plan(p)
         else:
-            out.append(TableFile(p, p.name))
-    return out
+            tables.append(TableFile(p, p.name))
+    return tables
 
 
-_MORE = re.compile(r"\s*[<>=\u2264\u2265+]| within | is reported$")  # "town = Ash", "effort within model"
+def left_out(paths: Sequence[str | Path], out: str | Path | None = None) -> list[str]:
+    """What else in the folders among ``paths`` may be a table, and why it is not searched."""
+    return [q for p in map(Path, paths) if p.is_dir() for q in _sorted_out(p, out)[1]]
+
+
+def _sorted_out(folder: Path, out: str | Path | None) -> tuple[list[Path], list[str]]:
+    """(the tables in a folder, what may be one and is left out)"""
+    tables, left = [], {}
+    own = None if out is None else Path(out).resolve()
+    if own is not None and (own == folder.resolve() or own in folder.resolve().parents):
+        own = None  # the reports go to where the data are, or above them
+    for q in sorted(q for q in folder.rglob("*") if q.is_file()):
+        name, written = q.name.lower(), next((
+            d for d in reversed(q.parents) if d.is_relative_to(folder) and (
+                d.resolve() == own or _is_report(d))), None)
+        if written is not None:
+            why = "natex writes there" if written.resolve() == own else "written by natex"
+            left[f"{folder if written == folder else written.relative_to(folder)} ({why})"] = None
+        elif name.endswith(SUFFIXES) or name.endswith(TEXTS) and separator(q).strip(" "):
+            tables.append(q)
+        elif name.endswith(UNREAD):
+            left[str(q.relative_to(folder))] = None
+        elif name.endswith(TEXTS) and separator(q):
+            left[f"{q.relative_to(folder)} (spaces between the cells)"] = None
+    return tables, [*left]
+
+
+def _is_report(folder: Path) -> bool:
+    """Every table that was searched has a folder with these two."""
+    return all((folder / name).is_file() for name in ("findings.json", "tests.csv"))
+
+
+# "town = Ash", "effort within model"
+_MORE = re.compile(r"\s*[<>=\u2264\u2265+]| within | is reported$")
 
 
 def lacking(files: Sequence[TableFile], said: Mapping[str, Sequence[str]], units: str | None = None

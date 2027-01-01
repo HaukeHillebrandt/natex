@@ -47,7 +47,7 @@ from natex.survey import survey as run_survey
 from natex.sweep.report import write_report
 from natex.sweep.runner import WrongName
 from natex.sweep.runner import sweep as run_sweep
-from natex.sweep.tables import column_of, find_tables, lacking
+from natex.sweep.tables import column_of, find_tables, lacking, left_out
 from natex.validate.density import density_test
 from natex.validate.panel import (
     anticipation_test,
@@ -440,10 +440,13 @@ def sweep(
     """
     known = _parse_known_cutoffs(at)
     try:
-        files = find_tables(tables)
+        files, left = find_tables(tables, out), left_out(tables, out)
     except (OSError, ValueError) as exc:
         typer.echo(str(exc))
         raise typer.Exit(code=2) from None
+    if left:
+        typer.echo(f"left out: {', '.join(left[:12])}" + (
+            f" and {len(left) - 12} more" if len(left) > 12 else ""))
     if not files:
         typer.echo("no tables found")
         raise typer.Exit(code=2)
