@@ -303,6 +303,7 @@ def _as_climb(table: ColumnTable, f: Finding, s: Steps, a: int, b: int,
         then, behind = f"At the end it is {told.size}", "the time before implies"
     if both is not None:
         what += f" for {called(table[t.group])}"
+        then = f"From then on it is {told.size}"  # on average, and not on that day
         behind = f"all other {table.rows_are} imply"
         if (own[b] - own[a]) / e.estimate < 0.5:  # most of it is what the others did
             them, then_them = levels(rest)

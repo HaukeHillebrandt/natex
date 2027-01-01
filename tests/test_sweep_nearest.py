@@ -93,7 +93,8 @@ def test_a_climb_of_many_units_is_told_as_one():
     assert f.headline == ("A gradual rise in papers for maths between Jun 2024 and Nov 2024, "
                           "but not for the others")
     assert "for field = maths rises from " in f.sentence and "step by step" in f.sentence
-    assert "than all other rows imply" in f.sentence and "12 of 40 units (subfield)" in f.sentence
+    assert ". From then on it is " in f.sentence and "than all other rows imply" in f.sentence
+    assert "12 of 40 units (subfield)" in f.sentence
     assert f.grade == "moderate" and _check(f).passed is None and _check(f).needed
     lo, hi = f.effect.ci
     assert lo < 0.3 < hi  # all of it, and not what the middle of the climb leaves
