@@ -5,6 +5,9 @@ import pandas as pd
 import pytest
 
 from natex import sweep
+from natex.sweep.columns import build_table
+from natex.sweep.corners import two_columns
+from natex.sweep.designs import _axes, relations
 
 
 def _sweep(df, seed=0, **more):
@@ -69,3 +72,55 @@ def test_a_rule_with_two_conditions_is_told_at_one_edge_though_a_third_limit_exi
     assert len(with_rule) == 1 and _rule(with_rule[0])
     other = [f for f in told if f.test.running == "income" and f.test.cutoff > np.log10(30000)]
     assert len(other) == 1 and _rule(other[0]) is None
+
+
+# ---------------------------------------------------------------------------------------
+# a score that counts from the limit of each region
+# ---------------------------------------------------------------------------------------
+
+
+def _pupils(n=1500, seed=0, effect=4.0, limits=(50, 60, 70)):
+    rng = np.random.default_rng(seed)
+    k = rng.integers(0, len(limits), n)
+    score, needed = np.clip(np.round(rng.normal(60, 15, n)), 0, 100), np.array(limits)[k]
+    later = 40 + 0.15 * score + 2.0 * k + rng.normal(0, 4, n) + effect * (score >= needed)
+    return pd.DataFrame({"region": np.array(["north", "south", "east"])[k], "score": score,
+                         "needed": needed, "margin": score - needed, "admitted": np.where(
+        score >= needed, "yes", "no"), "age": rng.integers(20, 60, n), "later": later.round(1)})
+
+
+def _understood(df):
+    table = build_table(df)
+    rel = relations(table)
+    two = two_columns(table, rel)
+    return [r.words for r in two], rel, {v.key for v in _axes(table, rel)}
+
+
+def test_points_above_the_limit_do_not_hide_the_limit():
+    words, rel, axes = _understood(_pupils())
+    assert words == ["admitted is yes exactly where score reaches needed"]
+    assert "margin" not in axes and ("margin", "admitted") not in rel.rules
+    assert rel.linked("score", "margin") and rel.linked("needed", "margin")
+    words, rel, axes = _understood(_pupils().drop(columns="needed"))  # the region says what it is
+    assert words == ["admitted is yes exactly where score reaches a value that depends on region: "
+                     "70 for east, 50 for north and 60 for south"]
+    assert "margin" not in axes
+
+
+def test_a_margin_that_counts_from_nothing_in_the_table_stays_the_rule():
+    rng = np.random.default_rng(0)
+    margin = rng.normal(0, 12, 900).round(1)
+    df = pd.DataFrame({"margin": margin, "won": np.where(margin >= 0, "yes", "no"), "voters": (
+        rng.integers(2000, 90000, 900)), "age": rng.integers(30, 70, 900), "again": rng.normal(
+        size=900)})
+    words, rel, axes = _understood(df)
+    assert words == [] and rel.rules["margin", "won"] == [0.0] and "margin" in axes
+    words, rel, axes = _understood(_pupils()[["margin", "admitted", "age", "later"]])
+    assert words == [] and ("margin", "admitted") in rel.rules and "margin" in axes
+
+
+def test_a_limit_by_region_is_told_once_next_to_the_points_above_it():
+    (told,) = _told(_sweep(_pupils(seed=1), 1), "later", ("strong", "moderate", "weak"))
+    assert told.grade == "strong" and told.headline == "A jump in later where score reaches needed"
+    assert any("region = north" in a for a in told.also)  # the regions are its parts
+    assert _told(_sweep(_pupils(seed=1, effect=0.0), 1), "later") == []

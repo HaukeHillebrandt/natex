@@ -213,11 +213,27 @@ def _parts(table: ColumnTable, rel) -> _Parts:
                   None if panel is None else table.units[panel.unit])
 
 
-def _treatments(table: ColumnTable, rel) -> list[Variable]:
+def _centred(table: ColumnTable, rel) -> set[str]:
+    """Columns that count from a limit of each group and say by it who is above: the points above
+    what a region asks for. Take the right other column away from such a one and few values are
+    left. Whoever looks for the limits themselves finds them in two columns."""
+    values = {v.key: as_written(v) for v in table.of_kind("numeric")}
+    return {k for k in {a for a, b in rel.rules if a in values and table[b].kind == "binary"}
+            if any(_few_between(values[k], x, 2) for q, x in values.items() if q != k)}
+
+
+def _few_between(x: np.ndarray, z: np.ndarray, least: int = 1) -> bool:
+    """Do two columns differ by one of a few values, fewer than the first one has itself? They may
+    run in opposite directions: points above a limit, and points that are missing."""
+    return any(least <= np.unique(d[np.isfinite(d)]).size < np.unique(x[np.isfinite(x)]).size
+               for d in (np.round(x - z, 9), np.round(x + z, 9)))
+
+
+def _treatments(table: ColumnTable, rel, centred: set[str]) -> list[Variable]:
     """Yes/no columns that may follow a rule of two others: not those that already follow one
     column, or that were found to be another name for it. What was paid is no reason for having
     got it, so an amount explains nothing. Where only the amount is known, who gets any is asked."""
-    axes = {v.key for v in table.of_kind("time", "numeric")}
+    axes = {v.key for v in table.of_kind("time", "numeric")} - centred
     done = {b for a, b in (*rel.rules, *rel.same) if a in axes and not (
         table[b].kind == "binary" and amount_of(table[a].values, table[b].values))}
     out = []
@@ -881,17 +897,21 @@ def two_columns(table: ColumnTable, rel) -> list[TwoColumns]:
     p = _parts(table, rel)
     if not p.measured.any():
         return []
-    columns = _treatments(table, rel)
+    centred = _centred(table, rel)
+    columns = _treatments(table, rel, centred)
     k, m, g = len(p.axes), int(p.measured.sum()), len(p.places)
     tried = max(len(columns), 1) * (k * (k - 1) / 2 * 5 + 2 * m * g + (2 * k + g) ** 2)
     out = []
+    once_more: dict[str, TwoColumns] = {}
     for v in columns:
-        own = {v.source, *(a.source for a in _amounts(table, v.key))}
+        counts = [c for c in sorted(centred) if (c, v.key) in rel.rules]
+        own = {v.source, *(a.source for a in _amounts(table, v.key)), *(
+            table[c].source for c in counts)}
         if p.unit is None and _adopted(table, v, p):
             continue
         use = {"margin": _use_margin, "own": _use_own, "both": _use_conditions,
                "either": _use_conditions, "sum": _use_sum}
-        for search in (_margins, _own, _at_once, _sums):
+        for search in (_margins, _own) if counts else (_margins, _own, _at_once, _sums):
             found = [f for f in search(v.values, p, own) if f.log_chance + np.log(tried)
                      <= np.log(RARE)]
             rule = None
@@ -904,10 +924,19 @@ def two_columns(table: ColumnTable, rel) -> list[TwoColumns]:
                     break
             if rule is not None:
                 out.append(rule)
+                once_more.update((c, rule) for c in counts if _few_between(
+                    as_written(table[c]), table[rule.edges[0].running].values))
                 break
     out += _own_bends(table, rel, p)
     for rule in out:
         _note_down(table, rel, rule)
+    for c, rule in once_more.items():  # the same rule in one column: told once, with the limits
+        says = [b for a, b in rel.rules if a == c]
+        of = [k for k in (*rule.of, rule.edges[0].running) if k in table and (
+            table[k].kind != "binary")]
+        rel.same |= {(k, b) for k in of for b in (c, *says) if b != k}
+        for b in says:
+            del rel.rules[c, b]
     rel.two = out
     return out
 
