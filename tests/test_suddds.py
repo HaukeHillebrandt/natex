@@ -501,6 +501,38 @@ def test_a_few_units_go_by_their_own_names(treated, name):
     assert set(ds.df["unit"][top.mask]) == set(treated)
 
 
+def test_columns_that_say_nothing_are_no_cheap_name():
+    """Seven columns of four classes fit one state of 39 by chance: two classes cost less than
+    one of 39 names, as long as the choice of two columns out of seven was free."""
+    codes = np.random.default_rng(0).integers(0, 4, (7, 39))
+    ds = unit_panel(lambda u, y, rng: (u == 3) & (y >= 2012), n_units=39, periods=31,
+                    **{f"c{i}": c for i, c in enumerate(codes)})
+    alone, among = scan(ds, dims=["unit"]).discoveries[0], scan(ds).discoveries[0]
+    assert among.subset_values == alone.subset_values == {"unit": [3]}
+    assert among.llr == pytest.approx(alone.llr)
+
+
+def test_every_way_to_search_asks_the_same_price_for_a_name():
+    ds = unit_panel(lambda u, y, rng: rng.normal(size=u.size), n_units=60, periods=4,
+                    a=np.arange(60) % 3, b=np.arange(60) // 3 % 4, c=np.arange(60) // 12 % 2)
+    level = build_panel(ds).select([0, 1, 2])
+    for part, sets in ((level, 4096), (level, 0), (level.select([0, 1]), 0)):
+        P = int(part.profile_id.max()) + 1
+        C, B = np.random.default_rng(0).normal(size=P), np.ones(P)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(suddds, "_MAX_SETS", sets)  # 0: runs of ordered values
+            groups = suddds._Groups.lay_out(part, 1e9, level.m)
+        sums, rank = groups.sums(C, B)
+        for g in np.flatnonzero(sums[:, 1] > 0.0):
+            included = groups.state(int(g), rank, B).included
+            used = [inc for inc in included if not inc.all()]
+            sizes = sorted(np.log(inc.size - 1) for inc in used)
+            want = (sum(suddds._log_choose(inc.size, inc.sum()) for inc in used)
+                    + suddds._log_choose(3, len(used)) + sum(sizes[:-1]))
+            assert sums[g, 2] == pytest.approx(want)
+            assert suddds._naming_cost(included, level.m) == pytest.approx(want)
+
+
 @pytest.mark.parametrize(("periods", "missing"), [(2, 0.05), (2, 0.1), (3, 0.3)])
 def test_people_who_miss_a_wave_are_no_reason_to_name_everybody_else(periods, missing):
     """43 of 300 people start a benefit between two waves, and one row in ten is missing. The
