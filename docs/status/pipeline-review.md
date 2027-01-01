@@ -235,14 +235,16 @@ gave no number. A refusal did not say what was missing.
 - **Work without rows near the place.** A few hundred rows rarely tell a jump from a steep
   curve. One treated state in a short panel is found only if somebody names it.
 - **Tell what returns every year from the season.** Some countries cut the internet during school
-  exams, every summer. natex takes that for the season and says nothing.
+  exams, every summer. natex takes that for the season and says nothing. A price that rises by the
+  same amount every January is a trend with a season for it: it reported none of 12 made-up ones.
 - **Search two well-known designs.** Children born after a day in September start school a year
   later, every year anew. A case goes by lot to a strict or to a mild judge. Cutoffs that return
   every year, and people who decide about others, are not searched.
 
 ## Still open
 
-- A pile of rows at a limit that is no round number is only found once somebody names it.
+- A pile of rows at a limit that is no round number is only found once somebody names it. With a
+  limit at 10,347 natex says that rows pile up around 10,000, or just above it.
 - A slanted boundary across two variables is found at one spot; joining the spots would make it
   sharper. Rules that need more than two variables are found late or not at all.
 - Two groups that part slowly look much like two that part at one date. With a few hundred rows
@@ -252,6 +254,14 @@ gave no number. A refusal did not say what was missing.
 - A law that moves shares of one whole (the market shares of ten firms) is compared with nobody
   when natex finds the date, but still with the other shares when the law is a column.
 - If ten similar columns pile up at one round number, this counts as ten signs and not as one.
+- A change that takes weeks in a daily series is not always told as a slow one. Of 12 made-up
+  series that fell over 25 days, 8 were told as two bends and 4 as a drop on one day.
+- In a short series in which every value depends strongly on the last one, a date named beforehand
+  passes a little too often. With 20 periods and an autocorrelation of 0.95, p was at most 0.05 in
+  7% of 1,200 made-up series without an event, and at most 0.01 in 3%.
+- A column called only `years`, `months`, `weeks` or `days` counts as time when its values are few
+  or evenly spread, also where it holds ages or the length of a contract. Names such as `age` and
+  `years_worked` prevent that.
 - Three papers in `papers/` (the survey, the methods paper, the study of the reworded survey
   question) say that `natex discover` measured effects on rows that it had not searched. It took
   the same rows, then as now. Four others cite the KDD paper for SuDDDS, which is chapter 6 of the
