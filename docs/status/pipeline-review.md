@@ -156,6 +156,65 @@ natex finds 8 of 13 effects from the literature at the right place, among them a
 won by a hair (7.3 points in the next election; published 7.4) and deaths at the drinking age
 of 21 (4.6 per 100,000; published 4.5). See [benchmarks](../../benchmarks/README.md).
 
+## 287 tables that nobody had searched
+
+Tables made for teaching have an answer, and everybody knows which. Epoch AI publishes data about
+artificial intelligence: models, chips, data centres, jobs, papers. natex went through 287 of these
+tables several times and was told nothing. Each time its finds were held against the documentation
+of the data, and every kind of false find became a rule. (Four more files stayed unread. They hold
+the ChatGPT use of a survey panel, and their page lets no AI take them in without permission.)
+
+| Pass | Questions | Strong | Moderate | Weak |
+|---|---|---|---|---|
+| first | 351,245 | 33 | 134 | 709 |
+| second | 255,421 | 6 | 88 | 479 |
+| last | 235,729 | 2 | 22 | 552 |
+
+Sixty-six strong and moderate finds of the later passes went to two checkers, one after the other.
+They had the table, its documentation and the task to refute the find.
+
+| What the second checker concluded | Finds |
+|---|---|
+| The table changed and not the world: another source, a list that was filled in, a new minimum size | 23 |
+| Something changed, but not what natex said, or not then | 20 |
+| Chance, or gone with a small change of the method | 9 |
+| The column is computed, so the break follows from a rule | 5 |
+| Real, and the cause is open | 3 |
+| Real, and a cause is likely | 6 |
+
+So a break that natex calls strong or moderate in such tables is a lead and not a result. What the
+search is good for is the other direction: 287 tables shrink to 24 places that a person can look up
+in an afternoon. Six events among them have a likely cause, and natex found them without a hint:
+mathematics papers since AI tools help with the proofs, the biology and the economics papers of the
+first lockdown, the day from which medical journals printed registered trials only, the quarter in
+which low-paid work vanished from the average of US productivity, and thirteen days on which Iran
+cut its mobile networks.
+
+Most sharp changes in these tables come from how they were made. Rows of a dashboard are cells and
+no events, so "more rows from June on" means that somebody added cities. A source changes, a minimum
+size for being listed is raised, older rows are filled in later. A category called "unknown" tells
+what was looked up. Totals never fall, so their chance never cancels out. A group that changes its
+members looks like a group that changes. A number that is only carried on from one month to the next
+looks like many measurements, and one advert more like a doubling. Each of these is now recognised,
+or keeps a finding from being graded strong.
+
+A list also exaggerates. Where the same rows stand in a larger table, a jump of China's share in the
+list of large models was six times that of the others, and in the full list two to four times: the
+typical model had grown past the size from which the list takes it. natex cannot hold two tables
+against each other yet.
+
+Real series also do what made-up ones did not. They change twice, and each change hides the other
+one. They change for a while and return: a lockdown was told as something that lasted. They have
+one month that is ten times as high as any other. And several states adopt the same law at
+different times, so a later group was held against an earlier one. The search now asks for two
+breaks, for temporary changes, and once more for what is left.
+
+Seventy questions were also fixed before anybody looked at an outcome, each with a date, a group
+and a reason, and natex was asked them by name; 59 could be answered. That showed other faults than
+the blind search. Headlines claimed "a jump" where p was 1. An interval rested on a single month and
+was four times too narrow. "Remains without any one group" passed because the one that mattered
+gave no number. A refusal did not say what was missing.
+
 ## What it cannot do
 
 - **Say why.** Most sharp patterns in real tables come from how the data were made: a
