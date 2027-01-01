@@ -30,7 +30,7 @@ from natex.survey.registry import DeclaredInputs
 from natex.survey.runner import _spelled_out, survey
 from natex.sweep.columns import build_table
 from natex.sweep.cuts import named_cut
-from natex.sweep.designs import relations
+from natex.sweep.designs import plan, relations
 from natex.sweep.runner import _cutoffs
 from survey_helpers import run_family
 
@@ -987,6 +987,59 @@ def test_year_and_month_columns_join_to_one_clock():
     apart = pd.DataFrame({"birth_year": years, "sale_month": first, "month": first * 1.5})
     dated = pd.DataFrame({"sold": when, "year": years, "month": first})
     for df in (apart, dated):
+        assert not [c for c in typed_frame(df)[0] if " + " in c]
+
+
+@pytest.mark.parametrize("year, week, count", [
+    ("YEAR", "WEEK", "iso"), ("epiyear", "epiweek", "mmwr"), ("MMWR Year", "MMWR Week", "mmwr"),
+    ("iso_year", "iso_week", "iso"), ("year", "week_number", "plain"), ("year", "weeknum", "zero"),
+    ("sale_year", "sale_week", "iso"), ("yr", "wk", "mmwr"), ("Year", "Week of year", "plain")])
+def test_year_and_week_columns_join_to_one_clock(year, week, count):
+    """Flu, deaths and sales per week. Each count of weeks has its own years with a week 53."""
+    day = pd.Series(pd.date_range("2013-01-01", "2016-12-31"))
+    if count == "iso":
+        y, w = day.dt.isocalendar().year, day.dt.isocalendar().week
+    elif count == "mmwr":  # Sunday to Saturday, and the year is that of the Wednesday
+        middle = day + pd.to_timedelta(3 - (day.dt.weekday + 1) % 7, unit="D")
+        y, w = middle.dt.year, (middle.dt.dayofyear - 1) // 7 + 1
+    else:
+        y = day.dt.year
+        w = (day.dt.dayofyear - 1) // 7 + 1 if count == "plain" else day.dt.strftime("%W").astype(int)
+    df = pd.DataFrame({year: y.astype(int), week: w.astype(int)}).drop_duplicates(ignore_index=True)
+    first = day[~pd.DataFrame({"y": y, "w": w}).duplicated()]
+    out, read_as = typed_frame(df.assign(ili=np.arange(len(df)) % 7 + 0.5))
+    got = out[f"{year} + {week}"]
+    assert read_as[f"{year} + {week}"] == "date" and got.is_monotonic_increasing and got.is_unique
+    off = got.to_numpy()[1:] - dates_to_decimal_years(first)[1:]  # the first week began in 2012
+    assert np.abs(off).max() < 1e-9
+    table = build_table(df.assign(ili=np.random.default_rng(0).normal(size=len(df))))
+    assert table.series == f"{year} + {week}" and table.panel is None
+
+
+@pytest.mark.parametrize("part, every, periods", [
+    ("month", "MS", 144), ("month", "ME", 60), ("quarter", "QS", 60), ("week", "W-MON", 400)])
+def test_a_series_with_its_date_in_two_columns_is_one_series(part, every, periods):
+    """January comes back every year, as a country does. That made 12 units of a single series."""
+    when = pd.Series(pd.date_range("2008-01-01", periods=periods, freq=every))
+    week = when.dt.isocalendar()
+    of = {"month": when.dt.month, "quarter": when.dt.quarter, "week": week.week.astype(int)}[part]
+    df = pd.DataFrame({"year": week.year.astype(int) if part == "week" else when.dt.year, part: of,
+                       "accidents": np.random.default_rng(1).normal(100, 3, periods)})
+    table = build_table(df)
+    assert table.panel is None and table.series == f"year + {part}"
+    assert {t for j in plan(table) for t in j.targets} == {"accidents"}  # and not the month
+    both = pd.concat([df.assign(town=t) for t in ("Ash", "Elm", "Oak")], ignore_index=True)
+    panel = build_table(both).panel
+    assert (panel.unit, panel.time, panel.n_units) == ("town", f"year + {part}", 3)
+
+
+def test_weeks_that_are_no_weeks_of_the_year_are_not_joined():
+    """17 weeks of a football season begin in autumn, and the weeks of a treatment anywhere."""
+    season = pd.DataFrame({"year": np.repeat(range(2010, 2020), 17), "week": np.tile(range(1, 18), 10)})
+    day = pd.Series(pd.date_range("2013-01-07", periods=150, freq="7D"))
+    dated = pd.DataFrame({"start": day, "year": day.dt.year, "week": day.dt.isocalendar().week})
+    other = pd.DataFrame({"birth_year": day.dt.year, "week": day.dt.isocalendar().week.astype(int)})
+    for df in (season, dated, other):
         assert not [c for c in typed_frame(df)[0] if " + " in c]
 
 

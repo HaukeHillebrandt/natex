@@ -89,7 +89,8 @@ table, run with `uv run natex sweep plan.json`. Only `file` is required.
   command line). No table shows this. Their effect on every other column is then measured as in
   an experiment, so name only what really was assigned: people who chose a course are no trial.
 - `units`: for tables with one column per state, firm or person: what the columns are
-  (`"units": "state"`). Tables with one column per year are recognised without it.
+  (`"units": "state"`). Tables with one column per year, month, week or day are recognised
+  without it.
 - `targets`: the outcomes, when they are known (`--outcome` on the command line). Fewer
   questions are asked then, so weaker effects can be seen.
 - `groups`: look only into these rows and compare them with the others (`--group` on the command

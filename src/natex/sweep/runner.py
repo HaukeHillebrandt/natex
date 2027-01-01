@@ -46,7 +46,7 @@ from natex.data.parse import (
     without_codes,
 )
 from natex.data.records import nobody_knows
-from natex.data.shape import longer, stacked
+from natex.data.shape import by_quantity, longer, stacked
 from natex.jsonutil import jsonable
 from natex.sweep.again import (
     AGAIN,
@@ -994,11 +994,20 @@ def sweep(
     and ``rules`` (columns that follow a cutoff rule).
     """
     rng = np.random.default_rng(0) if rng is None else rng
-    turned, read = None, []
+    turned: list[str | None] = []
+    read: list[str] = []
     if not isinstance(df, ColumnTable):
         df, read = without_codes(plain_columns(df))
         read = [*df.attrs.get("notes", []), *read]  # the first ones are from the reader of the file
-        df, turned = longer(df) if units is None else (stacked(df, units), None)
+        before = set(df.columns)
+        if units is not None:
+            df = stacked(df, units)
+        else:
+            df, by_date = longer(df)
+            df, by_kind = by_quantity(df, [*(running or ()), *(targets or ()), *(groups or ()),
+                                           *assigned, *(a[0] for a in at or ())], ignore)
+            turned = [by_date, by_kind]
+        ignore = [c for c in ignore if c in df or c not in before]  # the yearly mean has gone by now
     workers = max(1, min(int(workers), os.cpu_count() or 1))
     table = df if isinstance(df, ColumnTable) else build_table(
         df, ignore=list(ignore), rows=rows,
@@ -1024,7 +1033,7 @@ def sweep(
     jobs = plan(table, running=running, fitting=running is not None, **limits) if search else []
     asked = [replace(j, named=True) for j in plan(table, at=known, fitting=True, **limits)] \
         if known else []
-    notes = [*([turned] if turned else []), *read, *lots, *table.notes]
+    notes = [*filter(None, turned), *read, *lots, *table.notes]
     if not assigned:
         notes += [f"if {c} was assigned, by lot or by an experimenter, say so with --assigned "
                   f"{shlex.quote(c)}: its effect on every other column is then measured directly"
