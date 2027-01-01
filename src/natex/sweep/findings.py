@@ -93,7 +93,17 @@ from natex.sweep.local import (
 )
 from natex.sweep.spells import SPELL, during
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
-from natex.words import MINUS, any_of, apart, capitalized, format_number, one_of, value_text
+from natex.words import (
+    MINUS,
+    any_of,
+    apart,
+    are_many,
+    capitalized,
+    format_number,
+    name_first,
+    one_of,
+    value_text,
+)
 
 GRADES = ("strong", "moderate", "weak")
 NONE = "none"  # what is printed in place of a grade when the answer is no
@@ -2195,10 +2205,12 @@ def _missing(v: Variable, c: Contrast) -> Check:
 
 
 def policy_words(v: Variable) -> tuple[str, str]:
-    """(name, verb): "indoor ban", "switches on". A limit that moves: "minage", "rises"."""
-    if v.key in (f"{v.source} rises", f"{v.source} falls"):
-        return v.source, v.key.removeprefix(f"{v.source} ")
-    return (v.level or v.key, "ends") if v.transform == "ended" else (v.key, "switches on")
+    """(name, verb): "indoor ban", "switches on". A limit that moves: "minage", "rises". More than
+    one thing: "sanctions", "switch on"."""
+    what, verb = (v.source, v.key.removeprefix(f"{v.source} ")) if v.key in (
+        f"{v.source} rises", f"{v.source} falls") else (
+        v.level or v.key, "ends") if v.transform == "ended" else (v.key, "switches on")
+    return what, {"switches on": "switch on"}.get(verb, verb[:-1]) if are_many(what) else verb
 
 
 def settings(v: Variable, other: str = "") -> tuple[str, str]:
@@ -2324,12 +2336,13 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         to = _until(r, times, float(end[-1]))
         span = f"for a while, first in {first}" if not same or end[0] != end[-1] else (
             f"in {first}" if to == first else f"from {first} to {to}")
-        when = f"while {what} is {state}"
+        state = f"{'are' if are_many(what) else 'is'} {state}"
+        when = f"while {what} {state}"
         then = "During these times" if often else "During that time"
-        where = f"is {state} in {e.n_treated} of {n} units ({t.unit}) {times_of_it or span}"
+        where = f"{state} in {e.n_treated} of {n} units ({t.unit}) {times_of_it or span}"
     if e.repeated and (e.repeated < e.n_treated or "different" in times_of_it):
         where += f", and more than once in {e.repeated} of them"
-    average, where = _average(v, rows), f"{capitalized(what)} {where}."
+    average, where = _average(v, rows), f"{name_first(what)} {where}."
     headline = _title(t, f"A {way} in {_the(v, rows)} {when}", f"change in {_the(v, rows)} {when}")
     levels = f"{average} there is {told.right}, and the units without {others} imply {told.left}"
     much = (f"{average} is {told.size} there {than(told.size)} the units without {others} imply"

@@ -2097,6 +2097,9 @@ def _why_there(table: ColumnTable, rel: Relations, e: Event, pile: bool = False)
     if rule:
         bends = len(_bending(table, rel, e)) == len(e.rule)
         one = len(rule) == 1
+        if all(table[k].transform == "reported" for k in rule):
+            return (f"the rows that report {' and '.join(table[k].source for k in rule[:3])} begin "
+                    "or end exactly there")
         return " and ".join(rule[:3]) + (
             (" changes its slope" if one else " change their slope") if bends else
             (" switches" if one else " switch")) + " exactly there"

@@ -293,7 +293,8 @@ one. Counted in cases every country leaves the path of the others, in percent no
 are taken where the units of a panel move alike in percent, and not where they move alike in units of
 the table: the better scale leaves less over once every unit and every period has a level of its own
 (the likelihood of Box and Cox 1964). If one value in ten or fewer is zero, it counts as half of the
-smallest other value, and a note says so.
+smallest other value, and a note says so. A column whose cells end in a percent sign stays as it is:
+its changes are told in percentage points.
 
 **What is not asked.** Tables prepared for a regression repeat themselves, and every copy would
 ask every question again: a war is a jump in time, so it is a jump along the square of time too.

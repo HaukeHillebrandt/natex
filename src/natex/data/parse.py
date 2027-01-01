@@ -192,7 +192,8 @@ def plain_columns(df: pd.DataFrame) -> pd.DataFrame:
         df = pd.concat([pd.DataFrame(index), df.reset_index(drop=True)], axis=1)
     names: dict[str, None] = {}
     for c in df.columns:
-        base = name = " ".join(map(str, c)) if isinstance(c, tuple) else str(c)
+        base = " ".join(map(str, c)) if isinstance(c, tuple) else str(c)
+        base = name = re.sub(r"\s*[\r\n]+\s*", " ", base)  # a break would tear headlines apart
         again = 0
         while name in names:
             again += 1

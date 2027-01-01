@@ -158,7 +158,7 @@ def test_a_rule_that_applies_twice_is_examined():
     assert (f.test.group, f.test.target, f.grade) == ("lockdown", "trade", "strong")
     assert f.effect.ci[0] < -4.0 < f.effect.ci[1] and f.effect.ci[1] < -2.5
     assert f.headline == "A fall in trade while lockdown is in force"
-    assert ("Lockdown is in force in 6 of 14 units (region) from Jan 2019 to Feb 2019 and from "
+    assert ("“lockdown” is in force in 6 of 14 units (region) from Jan 2019 to Feb 2019 and from "
             "Aug 2019 to Nov 2019.") in f.sentence
     back = next(c for c in f.checks if c.name == "back after each end")
     assert back.passed and not any("no before and after" in s for s in (f.sentence, *r.notes))

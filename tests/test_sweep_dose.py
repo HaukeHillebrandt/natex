@@ -483,7 +483,7 @@ def test_a_column_is_told_once_in_the_version_that_says_more():
     switch = _sweep(_ages(switch=-4.0), designs=["dose", "policy"])
     assert [(f.test.design, f.test.group) for f in switch.found] == [("policy", "minage rises")]
     assert switch.found[0].headline == "A fall in deaths once minage rises"
-    assert switch.found[0].sentence.startswith("Minage rises in ")
+    assert switch.found[0].sentence.startswith("“minage” rises in ")
 
 
 def test_the_answer_of_no_is_told_once_too():
@@ -709,9 +709,11 @@ def test_a_step_that_all_take_together_is_said_to_end_the_comparison():
     says comes from the years before."""
     d = _wages(units=40, movers=18, seed=3)
     d.loc[d["year"] >= 2002, "minwage"] += 1
-    said = "After 2001 no state was left that had kept its minwage, so what came later is not used."
-    assert said in _told(d)[0].sentence
-    assert "was left that had kept" not in _told(_wages(seed=3))[0].sentence
+    told = _told(d)[0].sentence
+    assert "Until 2001, 18 of 40 states had changed minwage, the first in " in told
+    assert told.endswith("The other 22 followed in 2002, so what came later can be compared with "
+                         "nobody and is not used.")
+    assert "followed in" not in _told(_wages(seed=3))[0].sentence
 
 
 def test_a_unit_without_a_name_is_called_a_unit():

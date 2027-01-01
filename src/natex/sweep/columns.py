@@ -552,13 +552,15 @@ def _follow(v: Variable, unit: np.ndarray, t: np.ndarray, flag: np.ndarray | Non
     return replace(v, values=values)
 
 
-def _top(name: str, v: np.ndarray) -> float | None:
+def _top(name: str, v: np.ndarray, signs: bool = False) -> float | None:
     """The largest value that a column can hold because it is a share or a percentage of something.
-    The smallest is 0. The growth of a price in percent has no such limits, a share price neither."""
+    The smallest is 0. The growth of a price in percent has no such limits, a share price neither.
+    ``signs``: its cells say "13.8%"."""
     words = name_words(name)
-    if v.min() < 0 or v.max() > 100 or words & NO_SHARE or not words & (PERCENT | SHARE):
+    if v.min() < 0 or v.max() > 100 or words & NO_SHARE or not (
+            signs or words & (PERCENT | SHARE)):
         return None
-    return 1.0 if v.max() <= 1 and not words & PERCENT else 100.0
+    return 1.0 if v.max() <= 1 and not signs and not words & PERCENT else 100.0
 
 
 def _base(name: str, v: np.ndarray) -> float | None:
@@ -1228,12 +1230,15 @@ def build_table(
                 dated = v.min() >= 1500 and v.max() < 2300 and np.any(v % 1)  # 2005.083
                 add(Variable(name, name, "time", number, "date" if dated else "identity"))
                 continue
-            if _wants_log(v):
+            signs = not pd.api.types.is_numeric_dtype(s) and bool(
+                values.astype(str).str.strip().str.endswith("%").mean() > 0.9)
+            top = _top(name, v, signs)
+            if _wants_log(v) and not (signs and top == 100):  # from 5.7% to 3.4% are points
                 with np.errstate(divide="ignore", invalid="ignore"):
                     add(Variable(name, name, "numeric", np.log10(number), "log10",
-                                 top=_top(name, v)))
+                                 top=top))
             else:
-                add(Variable(name, name, "numeric", number, "identity", top=_top(name, v),
+                add(Variable(name, name, "numeric", number, "identity", top=top,
                              base=_base(name, v)))
             continue
 
