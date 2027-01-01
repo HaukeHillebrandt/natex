@@ -13,7 +13,7 @@ import re
 import numpy as np
 import pandas as pd
 
-from natex.data.parse import parse_dates
+from natex.data.parse import dates_to_decimal_years, parse_dates
 from natex.words import all_of
 
 LINES = re.compile(
@@ -45,7 +45,7 @@ def without_drawn(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
             continue
         if dates is None:
             dates = {k: when for k in plain if k not in numbers and df[k].nunique() > POINTS
-                     and (when := parse_dates(df[k])) is not None}
+                     and (when := _years(df[k])) is not None}
         if c in dates:
             continue
         rows = {k: (name == k).fillna(False).to_numpy(dtype=bool) for k in kinds}
@@ -65,6 +65,13 @@ def without_drawn(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
             notes.append(f"{n:,} {'row is' if n == 1 else 'rows are'} about something that was only "
                          f"planned or expected: {c} = {all_of(late, 5)}")
     return df, notes
+
+
+def _years(s: pd.Series) -> np.ndarray | None:
+    """A column of dates in years, whether its cells are texts or real dates."""
+    if not pd.api.types.is_datetime64_any_dtype(s):
+        return parse_dates(s)
+    return dates_to_decimal_years(s if s.dt.tz is None else s.dt.tz_localize(None))
 
 
 def _left_over(columns: dict, measured: set, rows: np.ndarray, degree: int) -> float:

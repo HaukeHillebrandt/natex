@@ -93,3 +93,16 @@ def test_row_numbers_are_no_line():
 def test_a_name_with_underscores_is_read_as_words():
     rest, _ = _without(_chart(0, names=("power_trendline", "upper_bound")))
     assert set(rest.Series) == {"Observed"}
+
+
+@pytest.mark.parametrize("as_kept", [
+    lambda d: d, lambda d: d.tz_localize("UTC"), lambda d: d.to_period("W"), lambda d: d.date,
+    lambda d: d - d[0], lambda d: d.strftime("%d %b %Y")])
+def test_dates_may_be_of_any_kind(as_kept):
+    """A CSV file has texts where a data frame has real dates, periods or lengths of time."""
+    days = pd.date_range("2020-01-06", periods=40, freq="W-MON")
+    y = np.r_[3 + 1.7 * np.arange(40), np.random.default_rng(0).normal(0, 5, 80)]
+    df = pd.DataFrame({"kind": np.repeat(["Trend", "a", "b"], 40), "y": y,
+                       "day": pd.concat([pd.Series(as_kept(days))] * 3, ignore_index=True)})
+    r = sweep(df, rng=np.random.default_rng(0), designs=["its"], replicas=99)
+    assert r.table.n == 80 and any("points of drawn lines" in n for n in r.notes)
