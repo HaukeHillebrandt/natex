@@ -21,14 +21,18 @@ import numpy as np
 from natex.report.page import write_page
 from natex.sweep.corners import Made
 from natex.sweep.figures import lead_figure, support_figure
-from natex.sweep.findings import GRADES, NONE, Finding, refuted
+from natex.sweep.findings import FILLED, GRADES, NONE, RULE, SEARCHED, Finding, refuted
 from natex.sweep.per_unit import turning
 from natex.sweep.refusals import NOTHING
 from natex.sweep.runner import SweepResult
-from natex.words import any_of, capitalized
+from natex.words import all_of, any_of, capitalized
 
 GRADE_WORDS = {"strong": "Strong evidence", "moderate": "Moderate evidence",
                "weak": "Weak evidence"}
+MISSING = {  # what a strong finding needs, when it is not there
+    FILLED: "the table may have been filled in differently from then on",
+    RULE: "nothing says why it should happen there",
+    SEARCHED: "it may be luck among so many questions"}
 CAUSAL_NOTE = ("“Strong” means that the break is real, abrupt and not explained by the usual "
                "artefacts. Whether it is causal rests on the assumption at the end of each "
                "paragraph, which no test can prove.")
@@ -71,13 +75,15 @@ class _Entry:
         ok = sum(bool(c.passed) for c in ran)
         return {
             "headline": f.headline,
-            "paragraph": " ".join(s for s in (self.about, f.paragraph) if s),
+            "paragraph": " ".join(s for s in (
+                self.about, f.sentence, _how_exact(self.result, f), f.assumption) if s),
             "alt": f"{f.headline}. {f.sentence}",
             "grade": f.grade if f.test.clear else NONE,
             "table": self.result.name,
             "verdict": f"No clear change (p = {f.test.p_value:.2g})" if not f.test.clear else
-            f"{'About the table' if f.news else GRADE_WORDS[f.grade]}: {ok} of {len(ran)} checks "
-            "passed",
+            f"{'About the table' if f.news else GRADE_WORDS[f.grade]}: " + (
+                f"{why} ({ok} of {len(ran)} checks passed)" if (why := _why_not_strong(f)) else
+                f"{ok} of {len(ran)} checks passed"),
             "members": _members(f),
             "also": list(f.also),
             "checks": [[None if c.passed is None else bool(c.passed), c.name, c.detail]
@@ -87,6 +93,35 @@ class _Entry:
             "figure": None if self.lead is None else self.lead.relative_to(out).as_posix(),
             "more": None if self.support is None else self.support.relative_to(out).as_posix(),
         }
+
+
+def _why_not_strong(f: Finding) -> str:
+    """What speaks against a finding, or is missing, in a few words; empty if it is strong."""
+    if f.grade == "strong":
+        return ""
+    failed = [f"“{c.name}”" for c in f.checks if c.passed is False]
+    missing = {c.name for c in f.checks if c.needed and not c.passed}
+    why = [f"the check{'s' if len(failed) > 1 else ''} {all_of(failed)} failed"] if failed else []
+    why += [words for name, words in MISSING.items() if name in missing]
+    if not f.comparison:
+        why.append("there is no comparison group")
+    if not any(c.passed for c in f.checks if c.name.startswith(("placebo", "held-out"))):
+        why.append("nothing repeated the result")
+    return "; ".join(why)
+
+
+def _how_exact(r: SweepResult, f: Finding) -> str:
+    """Where a break may lie that nobody named: "in 1941" can mean 1940 to 1947."""
+    t = f.test
+    if t.label is not None or np.isfinite(t.named) or t.running not in r.table or not (
+            t.clear and t.design in ("rd", "within", "its", "did", "arrivals", "density")
+            and t.kind in ("jump", "kink") and np.isfinite(t.cutoff_ci).all()):
+        return ""
+    v = r.table[t.running]
+    first, last = (v.show(c) for c in t.cutoff_ci)
+    what = "date" if v.kind == "time" else "point"
+    return "" if first == last else \
+        f"The {what} is not exact: it lies between {first} and {last} (95% interval)."
 
 
 def _members(f: Finding) -> str | None:

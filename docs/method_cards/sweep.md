@@ -697,7 +697,7 @@ What follows from these numbers:
   change in one of several groups, where only the rows of that group speak: an unknown date
   and a trend of its own cost about three quarters of what they could show.
 - A date found from the data has a confidence interval. The headline gives the best single
-  month, the table in the report gives the interval.
+  month, the paragraph gives the interval. Above the checks stands what speaks against the finding.
 - "Strong" means real, abrupt and not explained by the usual artefacts. It does not mean
   causal. That rests on the assumption printed under every finding, and on knowing what else
   happened at that point.
