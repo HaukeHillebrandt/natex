@@ -287,11 +287,13 @@ def pick_bandwidth(
             continue
         _, _, beta, cov, dof = fit
         idx = [2, beta.size - 1]
-        sub = cov[np.ix_(idx, idx)]
-        if np.linalg.cond(sub) > 1e12:
+        size, ways = np.linalg.eigh(cov[np.ix_(idx, idx)])
+        curve, loose = ways.T @ beta[idx], size > 1e-12 * size[-1]
+        # a side without any scatter is a line or it is not, as where nobody gets an aid
+        if not loose.any() or np.abs(curve[~loose]).max(initial=0.0) > 1e-9 * np.abs(y).max():
             continue
-        f = float(beta[idx] @ np.linalg.solve(sub, beta[idx])) / 2
-        if stats.f.sf(f, 2, dof) > 0.15:
+        f = float((curve[loose] ** 2 / size[loose]).mean())
+        if stats.f.sf(f, loose.sum(), dof) > 0.15:
             return float(h)
     return narrow
 
@@ -318,8 +320,12 @@ def local_fit(
     robust = _estimate(x, y, c, kind, h, 2, unit, weight, rho)
     beta = _fit(x, y, c, kind, h, 1, unit, weight, rho)[2]
     level, slope = float(beta[0]), float(beta[1]) / h
-    lines = ((level, slope), (level + est, slope + float(beta[3]) / h)) if kind == "jump" else (
-        (level, slope), (level, slope + est))
+    if kind == "jump":  # 0 where nobody has any of it, and not what rounding leaves of that
+        near = 1e-12 * np.abs(y[np.isfinite(y)]).max()
+        left, right = (0.0 if abs(q) < near else q for q in (left, right))
+        lines = (left, slope), (right, slope + float(beta[3]) / h)
+    else:
+        lines = (level, slope), (level, slope + est)
 
     def interval(b, s, d):
         q = stats.t.ppf(1 - alpha / 2, d)

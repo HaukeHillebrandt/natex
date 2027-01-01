@@ -707,10 +707,14 @@ def plan(
     def asked(design: str) -> bool:
         return wanted is None or design in wanted or fitting and TWIN.get(design) in wanted
 
-    def add(design: str, r: Variable, keys: list[str], **kw) -> None:
+    def add(design: str, r: Variable, keys: list[str], of: Iterable[Variable] = (), **kw) -> None:
+        """``of``: what the groups are made of. That is not what a named cutoff is called after:
+        who takes a treatment is no longer alike on both sides."""
         if keys and asked(design):
             for place, lab in where[r.key]:
                 c, end = place if isinstance(place, tuple) else (place, None)
+                if lab is not None and any(lab in (g.key, g.source) for g in of):
+                    continue
                 if end is None or SPELL in KINDS_OF.get(design, KINDS):
                     jobs.append(Job(design, r.key, tuple(keys), at=c, end=end, label=lab, **kw))
 
@@ -753,7 +757,8 @@ def plan(
             some = [v for v in ys if targets is not None or v.transform not in KINDS_OF_ROWS]
             for levels, names in [] if timed else parts:
                 if unrelated(r, levels):
-                    add("within", r, [v.key for v in some if unrelated(v, levels)], groups=names)
+                    add("within", r, [v.key for v in some if unrelated(v, levels)], levels,
+                        groups=names)
             # at a place that is known the question for all rows comes first: this one only by name
             if cuts and not timed:
                 apart = [z for z in cuts if unrelated(r, [z]) and unrelated(z, [r])]
@@ -793,7 +798,8 @@ def plan(
         for a in amounts if at is None and asked("dose") else ():
             unit, why_not = unit_of(table, r.values, raw(a), named=groups is not None)
             add("dose", r, [v.key for v in ys if why_not is None and eligible(v, a)
-                            and v.source != unit], unit=unit, group=a.key)
+                            and (a.key, v.key) not in rel.rules and v.source != unit],
+                unit=unit, group=a.key)
         for g in flags:
             if (r.key, g.key) in rel.rules or rel.linked(r.key, g.key):
                 continue  # "after 2010" is a time, not a group

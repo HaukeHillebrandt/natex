@@ -127,16 +127,18 @@ so they "rise once executions rise".
 **Amounts.** A minimum wage is no yes or no. `dose` asks what happens for every dollar of it. A
 column of a panel counts as an amount if it stays as it is in at least 85% of the periods, moves in
 three units or more, and has more than two values that do not look like numbers for kinds of
-something (0, 1, 2). An income that changes every year is none, unless somebody names it
-(`--group income`). The amount belongs to the units that set it: where all shops of a state share
-one wage, states are compared. Set by places it is a law, and so no outcome. A firm sets its price
-itself, so its price can also respond to something. If higher values take larger steps, as prices
-do, the effect is told for every doubling or every 10%, and otherwise for every unit: a tax goes up
-by a point wherever it was before. A unit that has taken a step serves as a comparison no more. So
-a step that all take together, such as a federal minimum wage, ends the comparison, and the
-sentence says after when. Both "minage rises" and the amount are asked about, and every outcome is
-told once: per unit if larger steps did more, as a mere switch if they did not, and in the clearer
-version if the data cannot tell.
+something (0, 1, 2, or 1 to 8 where the name does not say how much, as "tax" and "hours" do). An
+income that changes every year is none, unless somebody names it (`--group income`). The amount
+belongs to the units that set it: where all shops of a state share one wage, states are compared.
+Set by places it is a law, and so no outcome. A firm sets its price itself, so its price can also
+respond to something. What moves only because the amount does is set aside: a real wage, a price
+with tax, the rank of a state, what the wage was a year ago, or its change. If higher values take
+larger steps, as prices do, the effect is told for every doubling or every 10%, and otherwise for
+every unit: a tax goes up by a point wherever it was before. A unit that has taken a step serves as
+a comparison no more. So a step that all take together, such as a federal minimum wage, ends the
+comparison, and the sentence says after when. Both "minage rises" and the amount are asked about,
+and every outcome is told once: per unit if larger steps did more, as a mere switch if they did
+not, and in the clearer version if the data cannot tell.
 
 **Rows that are cells.** Dashboards and statistical offices publish tables with one row for every
 week, firm and city, and a number in it. That there are more rows from June on then means that
@@ -218,21 +220,22 @@ has to be paid for the search. They are tested as a family of their own:
   find a clearly better one elsewhere (6 BIC points, 20 times as likely).
 
 **The size per unit.** From 60 points on a school gets a grant of 5,000, and its results jump by
-4.4. Who thinks of a grant of 2,000 wants to know what 1,000 do. Where a column follows a rule exactly,
-the finding says so: "There grant goes from 0 to 5000: for every 1000 more, the average of results
-is 0.87 higher". It is jump by jump, or bend by bend where an amount stops rising, which is what a
-regression kink design estimates (Card, Lee, Pei and Weber 2015). A rule has no error, so the
-interval is that of the finding, divided by the same number. Where only a part of the rows follows
-("the share of rows with insured goes from 0% to 53%"), the ratio is the effect on those that switch
-because of the cutoff (Hahn, Todd and van der Klaauw 2001). Its interval holds every ratio that the
-rows near the cutoff do not contradict (Fieller 1954; Anderson and Rubin 1949), so it has no end if
-too few of them switch, and then the sentence says that nobody can tell. A size per unit needs a
-reason at this very point: a rule, a cutoff named with `--at`, or a switch that the finding names
-itself. `--at points=60=insured`, with the name of a column as label, says that this is the
-treatment. Where two amounts change at once nobody can tell what one unit of each does. And the
-number is right only if the rule works through nothing but this column. No table can show that, so
-it stands in the assumption of the finding. In `findings.json` it is `effect.per_unit`, with
-`estimate`, `interval`, `of` (which column), `unit` and `holds_if`.
+4.4. Who thinks of a grant of 2,000 wants to know what 1,000 do. Where a column follows a rule
+exactly, the finding says so: "There grant goes from 0 to 5000: for every 1000 more, the average of
+results is 0.87 higher". It is jump by jump, or bend by bend where an amount stops rising, which is
+what a regression kink design estimates (Card, Lee, Pei and Weber 2015). A rule has no error, so
+the interval is that of the finding, divided by the same number. Where only a part of the rows
+follows ("the share of rows with insured goes from 0% to 53%"), the ratio is the effect on those
+that switch because of the cutoff (Hahn, Todd and van der Klaauw 2001). Its interval holds every
+ratio that the rows near the cutoff do not contradict (Fieller 1954; Anderson and Rubin 1949), so
+it has no end if too few of them switch, and then the sentence says that nobody can tell. A size
+per unit needs a reason at this very point: a rule, a cutoff named with `--at`, or a switch that
+the finding names itself. `--at points=60=insured`, with the name of a column as label, says that
+this is the treatment. Nobody is then compared among those who took it only: they are no longer
+alike on both sides. Where two amounts change at once nobody can tell what one unit of each does.
+And the number is right only if the rule works through nothing but this column. No table can show
+that, so it stands in the assumption of the finding. In `findings.json` it is `effect.per_unit`,
+with `estimate`, `interval`, `of` (which column), `unit` and `holds_if`.
 
 Three things the search cannot see. A cutoff that holds only for a combination of groups (the
 young in the North), or for fewer than 100 rows, is found only if it is still visible in a larger

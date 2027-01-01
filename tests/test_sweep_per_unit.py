@@ -8,8 +8,9 @@ import pandas as pd
 import pytest
 
 from natex.sweep.columns import build_table
+from natex.sweep.designs import Job, groupings, plan, run_job
 from natex.sweep.per_unit import amounts_of, by_rule, per_switch
-from natex.sweep.runner import sweep
+from natex.sweep.runner import _turned, sweep
 
 
 def _sweep(df, **options):
@@ -91,7 +92,8 @@ def test_an_amount_behind_a_yes_or_no_column_is_not_lost():
 @pytest.mark.parametrize("name, values, amount", [
     ("injtype", range(1, 9), False), ("injtype", range(3, 11), True), ("lessons", range(1, 9), True),
     ("hours", [0, 1, 2], True), ("hours", [1, 2], True), ("hours", [0, 1], False),
-    ("status", range(4), False)])
+    ("status", range(4), False), ("tax", range(1, 9), True), ("copay_eur", range(1, 9), True),
+    ("tax", [-1, 0, 1], False), ("Q2_8", [-1, 1, 2, 3, 4], False), ("Q2_8", [-2, 1, 4], True)])
 def test_one_more_of_a_kind_means_nothing(name, values, amount):
     """1 to 8 say what was hurt, unless the name says that they count something."""
     df = pd.DataFrame({name: np.resize(list(values), 240), "y": np.arange(240.0) ** 1.5})
@@ -456,14 +458,83 @@ def test_unequal_steps_that_only_one_group_gets():
     assert not any("changes its slope" in note for note in out.notes), out.notes
 
 
+@pytest.mark.parametrize("values", [("yes", "no"), (2000, 0)])
+def test_no_groups_are_made_of_what_a_cutoff_is_named_after(values):
+    """Those who take an insurance just above the limit are others than those who have one just
+    below it: that the former are healthier is no effect of anything."""
+    df = _insured(n=3000, below=0.2, above=0.75)
+    df["insured"] = np.where(df["insured"] == "yes", *values)
+    df["region"] = np.resize(["north", "south"], len(df))
+
+    def groups(label):
+        jobs = plan(build_table(df), at=[("points", 60, label)])
+        return {g.split(" ")[0] for j in jobs if j.design == "within" for g in j.groups}
+
+    assert groups("insured") == {"region"} and groups("a reform") == {"region", "insured"}
+
+
+def test_the_switch_of_a_treatment_is_not_told_as_a_jump_among_the_treated():
+    """Fewer of the owners are veterans from some quarter on. "Fewer of the veterans are owners"
+    says the same where nobody knows better, but not if the quarter is that of the veterans."""
+    turned = {"a reform": 0, "veteran": 0}
+    for seed in (2, 4, 6):
+        rng, n = np.random.default_rng(seed), 30_000
+        born = rng.integers(-40, 40, n) + 0.5
+        veteran = rng.random(n) < np.interp(born, [-5, 8], [0.56, 0.2]) - 0.06 * (born > 0)
+        owner = rng.random(n) < np.where(veteran & (born < 0), 0.38, 0.3)
+        table = build_table(pd.DataFrame({"born": born, "veteran": np.where(veteran, "yes", "no"),
+                                          "owner": np.where(owner, "yes", "no")}))
+        groups = {"veteran": (), "owner": ()} | {
+            names[0].split(" ")[0]: names for _, names in groupings(table)[0]}
+        for label in turned:
+            job = Job("within", "born", ("veteran",), groups=groups["owner"], at=0.0, label=label)
+            t = next(t for t in run_job(table, job, np.random.default_rng(0), replicas=99)
+                     if t.kind == "jump")
+            turned[label] += _turned(table, t, {*groups["veteran"], *groups["owner"]},
+                                     np.random.default_rng(0)) is not t
+    assert turned == {"a reform": 3, "veteran": 0}
+
+
+def test_a_named_cutoff_is_not_asked_again_because_it_is_zero():
+    """Zero is a cutoff of its own where a column has both signs. Asked twice, the groups of those
+    who take the treatment came back in through that door."""
+    df = _insured(n=1500, below=0.2, above=0.75)
+    df["points"] = (df["points"] - 60).round(2)
+    options = dict(designs=["rd", "within"])
+    assert "natural" in set(_sweep(df, **options).tests["stage"])
+    named = _sweep(df, at=[("points", 0, "insured")], **options).tests
+    assert "natural" not in set(named["stage"]) and "zero" not in set(named["label"])
+
+
+def test_how_many_switch_is_told_once():
+    """The sentence says it anyway if the switch itself is a clear finding."""
+    df = _insured(n=2000, seed=1)
+    named = dict(at=[("points", 60, "insured")], search=False)
+    for options in ({}, {"targets": ["visits"]}):
+        f = _lead(_sweep(df, **named, **options), "visits")
+        assert f.sentence.count("the share of rows with insured goes from 0% to") == 1, f.sentence
+        assert "For the rows that switch there, the average of visits is " in f.sentence
+
+
+def test_how_much_of_an_amount_not_all_of_them_get():
+    """Above 60 points people may ask for a grant of any size. Some do."""
+    df, rng = _insured(n=2500, seed=2, does=0.0), np.random.default_rng(3)
+    df["aid"] = np.where(df.pop("insured") == "yes", rng.integers(5, 30, len(df)) * 100, 0)
+    df["visits"] += 0.002 * df["aid"]
+    f = _lead(_sweep(df, at=[("points", 60, "aid")], search=False, targets=["visits"]), "visits")
+    assert re.search(r"There the average of aid goes from 0 to [789]\d\d\. The average of visits is \S+ "
+                     r"higher for every 100 more of aid \(95% interval", f.sentence), f.sentence
+
+
 def test_an_answer_of_no_for_those_that_switch():
     """Who asks by name also hears how large an effect on those that switch could still be."""
     named = dict(at=[("points", 60, "insured")], search=False, fdr=1, targets=["visits"],
                  designs=["rd"])
     f = next(f for f in _sweep(_insured(n=900, does=0.0), **named).findings if f.test.kind == "jump")
     assert not f.test.clear and f.effect.per_unit.interval[0] < 0 < f.effect.per_unit.interval[1]
-    assert re.search(r"For the rows that switch there, the average of visits could change by "
-                     r"\N{MINUS SIGN}\S+ to \S+\.$", f.sentence)
+    assert re.search(r"named in advance: insured\. There the share of rows with insured goes from 0% to "
+                     r"[45]\d%\. For the rows that switch there, the average of visits could change by "
+                     r"\N{MINUS SIGN}\S+ to \S+\.$", f.sentence), f.sentence
     df = _insured(n=900, does=0.0, name="aid")
     df["aid"] = np.where(df["aid"] == "yes", 2000, 0)
     f = next(f for f in _sweep(df, **{**named, "at": [("points", 60, "aid")]}).findings

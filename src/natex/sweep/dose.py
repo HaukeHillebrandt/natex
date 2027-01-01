@@ -25,6 +25,7 @@ What only an amount can show is whether larger steps do more (:attr:`DoseEffect.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Hashable
 from dataclasses import dataclass, field
 
@@ -34,6 +35,7 @@ from scipy.stats import spearmanr
 
 from natex.data import parse
 from natex.sweep.breaks import tail_p_value
+from natex.sweep.derived import FEW, LAGS, _step
 from natex.sweep.did import (
     ALONE,
     CELLS,
@@ -55,7 +57,11 @@ CODES = 6  # values that may be numbers for kinds of something: 0 none, 1 primar
 FEWEST_PERIODS, MOST_PERIODS, FEWEST_UNITS, FEWEST_ROWS = 3, 200, 5, 40
 CHANGE_IT = 3  # units that have to change an amount before anybody asks unprompted what it does
 BATCH = 2e6  # numbers held in memory at once
-COMPUTED = 0.9999  # correlation from which on an outcome is the amount itself in other units
+# Words for what somebody sets, such as a tax. Also as the end of a longer one: beertax, minwage
+HOW_MUCH = re.compile(r".*(?:tax|wage|price|dose|dosage|limit|tariff|subsidy|benefit|premium|quota)|"
+                      r"fee|toll|duty|fine|pay|rent|grant|bonus|cap|copay|deductible|"
+                      r"mg|ml|kg|mph|kmh|eur|euro|usd|dollar|ct|cent")
+COMPUTED = 0.9999  # correlation at one date from which on a column is a function of the amount
 ALONE_NO = "nobody is left who kept the old amount while others changed it"
 KINDS_ONLY = "its values look like numbers for kinds of something"
 
@@ -86,6 +92,15 @@ class Grid:
         return (unit[at], period[at], np.minimum.reduceat(value, at),
                 np.maximum.reduceat(value, at), np.diff(np.r_[at, value.size]))
 
+    def table(self, x: np.ndarray) -> np.ndarray | None:
+        """[unit, period]. None if the rows of a cell differ, or nothing is known."""
+        who, when, low, high, _ = self.cells(x)
+        if not who.size or (high - low > 1e-9 * np.abs(high).max()).any():
+            return None
+        out = np.full((int(self.unit[-1]) + 1, self.periods.size), np.nan)
+        out[who, when] = low
+        return out
+
 
 def is_code(x: np.ndarray, most: float = CODES) -> bool:
     """May the values be numbers for kinds of something: 0, 1, 2 or 1, 2, 3? A drinking age of 18,
@@ -97,11 +112,12 @@ def is_code(x: np.ndarray, most: float = CODES) -> bool:
 
 def only_kinds(name: str, x: np.ndarray) -> bool:
     """Do the numbers only tell kinds apart, so that one more of it is no more of anything? 1 to 8
-    for what was hurt, or 0 and 1 for no and yes. A name that says how many, such as hours or
-    lessons, settles it for all but the latter."""
-    levels = set(x[np.isfinite(x)].tolist())
-    return parse.is_code(name, x) or levels <= {0.0, 1.0} or (
-        is_code(x, len(levels)) and not parse._amounts(parse.name_words(name)))
+    for what was hurt, or 0 and 1 for no and yes, also with a -1 for no answer. A name that says how
+    many or how much, such as lessons or tax, settles it for all but the latter."""
+    x, words = x[np.isfinite(x) & (x != -1)], parse.name_words(name)
+    levels = np.unique(x).size
+    return parse.is_code(name, x) or set(x.tolist()) <= {0.0, 1.0} or is_code(x, levels) and not (
+        parse._amounts(words) or any(HOW_MUCH.fullmatch(w) for w in words))
 
 
 def stepping(x: np.ndarray, grid: Grid, unit: str, *, named: bool = False, panel: bool = True
@@ -168,6 +184,73 @@ def by_shares(x: np.ndarray, grid: Grid) -> bool:
         return abs(spearmanr(size, at).statistic) if np.ptp(size) and np.ptp(at) else 0.0
 
     return bool(moved.any() and goes_with_the_level(step / around) < goes_with_the_level(step))
+
+
+def follows_from(y: np.ndarray, x: np.ndarray, when: np.ndarray) -> bool:
+    """Is ``y`` at every date a function of the amount ``x``: a real wage, a price with tax, the
+    logarithm of one, or the rank of a state? They lie on a straight line then, which may be another
+    one at every date, but for what is lost by rounding, or they are in the same order."""
+    ok = np.isfinite(y) & np.isfinite(x) & np.isfinite(when)
+    y, x, at = y[ok], x[ok], np.unique(when[ok], return_inverse=True)[1]
+    n = np.bincount(at)
+    if y.size < 2 * n.size + FEW:
+        return False
+
+    def within(q: np.ndarray) -> np.ndarray:
+        return q - (np.bincount(at, q) / n)[at]
+
+    def in_line(v: np.ndarray, u: np.ndarray, lost: float = 0.0) -> bool:
+        total, own, both = v @ v, np.bincount(at, u**2), np.bincount(at, u * v)
+        moves = own > 1e-12 * max(own.max(), 1e-300)
+        left = total - (both[moves] ** 2 / own[moves]).sum()
+        return bool(total > 0 and left <= (1 - COMPUTED**2) * total + lost)
+
+    v, u, step = within(y), within(x), _step(y)
+    fine = step < 0.2 * np.sqrt(v @ v / v.size)  # coarser numbers lie on any line
+    lost = 1.5 * v.size * step**2 / 12 if fine else 0.0
+    return in_line(v, u, lost) or x.min() > 0 and in_line(v, within(np.log(x)), lost) or (
+        (v @ u) ** 2 > 0.25 * (v @ v) * (u @ u)
+        and in_line(*(within(pd.Series(q).groupby(at).rank().to_numpy()) for q in (y, x))))
+
+
+def repeats(y: np.ndarray, x: np.ndarray, when: np.ndarray, grid: Grid, unit: str) -> str | None:
+    """What the column ``y`` says again about the amount ``x``, with {} for its name, or None.
+
+    A real wage, the amount a period earlier or later, its change, or how far it is from where it
+    began: all of these move because the amount does.
+    """
+    if follows_from(y, x, when):
+        return "follows from {}, date by date"
+    Y, X = grid.table(y), grid.table(x)
+    if Y is None or X is None:
+        return None
+    rounded = 1.1 * _step(Y[np.isfinite(Y)])
+
+    def same(a: np.ndarray, b: np.ndarray, moved: np.ndarray) -> bool:
+        """Is ``a`` the same as ``b``, but for rounding, also where the amount has ``moved``?"""
+        both = np.isfinite(a) & np.isfinite(b) & np.isfinite(moved)
+        shows = both & (np.abs(moved) > 1e-9 * np.nanmax(np.abs(X)))
+        if shows.sum() < CHANGE_IT or both.sum() < 0.5 * np.isfinite(Y).sum():
+            return False
+        fine = rounded < 0.2 * np.median(np.abs(moved[shows]))
+        near = max(1e-6 * np.abs(b[both]).max(), rounded if fine else 0.0)
+        return bool(np.abs(a - b)[both].max() <= near)
+
+    for k in (k for k in LAGS if k < X.shape[1]):
+        far, periods = X[:, k:] - X[:, :-k], f"{k} period{'s' if k > 1 else ''}"
+        if same(Y[:, k:], X[:, :-k], far):
+            return f"{{}}, {periods} earlier"
+        if same(Y[:, :-k], X[:, k:], far):
+            return f"{{}}, {periods} later"
+    step, first = np.diff(X, axis=1), (np.isfinite(X) & np.isfinite(Y)).argmax(axis=1)[:, None]
+    if same(Y[:, 1:], step, step):
+        return "the change in {}"
+    with np.errstate(all="ignore"):
+        for part in (step / X[:, :-1], np.diff(np.log(X), axis=1)):
+            if any(same(Y[:, 1:], q * part, q * part) for q in (1.0, 100.0)):
+                return "the relative change in {}"
+    began, went = (q - np.take_along_axis(q, first, axis=1) for q in (Y, X))
+    return f"{{}}, but for what every {unit} began with" if same(began, went, went) else None
 
 
 def unit_of(table, time: np.ndarray, x: np.ndarray, *, named: bool = False,
@@ -248,20 +331,6 @@ def paths(amount: np.ndarray) -> np.ndarray:
     return np.where(np.abs(a) > 1e-9 * np.nanmax(np.abs(amount), initial=1e-300), a, 0.0)
 
 
-def _computed(y: np.ndarray, x: np.ndarray, when: np.ndarray) -> bool:
-    """Is the outcome the amount itself in other units, period by period? A real wage, a price
-    with tax."""
-    for z in (x, np.log(np.where(x > 0, x, np.nan))):
-        if not np.isfinite(z).all():
-            continue
-        d = pd.DataFrame({"y": y, "z": z})
-        d -= d.groupby(when).transform("mean")
-        scale = np.sqrt((d["y"] ** 2).sum() * (d["z"] ** 2).sum())
-        if scale > 0 and abs((d["y"] * d["z"]).sum()) > COMPUTED * scale:
-            return True
-    return False
-
-
 def _kept(seen: np.ndarray, live: np.ndarray, on: np.ndarray, places) -> np.ndarray:
     """The share of the units that had kept their amount, for every cell; per place if there are
     any. Vectorised over leading dimensions."""
@@ -317,7 +386,7 @@ def dose_effect(
     d = d.dropna()
     if d.empty:
         return unanswerable("no complete rows")
-    if _computed(d["y"].to_numpy(), d["d"].to_numpy(), d["t"].to_numpy()):
+    if follows_from(*(d[k].to_numpy() for k in "ydt")):
         return unanswerable("the outcome is computed from the amount itself")
     Yt, Dt = (d.pivot_table(index="u", columns="t", values=v, aggfunc="mean") for v in "yd")
     Y, A, periods = Yt.to_numpy(), paths(Dt.to_numpy()), Yt.columns.to_numpy(dtype=float)

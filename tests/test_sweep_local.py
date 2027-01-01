@@ -102,6 +102,32 @@ def test_bandwidth_is_wide_for_straight_lines_and_narrow_for_curves():
     assert pick_bandwidth(x, y, 0.5, "jump") > pick_bandwidth(xc, yc, 0.5, "jump")
 
 
+def test_a_side_without_any_scatter_needs_no_narrow_window():
+    """Nobody gets an aid below 60 points, and above it half of them do. The window was always the
+    narrowest one there is: 20 rows on either side, and an interval from -212 to 1814 around 801."""
+    wide = covered = 0
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(0, 100, 2000)
+        y = np.where((x >= 60) & (rng.random(2000) < 0.5), rng.integers(5, 30, 2000) * 100.0, 0)
+        for sign in (1, -1):  # with the constant side below the cutoff, or above it
+            f = local_fit(sign * x, y, sign * 60.0, "jump")
+            wide += f.bandwidth > 20
+            covered += f.ci[0] < sign * 862.5 < f.ci[1]
+    assert wide >= 60 and covered >= 72
+
+
+@pytest.mark.parametrize("kind", ["jump", "kink"])
+def test_a_side_without_any_scatter_may_still_be_curved(kind):
+    """A tax that follows an exact curve below the cutoff is no straight line there."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(0, 100, 3000)
+    above = np.maximum(x - 60, 0) + (x >= 60) * (20.0 * (kind == "jump") + rng.normal(0, 2, 3000))
+    straight = pick_bandwidth(x, 0.5 * x + above, 60.0, kind)
+    curved = pick_bandwidth(x, 0.01 * np.minimum(x, 60) ** 2 + above, 60.0, kind)
+    assert curved < 10 < 20 < straight
+
+
 def test_tied_running_values_are_clusters():
     rng = np.random.default_rng(2)
     level = np.repeat(np.arange(30.0), 40)
@@ -209,6 +235,20 @@ def test_an_outcome_that_is_constant_around_the_cutoff_has_no_effect(level):
         y = level + np.where(np.abs(x) < 0.6, 0, rng.normal(size=400))
         fit = local_fit(x, y, 0.0, "jump", bandwidth=0.5)
         assert fit.estimate == 0 and np.isnan(fit.p_value) and "does not vary" in fit.reason
+
+
+def test_nobody_has_any_of_it_on_one_side():
+    """An aid that nobody gets below the limit "went from 4.5e-13 just below to 801"."""
+    for seed in range(10):
+        rng = np.random.default_rng(seed)
+        x = rng.uniform(0, 100, 2000).round(2)
+        y = np.where((x >= 60) & (rng.random(2000) < 0.5), rng.integers(5, 30, 2000) * 100.0, 0)
+        fit = local_fit(x, y, 60.0, "jump")
+        assert fit.left == fit.lines[0][0] == 0.0 and fit.right == pytest.approx(fit.estimate)
+        fit = local_fit(-x, y, -59.995, "jump")
+        assert fit.right == fit.lines[1][0] == 0.0 and fit.left == pytest.approx(-fit.estimate)
+        fit = local_fit(x, -5 + y, 60.0, "jump")
+        assert fit.left == pytest.approx(-5) and fit.right == pytest.approx(-5 + fit.estimate)
 
 
 def test_a_side_that_rests_on_too_few_units_has_no_error():

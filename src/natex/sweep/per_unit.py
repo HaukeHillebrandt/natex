@@ -40,6 +40,7 @@ from natex.sweep.findings import (
     _average,
     _change,
     _ends,
+    _level,
     _pace,
     _slopes,
     one_sided,
@@ -245,7 +246,8 @@ def add_per_unit(
         taken = [rows[k] for k in named] or _switching(rows, f, members)
         if len(taken) == 1 and (named or switch is not None and taken[0].key == switch.test.target
                                 and (given or rule or one_sided(rows, switch))):
-            _tell_part(rows, f, taken[0], r)
+            _tell_part(rows, f, taken[0], r, known=switch is not None and (
+                switch.test.target == taken[0].key))
 
 
 def _tell_rule(rows: ColumnTable, f: Finding, turn: Turn, r: Variable) -> None:
@@ -281,8 +283,9 @@ def _tell_rule(rows: ColumnTable, f: Finding, turn: Turn, r: Variable) -> None:
         f"for every {step.more} of {key}", only))
 
 
-def _tell_part(rows: ColumnTable, f: Finding, d: Variable, r: Variable) -> None:
-    """The size for those that switch, or for every unit of an amount that not all of them get."""
+def _tell_part(rows: ColumnTable, f: Finding, d: Variable, r: Variable, known: bool) -> None:
+    """The size for those that switch, or for every unit of an amount that not all of them get.
+    ``known``: the sentence says already how many switch, or how much of it they get."""
     e, y, amounts, switched = f.effect, f.evidence["values"], amounts_of(d), d.kind == "binary"
     if not (switched or amounts):
         return
@@ -293,6 +296,11 @@ def _tell_part(rows: ColumnTable, f: Finding, d: Variable, r: Variable) -> None:
     if not np.isfinite(size):
         return
     change = local_fit(r.values, a.values, f.test.cutoff, "jump", bandwidth=e.bandwidth).estimate
+    fit = local_fit(r.values, d.values, f.test.cutoff, "jump", bandwidth=e.bandwidth)
+    if not known:
+        before, after = (_level(d, level) for level, _ in fit.lines)
+        f.sentence += f" There {_average(d, rows.rows_are)} " + (
+            f"goes from {before} to {after}." if before != after else f"stays at {after}.")
     who = f"for the {rows.rows_are} that switch there" if switched else ""
     if amount is None:  # told as it happens there: from yes to no if they lose it
         way, more, of, unit = np.sign(change), "", d.key, f"{d.key}, instead of {d.other or 'not'}"
@@ -313,7 +321,6 @@ def _tell_part(rows: ColumnTable, f: Finding, d: Variable, r: Variable) -> None:
         f.sentence += (
             f" Too few {rows.rows_are} switch there to say what {of} does for each of them."
             if switched else f" There {of} changes too little to say what one unit of it does.")
-    fit = local_fit(r.values, d.values, f.test.cutoff, "jump", bandwidth=e.bandwidth)
     f.evidence["treatment"] = r, d, fit.lines
     f.effect = replace(e, per_unit=PerUnit(
         size, (float(ends[0]), float(ends[1])), of, unit, told, only))
