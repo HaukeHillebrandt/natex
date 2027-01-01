@@ -649,7 +649,7 @@ def _whose(
     in ``known``, with their axis, were not searched for: a rule names them."""
     found = [e for e in events if e.lead.design == "within"]
     given = {e.lead.label: e.given for e in found}
-    rules = {_question(e.lead)[:3]: e.rule for e in found if e.rule}
+    rules = [(e.lead, e.rule) for e in found if e.rule]
     events = [e for e in events if e.lead.design != "within"]
     own, common = [], []
     for t in sorted((t for e in found for t in e.members), key=lambda t: t.p_value):
@@ -672,7 +672,7 @@ def _whose(
     events += _events(own)
     for e in events:
         e.given = e.given or given.get(e.lead.label, "")
-        e.rule = e.rule or rules.get(_question(e.lead)[:3], ())
+        e.rule = e.rule or next((rule for t, rule in rules if _same_place(t, e.lead)), ())
     return events, common
 
 

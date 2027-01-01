@@ -1038,12 +1038,30 @@ def _without_effect(table: ColumnTable, target: str, rule: TwoColumns) -> Column
     return _with_values(table, target, y)
 
 
+def _without_corner(table: ColumnTable, target: str, rule: TwoColumns) -> ColumnTable:
+    """The same for a rule with two conditions: its effect is measured at the edge with more rows."""
+    from natex.sweep.local import local_fit
+
+    v, d = table[target], table[rule.column]
+    yes = np.where(np.isfinite(d.values), (d.values > np.nanmin(d.values)) * 1.0, np.nan)
+    fits = []
+    for e in rule.edges:
+        x = np.where(table[e.group].values == 1, table[e.running].values, np.nan)
+        fit = local_fit(x, v.values, e.at, "jump")
+        way = np.nanmean(yes[x >= e.at]) - np.nanmean(yes[x < e.at])  # who has it: 1 above, or -1
+        fits.append((min(fit.n_left, fit.n_right), fit.estimate * np.sign(way)))
+    size = max(fits)[1]
+    return _with_values(table, target, v.values - size * np.nan_to_num(yes)) if (
+        np.isfinite(size)) else table
+
+
 def told_once(table: ColumnTable, events: list, two: Sequence[TwoColumns], rng) -> tuple[list, int]:
     """A rule that needs two columns also shows along each of them alone: the average of all
     schools bends between the lowest and the highest cutoff, and every school jumps at its own.
     Such breaks are dropped if nothing is left of them once the effect of the rule is taken out,
     or without the rows that it concerns. Of two edges of one rule the clearer one is told; the
-    other one is a check (:mod:`natex.sweep.edges`). Also returns how many were dropped."""
+    other one is a check (:mod:`natex.sweep.edges`). What else happens to the same rows, at a value
+    of its own, is a second story. Also returns how many were dropped."""
     from natex.sweep.runner import _ask_at
 
     gone = 0
@@ -1051,25 +1069,28 @@ def told_once(table: ColumnTable, events: list, two: Sequence[TwoColumns], rng) 
         edges = {(e.running, e.group) for e in rule.edges}
         mine = [e for e in events if rule.column in e.rule and
                 (e.lead.running, e.lead.group) in edges]
-        if len(mine) == 2:
-            for m in list(mine[0].members):
-                other = next((o for o in mine[1].members if o.target == m.target), None)
-                if other is not None:
-                    worse, t = (mine[1], other) if m.p_value <= other.p_value else (mine[0], m)
-                    worse.members = [o for o in worse.members if o is not t]
+        for k in dict.fromkeys(m.target for e in mine for m in e.members):
+            at = [(e, m) for e in mine for m in e.members if m.target == k]
+            best = min(at, key=lambda q: q[1].p_value)[0].lead
+            for e, m in at:
+                if (e.lead.running, e.lead.group) != (best.running, best.group):
+                    e.members = [o for o in e.members if o is not m]
                     gone += 1
         told = {m.target for e in mine for m in e.members}
         for e in events:
             t = e.lead
             if e in mine or t.label is not None or t.design not in ("rd", "within") or (
-                    t.running not in rule.of):
+                    t.running not in rule.of) or (t.running, t.group) in edges:
                 continue
             for m in [m for m in e.members if m.target in told]:
+                here = [q for q in rule.edges if q.running == t.running]
                 if rule.edges[0].group is None:
                     rest = _without_effect(table, m.target, rule)
+                elif any(min(m.cutoff_ci[0], m.gap[0]) <= q.at <= max(m.cutoff_ci[1], m.gap[1])
+                         for q in here):
+                    rest = table.blank(m.target, table[here[0].group].values == 1)
                 else:
-                    rows = [table[q.group].values == 1 for q in rule.edges if q.running == t.running]
-                    rest = table.blank(m.target, rows[0]) if rows else table
+                    rest = _without_corner(table, m.target, rule)
                 if not _ask_at(rest, m, rng.spawn(1)[0], 99).p_value <= 0.05:
                     e.members = [o for o in e.members if o is not m]
                     if m.group is not None and rule.edges[0].group is None:  # one of the schools
