@@ -124,7 +124,8 @@ them in a group to which nothing happens, p ≤ .05 comes up in 5.2% (independen
 (`benchmarks/run_test_calibration.py`).
 
 **Units that change together.** Four states of sixteen that change in the same year have to stand
-out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does:
+out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does
+for a treatment:
 at which date do which units change in the same direction while the rest does not? The best set is
 found by sorting the units by their change (Neill 2012), so no combination is left out. The
 p-value comes from the same panel with its yearly shocks in random order. A single unit that jumps

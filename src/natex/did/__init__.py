@@ -1,4 +1,4 @@
-"""SuDDDS: subset discovery of difference-in-differences (thesis ch. 6 lineage)."""
+"""SuDDDS, the Subset DD Discovery System: difference-in-differences (after thesis ch. 6)."""
 
 from natex.did.background import DiDBackground, fit_did_background
 from natex.did.controls import ControlResult, dd_control, gess_control, synthetic_control

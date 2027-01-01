@@ -663,7 +663,7 @@ same convention as `test_prop99.py`):**
   set ≥ 0.5 (phase-3 SuDDDS synthetic control found Utah/Montana/Nevada/Connecticut as top
   donors — reconciliation note in the method card if the sets differ).
 - Effect: `att_post` negative and within [−35, −5] packs (phase-3 full-post-period finding was
-  ≈ −19.5; the thesis Table 6.1 value −8.96 reflects a shorter effective window — same
+  ≈ −19.5; the thesis Table 6.1 value is −8.96, for years that it does not name — same
   reconciliation as phase 3).
 - Placebo: California's RMSPE ratio ranks in the top 5 of the usable placebos and
   `p_value ≤ 0.2` (ADH report CA as most extreme, p = 1/39; our variant may differ — pin the

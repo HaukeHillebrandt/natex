@@ -10,10 +10,11 @@ signs; ch. 6 synthetic benchmarks** — met, with the investigated deviations lo
 - **Panel data layer** (`did/panel.py`): categorical coding, quantile bins, cached profile
   ids, unit column with profile fallback.
 - **Treatment background** (`did/background.py`): unit effects + standardized-time polynomial
-  via pinv/lstsq (Eq 6.4 rank fix), per-profile variance shrinkage with a data-scaled floor
+  via pinv/lstsq (of full rank; the dummies of Eq 6.4, the regression for the outcome, are not),
+  per-profile variance shrinkage with a data-scaled floor
   (audit 24), ridge-logistic Bernoulli path.
-- **Scan statistics** (`did/statistics.py`): vectorized double-beta (Eq 6.9, sigma^2-weight
-  adjudication), corrected single-Delta profile GLR (audit 15: profiled mu, window-restricted,
+- **Scan statistics** (`did/statistics.py`): vectorized double-beta (Eq 6.9, sigma^2 weights as
+  printed), corrected single-Delta profile GLR (audit 15: profiled mu, window-restricted,
   C-tilde/B-tilde, both signs), exact Bernoulli window LLR (audit 19) reusing the phase-2
   masked-offset kernels.
 - **MDSS** (`did/mdss.py`): relax-dim repair (audit 13), explicit incumbent, exact
@@ -71,14 +72,14 @@ own background); everything else is sub-second.
 1. **`degree=0` background for Prop 99** (protocol, documented in the backtest docstring and
    method card): theta is a pure policy dummy, so any global time polynomial partially
    absorbs the jump and leaks it into all control units' residuals — degree=1 manufactures a
-   spurious whole-panel t0=1980 optimum (LLR 8.53) that traps greedy/wcc. The thesis never
-   reports its background (spec §10 risk).
-2. **Effect magnitudes ~2–2.5× Table 6.1**: natex estimates on the full 1989–2000 post
+   spurious whole-panel t0=1980 optimum (LLR 8.53) that traps greedy/wcc. The thesis does not
+   report its background for Prop 99 (spec §10 risk).
+2. **Effect magnitudes ~2–2.5× Table 6.1, gess 4×**: natex estimates on the full 1989–2000 post
    period (Eq 6.18 as printed, count-corrected; dd equals the independently verified 2×2 DD
-   −27.35); the thesis's printed −10.94/−8.96/−6.67 match a ~5-year effective post window
+   −27.35); the thesis's printed −10.94/−8.96/−6.67 are smaller than what five years give
    (natex 1989–1993 restrictions: dd −18.8, synthetic −12.3; symmetric-W=5 2×2: −12.2). The
    thesis reports neither its estimation window nor its exact panel ("30 US states" vs ADH's
-   39). Bands were re-centered on the investigated values; signs and pre-fit ordering agree.
+   39), and no fit before the law. Bands were re-centered on the investigated values; signs agree.
 3. **"All significant at 5%" not reproduced**: under the audit-5 corrected two-sided
    studentized placebo test with 38 enumerated placebos, p ≤ 0.05 requires rank 1/39;
    genuinely non-parallel placebo states (Missouri, West Virginia) out-t California. Ranks

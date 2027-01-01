@@ -1,4 +1,4 @@
-"""DiD treatment background model: theta ~ f(unit, t) (thesis Eq 6.4 lineage).
+"""DiD treatment background model: theta ~ f(unit, t) (after thesis section 6.3.1).
 
 Fits the expected treatment level per record from unit fixed effects plus a
 polynomial in time, so the RDiT scan works on residuals (normal model) or
@@ -8,8 +8,12 @@ this module only ever touches ``panel.theta``, ``panel.t``, ``panel.unit`` and
 
 Design notes (docs/math_audit_final.md):
 
-* **Eq 6.4 rank deficiency** — the printed design (global intercept + full set
-  of unit dummies) is rank-deficient. We drop the global intercept. The normal
+* **The thesis** fits a polynomial in the columns and time (6.3.1), and for the
+  traffic stops a level and a time term per state (6.4.4). Here it is a level
+  per unit and one polynomial in time for all units. Other columns stay out,
+  except in tables of single people (:func:`levels_by_value`).
+* **No global intercept** — beside a full set of unit dummies it makes a design
+  rank-deficient, as in Eq 6.4, the regression for the outcome. The normal
   model takes the unit intercepts out by subtracting each unit's mean, which is
   the same fit as one dummy column per unit without a matrix of records times
   units; :func:`numpy.linalg.lstsq` solves for the time powers, so remaining
@@ -131,8 +135,8 @@ def fit_did_background(
     degree:
         Polynomial order R in (standardized) time.
     unit_effects:
-        Per-unit one-hot intercepts (thesis 6.4.4 uses state fixed effects);
-        ``False`` fits a single global intercept.
+        Per-unit one-hot intercepts (thesis 6.4.4 uses state fixed effects and a
+        time term per state); ``False`` fits a single global intercept.
     shrink:
         ``None`` (default) uses the count-based shrinkage weight
         ``lam = 10 / (10 + n_prof)``; a float in [0, 1] pins ``lam`` for every

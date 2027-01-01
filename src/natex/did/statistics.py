@@ -9,8 +9,8 @@ Observation models and audit corrections (docs/math_audit_final.md):
 
 * **Double-beta** (Eqs 6.7-6.11) — separate pre/post precision-weighted means.
   Sufficient statistics use sigma^2 weights, ``c_i = r_i / sigma_i^2`` and
-  ``b_i = 1 / sigma_i^2`` (the thesis page prints sigma_i; adjudicated in
-  audit section 1). Eq 6.10 prose swaps q1/q2 <-> beta_g0/beta_g1 — a typo,
+  ``b_i = 1 / sigma_i^2``, as printed on page 108 of the thesis (audit
+  section 1). Eq 6.10 prose swaps q1/q2 <-> beta_g0/beta_g1 — a typo,
   the equations are right (audit item 17): here ``q1`` is the post-side mean.
 * **Single-Delta** (Eqs 6.13-6.16, repaired per audit item 15) — the profile
   means mu_i must be profiled out under BOTH hypotheses and the statistic
