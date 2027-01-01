@@ -1987,10 +1987,12 @@ def _in_rows(e: Effect, level: float) -> Effect:
                    right=each * e.right, ci=(each * e.ci[0], each * e.ci[1]))
 
 
-def _inside(x: np.ndarray, t: Test, up: bool, rows: str) -> Check:
+def _inside(x: np.ndarray, t: Test, up: bool, rows: str, unit: np.ndarray | None) -> Check:
     """Where hardly any row lies on one side, a list begins or ends: with its own limit for who is
-    listed, or with a limit in the world, such as a minimum wage. Only a rule tells them apart."""
-    share, side = float(np.mean((x < t.cutoff) == up)), "below" if up else "above"
+    listed, or with a limit in the world, such as a minimum wage. Only a rule tells them apart.
+    Where units are counted, those with a row on that side."""
+    thin, side = (x < t.cutoff) == up, "below" if up else "above"
+    share = float(np.mean(thin if unit is None else np.isin(np.unique(unit), unit[thin])))
     return Check(BEGINS, share > FEW_THERE, f"{share:.0%} of all {rows} lie "
                                             f"{side}" if share > FEW_THERE
                  else f"only {share:.1%} of all {rows} lie {side}: the list may "
@@ -2036,6 +2038,7 @@ def _count(table: ColumnTable, t: Test, r: Variable, window: float | None = None
     rows = table.rows_are if unit is None else f"units ({table.panel.unit})"
     all_ = rows if group is None else f"{rows} with {called(table[group])}"
     of, calm = all_.replace(rows, what.named(rows), 1), None
+    known, whose = (q if q is None or keep is None else q[keep] for q in (x, unit))
     if group is not None and timed and t.kind == "jump":  # do the others do the same?
         rest = local_fit(center, without_season(
             r, edges, np.where(periods_out(edges, t), np.nan, arriving(r, edges, ~keep, unit)[0]),
@@ -2055,32 +2058,31 @@ def _count(table: ColumnTable, t: Test, r: Variable, window: float | None = None
             table, table[group], r.values, np.ones(table.n), edges, t, table.rows_are)
         checks += change
     step = step_name(float(edges[1] - edges[0]), r)
-    unit = f"per {step}"
+    per_step = f"per {step}"
     up = e.estimate > 0
     if t.kind == "jump" and not timed:
-        checks.append(_inside(x if keep is None else x[keep], t, up, all_))
+        checks.append(_inside(known, t, up, all_, whose))
     if t.kind == "jump":
         told = _told(None, e)
         headline = _title(t, f"The number of {of} {'jumps' if up else 'drops'} {where}",
                           f"jump in the number of {of} {where}")
-        seen = (f"There are {told.left} {of} {unit} just {'before' if timed else 'below'} and "
+        seen = (f"There are {told.left} {of} {per_step} just {'before' if timed else 'below'} and "
                 f"{told.right} just {'after' if timed else 'above'}")
         sentence = _answer(t, e, told, f"{seen}{told.both}.", seen, "jump")
     else:
         told = _told_bend(None, r, _in_rows(e, fit.lines[0][0]))
         headline = _title(t, f"The number of {of} {_turn(e.left, e.right)} {where}",
                           f"bend in the number of {of} {where}")
-        seen = (f"The number of {of} {unit} changes by {told.left} before and by {told.right} "
+        seen = (f"The number of {of} {per_step} changes by {told.left} before and by {told.right} "
                 "after")
         sentence = _answer(t, e, told, f"{seen} (95% interval {told.interval}).", seen, "bend")
     sentence += season_words(season) + relabelled
     first, last = t.between or EVERYWHERE
-    known = x if keep is None else x[keep]
     sentence += what.why(all_, known.size)
     from natex.sweep.beside import not_complete  # it needs the words of this module
 
-    sentence += not_complete(known[(known >= first) & (known <= last)], edges, known.size, all_,
-                             step if timed else None)
+    sentence += not_complete(known[(known >= first) & (known <= last)], edges, known.size,
+                             all_.replace(rows, table.rows_are, 1), step if timed else None)
     assumption = (
         f"{CAUSAL} nothing else changed for {who(table[group])} at that moment." if calm
         else f"{CAUSAL} nothing else changed at that moment; there is no comparison group."

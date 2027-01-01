@@ -311,6 +311,24 @@ def test_where_a_list_begins_says_who_is_listed(below, inside, mirrored):
             "here" if mirrored else "the list may begin here") in c.detail or inside
 
 
+def test_where_units_are_counted_their_share_says_who_is_listed():
+    """One firm in ten is small, and the small ones report in two of the twelve years only."""
+    rng, rows = np.random.default_rng(0), []
+    for k in range(400):
+        small, years = k < 40, np.arange(2000, 2012)
+        size = rng.uniform(1, 49) if small else 50 + 100 * rng.beta(1, 2)
+        for year in rng.choice(years, 2, replace=False) if small else years:
+            now = size + rng.normal(0, 0.3)
+            rows.append((f"firm {k}", year, round(now if small else max(now, 50.01), 1)))
+    df = pd.DataFrame(rows, columns=["firm", "year", "employees"])
+    r = sweep(df, rng=rng, designs=["density"], replicas=199)
+    f = next(f for f in r.findings if f.test.kind == "jump")
+    assert f.headline.startswith("The number of units (firm) jumps")
+    c = {c.name: c for c in f.checks}["inside the table"]
+    assert c.passed and "10% of all units" in c.detail
+    assert "of 4,400 rows are left out" in f.sentence
+
+
 def test_binary_outcomes_are_reported_in_percentage_points():
     rng = np.random.default_rng(5)
     x = rng.uniform(0, 10, 3000)
