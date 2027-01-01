@@ -473,6 +473,39 @@ def test_the_classes_of_a_variable_are_no_rule_of_it(classes):
     assert ("age", "band") in rel.same and ("band", "age") not in rel.same
 
 
+@pytest.mark.parametrize("names, slips", [
+    ([1, 3, 4, 5, 6, 7, 30, 31, 32, 33, 34, 13, 14, 15, 16], 3), ([3, 1, 7, 2, 6, 4, 5], 0),
+    ([3, 1, 7, 2, 6, 4, 5], 2), ([1, 2, 5, 6, 3, 4], 0), ([10, 20, 30, 40, 50, 60], 3)])
+def test_the_number_of_the_group_of_a_code_is_a_name(names, slips):
+    """Detailed codes of occupations lie in groups, whose numbers go up and down along the codes:
+    "a jump in Q26 at Q261 = 280,000". Three typing errors among thousands do not change that."""
+    rng = np.random.default_rng(1)
+    edges = np.sort(rng.choice(np.arange(112, 453), len(names) - 1, replace=False)) * 1000
+    code = rng.choice(rng.choice(np.arange(111010, 454020), 300, replace=False), 4000)
+    group = np.array(names)[np.digitize(code, edges)]
+    group[rng.choice(4000, slips, replace=False)] = names[0]
+    df = pd.DataFrame({"Q261": code, "Q26": group, "pay": rng.normal(30, 5, 4000)})
+    table = build_table(df)
+    rel = relations(table)
+    assert ("Q261", "Q26") in rel.same and not rel.rules
+    assert not {(j.running, t) for j in plan(table) for t in j.targets} & {
+        ("Q261", "Q26"), ("Q26", "Q261")}
+
+
+@pytest.mark.parametrize("amounts, slips", [
+    ([0, 90, 150, 320, 400, 610, 1000], 0), ([0, 20, 60, 90, 45, 10], 0), ([5, 9, 7, 2], 0),
+    ([1, 2, 1, 3, 2, 3, 1], 0), ([3, 1, 7, 2, 6, 4, 5], 40)])
+def test_an_amount_that_goes_by_another_one_is_no_list_of_names(amounts, slips):
+    """A benefit rises with the number of children, and may be taken back from some income on."""
+    rng = np.random.default_rng(1)
+    income = rng.integers(1000, 90000, 4000)
+    got = np.array(amounts)[np.digitize(income, np.linspace(1000, 90000, len(amounts) + 1)[1:-1])]
+    got[rng.choice(4000, slips, replace=False)] = amounts[0]
+    rel = relations(build_table(pd.DataFrame({"income": income, "benefit": got})))
+    assert ("income", "benefit") not in rel.same
+    assert bool(rel.rules) == (len(amounts) < 7 or sorted(amounts) == amounts)
+
+
 @pytest.mark.parametrize("every", ["D", "MS"])
 def test_a_row_counts_for_the_month_of_its_date(every):
     """1 September is 0.6658 of a year and not two thirds of it: it must not count for August."""

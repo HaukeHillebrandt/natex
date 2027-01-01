@@ -272,23 +272,46 @@ def _names_a_value(x: np.ndarray, y: np.ndarray, distinct: int) -> bool:
     return False
 
 
+def _slips(y: np.ndarray, most: int) -> np.ndarray:
+    """Rows, sorted along x, that lie alone among those of another class: up to ``most`` typing
+    errors, or none at all if there are more."""
+    new = np.r_[True, y[1:] != y[:-1]]
+    size, value = np.bincount(np.cumsum(new) - 1), y[new]
+    kind, of = np.unique(value, return_inverse=True)
+    if not kind.size < value.size <= kind.size + 2 * most:
+        return np.zeros(y.size, dtype=bool)
+    largest = np.zeros(kind.size, dtype=int)
+    np.maximum.at(largest, of, size)
+    between = np.r_[False, value[2:] == value[:-2], False]
+    odd = (size <= most) & (between | (size < largest[of]))
+    return odd[np.cumsum(new) - 1] & (size[odd].sum() <= most)
+
+
 def in_classes(x: np.ndarray, y: np.ndarray) -> bool:
-    """Is y the variable x itself, cut into four classes or more?
+    """Is y the variable x itself, cut into four classes or more, or the names of such classes?
 
     An age by decades, the fifth of all incomes, the lower limits of brackets. The steps between
-    classes are all of one size, or every value lies within its own class.
+    classes are all of one size, or every value lies within its own class. Whole numbers that go
+    up and down more than once over six classes are names, as of the groups that the codes of
+    occupations lie in; so are the first digits of the codes. An amount that follows a rule goes up
+    and down again at most. Three typing errors among thousands of rows do not change that.
     """
     ok = np.isfinite(x) & np.isfinite(y)
-    x, y = x[ok], y[ok]
-    steps = _steps(x, y)
-    if steps is None or steps.size < 3:
+    order = np.lexsort((y[ok], x[ok]))
+    x, y = x[ok][order], y[ok][order]
+    most = min(3, x.size // 1000)
+    fits = ~_slips(y, most)
+    x, y = x[fits], y[fits]
+    first = np.flatnonzero(y[1:] != y[:-1]) + 1  # the first row of every class but the lowest
+    if not 3 <= first.size < np.unique(y).size or (x[first] == x[first - 1]).sum() > most:
         return False
-    order = np.argsort(x)
-    x, y = x[order], y[order]
-    first = np.searchsorted(x, steps)  # the first row of every class but the lowest
     value = y[np.r_[0, first]]
     size = np.diff(value)
-    return bool(np.allclose(size, size[0]) or
+    whole = np.allclose(value, np.round(value), rtol=1e-9)  # 7.000000000000001 comes from a log
+    if whole and size.size >= 5 and np.diff(size > 0).sum() > 1:
+        return True
+    return bool(np.allclose(size, size[0]) or whole and any(
+        np.all(np.round(y) == np.round(x, 6) // 10**k) for k in range(1, 7)) or
                 np.all(value[1:] >= x[first - 1]) and np.all(value[:-1] <= x[first]))
 
 
