@@ -247,7 +247,10 @@ orders of magnitude). At each the rows are compared with a smooth curve through 
 to it, and the p-value counts all values tried. A hump of the distribution looks like a wide
 pile, so without a named limit only piles of up to a fifth of a standard deviation count. Where
 one value holds most of the extra rows it is compared with the other values that are as round:
-people round their pay to thousands everywhere. In nine kinds of columns without a pile, 0 to 8
+people round their pay to thousands everywhere. A maker may list one machine in fourteen sizes, all
+of them as wide. So if a column says whose rows these are, with ten rows per name or fewer, every
+value counts once for each name: at least half of the pile has to be left then, with five names or
+more ("no single group"). In nine kinds of columns without a pile, 0 to 8
 of 100 had p ≤ .05 and 0 to 3 had p ≤ .01. When 30% of those who would earn up to 12% more
 than a limit of 40,000 stay just below it, p ≤ .05 in 99 of 100 columns with 3,000 rows and in
 32 of 100 with 800 rows; when they report exactly 40,000, in 100 and in 66. The test itself is
@@ -536,7 +539,7 @@ policies, amounts and feasts are corrected as families of their own.
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
-| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. Decides on its own if that group has a quarter of the rows or less: then the change is the story of that group. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most) | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial` |
+| no single group | without one of the groups or units most of the change is gone, or nothing is left to compare with; the text names it. Decides on its own if that group has a quarter of the rows or less: then the change is the story of that group. For a policy or an amount every unit is left out in turn, with it or without (in large panels those that matter most). For a pile: most of it is gone if every value counts once for each name | `rd`, `within`, `its`, `did`, `exposure`, `policy`, `dose`, `waves`, `trial`, piles |
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
 | same number of rows | the number of rows jumps, or is different for a while, at the same date as their average, and by enough to explain it: others may be recorded since then (new customers, another register), so the average can move although nothing has changed for anybody. A few more rows do no harm where they would have to lie three standard deviations away from all others. Both are then told as one event. Only where a row is something that happened, and no cell of a panel | `its`, `did` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |

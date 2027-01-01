@@ -89,7 +89,7 @@ from natex.sweep.local import (
     with_categories,
     with_control,
 )
-from natex.sweep.lots import as_counted, by_the_day
+from natex.sweep.lots import SOME, as_counted, by_the_day, one_vote
 from natex.sweep.spells import SPELL, during
 from natex.sweep.trial import CONSTANT, Arms, Contrast, compare, without_one
 from natex.words import MINUS, any_of, apart, capitalized, format_number, one_of, value_text
@@ -1923,6 +1923,15 @@ def _piled(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -
         checks.append(_verdict("as round", e.round_p, e.round_p <= 0.05, f"more than at {others}",
                                f"no more than at {others}",
                                "too few other values that are as round"))
+    votes = one_vote(table, r, e.place, e.usual)
+    if votes is not None:
+        left, k, who = votes
+        checks.append(Check(
+            "no single group", enough := left > 0.5 and who >= SOME,
+            f"remains if every value counts once for each {k}" if enough else
+            f"most of it is gone if every value counts once for each {k}, and there are only {who} "
+            "of them here" if who < SOME else
+            f"most of it is gone if every value counts once for each {k}"))
     mostly_there = np.isclose([e.pile, *e.place], at, rtol=1e-6).tolist() in (
         [True, True, False], [True, True, True], [False, True, True])
     where = "at" if mostly_there else {

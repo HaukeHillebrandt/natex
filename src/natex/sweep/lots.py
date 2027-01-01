@@ -22,6 +22,9 @@ they differ by a share r less, n of them are worth n / (1 + (n - 1) r) independe
 date as they are worth, with the average of all. From then on every row that is left counts like
 any other: in the averages, in their errors, and where a question needs a least number of them on
 both sides.
+
+A pile of rows at one value may come from a single maker who lists one machine in many sizes.
+``one_vote`` counts every value once for each maker.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ import numpy as np
 import pandas as pd
 
 from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.derived import raw
 from natex.sweep.feasts import day_numbers
 
 APART = 3  # days between rows that may still belong to one event: a launch takes a few days
@@ -44,6 +48,7 @@ FROM = 1.25  # below that it is chance
 CROWDED = 1 / 3  # share of the days of a period that have rows: beyond, two events often share one
 SINGLE = 0.8  # days per row from which on there is nothing to gain from counting days
 NEXT = 4  # dates before one, and as many after it, whose rows are compared with its own
+SOME = 5  # makers, or other names, that a pile has to come from
 SURE = 2.0  # standard errors by which rows of one date have to be more alike than others
 
 
@@ -234,5 +239,29 @@ def by_event(table: ColumnTable, running: str, targets: Iterable[str], group: st
     return table
 
 
+def one_vote(table: ColumnTable, r: Variable, place: tuple[float, float], usual: float
+             ) -> tuple[float, str, int] | None:
+    """A maker lists fourteen sizes of one machine, and all of them have the same width. How much of
+    a pile of rows at ``place``, where ``usual`` ones were expected, is left if every value counts
+    once for each maker? Also the column, and how many makers there are.
+
+    That is asked of columns that say whose rows these are: few rows have the same name there. Of
+    the firms of one sector many have 49 workers, and each of them counts."""
+    x, found = raw(r), []
+    for k, names in table.categories.items() if table.repeated(r.key) is None else ():
+        d = pd.DataFrame({"x": x, "name": names})[np.isfinite(x)]
+        known = d.dropna()
+        who = known["name"].nunique()
+        if k == r.source or who < SOME or len(known) > 10 * who:
+            continue
+        once = known.drop_duplicates()
+        there, each = (q["x"].between(*place) for q in (known, once))
+        few, fewer = usual * len(known) / len(d), (~each).sum() / max((~there).sum(), 1)
+        if there.sum() > few and fewer > 0:
+            left = (each.sum() - few * fewer) / ((there.sum() - few) * fewer)
+            found.append((float(left), k, once.loc[each, "name"].nunique()))
+    return min(found, default=None)
+
+
 __all__ = ["Arrivals", "alike", "arrivals", "as_counted", "as_events", "by_event", "by_the_day",
-           "rows_per_event"]
+           "one_vote", "rows_per_event"]
