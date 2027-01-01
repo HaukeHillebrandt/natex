@@ -50,6 +50,25 @@ def test_what_only_the_search_found_has_to_show_in_both_halves():
         assert grade_of(has_to_repeat(checks), comparison=True) == found
 
 
+@pytest.mark.parametrize("near, named, found", [
+    (True, "moderate", "moderate"), (None, "moderate", "weak"), (False, "moderate", "weak")])
+def test_something_has_to_tie_a_change_to_its_date(near, named, found):
+    """A steep but smooth curve fits as well, and the nearest rows do not say where the levels are:
+    two groups that part over the years are furthest from a smooth course somewhere."""
+    checks = [*FINE, Check("sharp", False, "a steep but smooth curve describes the data as well"),
+              Check("at the date itself", near, "", decisive=near is False)]
+    if near is not False:
+        assert grade_of(checks, comparison=True) == named
+    told = has_to_repeat(checks)
+    assert grade_of(told, comparison=True) == found
+    sharp = next(c for c in told if c.name == "sharp")
+    assert ("nothing shows that it happened at one date" in sharp.detail) is (near is None)
+    at_a_value = [replace(c, name="at the cutoff itself") if c.name == "at the date itself" else c
+                  for c in checks]
+    if near is None:
+        assert grade_of(has_to_repeat(at_a_value), comparison=True) == "moderate"
+
+
 def test_a_day_that_somebody_named_need_not_show_in_both_halves():
     sales = _sales(all_rise=True)
     for at, decides in ((), True), ((("sold", "2020-01-01", "tax"),), False):

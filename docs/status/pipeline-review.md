@@ -1,6 +1,7 @@
 # Does natex find the causal evidence in any table?
 
-A review of version 0.3, and what version 0.4 does about it. December 2026.
+A review of version 0.3, and what version 0.4 does about it. December 2026. What independent
+readers of the papers and a first large blind test added is from January 2027.
 
 **Version 0.3 did not.** It asked one question of a table: does a column of zeros and ones
 jump along a continuous number, or in part of a tidy panel? A table without such a column
@@ -65,6 +66,22 @@ below are from the reviewers' tables; the next section has both versions on the 
 One sentence of the generated paper was untrue: that discovery never reads the outcome. The
 survey ran the outcome as a running variable and wrote this next to it. The paper now says
 what was done.
+
+## What the papers can do that natex could not
+
+When the new search stood, four readers compared natex with the KDD paper, the thesis and the DEE
+paper, line by line. Two others checked what they found: of 76 statements 59 hold, 16 hold in part
+and one does not, and 15 things had been missed. What mattered most, and what became of it:
+
+| In the papers | In natex at that time | Now |
+|---|---|---|
+| SuDDDS looks for a group of several units that change together | one unit, or one category with a name | `subset` finds the best set of units for every date, and then the next set |
+| LoRD3 finds a cutoff that holds for a part of the rows | seen only if it showed in all rows | `within` tries every cutoff inside every group |
+| A cutoff can depend on two columns at once | found at one spot | `corner` finds limits that hold only below or above a value of another column. A slanted line is still found spot by spot |
+| The treatment can be a number: a dose, a price | yes or no | `dose` for amounts that units change in steps, `exposure` for amounts that were there before |
+| Every column may explain the treatment before the search begins | the running variables only | `natex discover` also takes out what the columns say that were declared as fixed before the treatment |
+| All columns and rows are searched together | pairs of the first four columns, 5,000 rows | all pairs of up to ten columns, and up to 100,000 rows if few such searches are needed. What is left out is named |
+| DEE uses all places where the treatment jumps to correct the comparison of everybody | the cutoffs along one column, and one smooth correction | all usable cutoffs, and each side of a cutoff is corrected by its own error. In 20 tables with two cutoffs the interval held the truth in 15 of 19 answers instead of 7 |
 
 ## The same tables, before and after
 
@@ -152,12 +169,21 @@ of 21 (4.6 per 100,000; published 4.5). See [benchmarks](../../benchmarks/README
   not data. Instruments have to be named.
 - **Work without rows near the place.** A few hundred rows rarely tell a jump from a steep
   curve. One treated state in a short panel is found only if somebody names it.
-- **Find a rule for one group only**, unless it shows in the pooled data as well.
+- **Tell what returns every year from the season.** Some countries cut the internet during school
+  exams, every summer. natex takes that for the season and says nothing.
+- **Search two well-known designs.** Children born after a day in September start school a year
+  later, every year anew. A case goes by lot to a strict or to a mild judge. Cutoffs that return
+  every year, and people who decide about others, are not searched.
 
 ## Still open
 
 - A pile of rows at a limit that is no round number is only found once somebody names it.
-- A boundary across two variables is found at one spot; joining the spots would make it
-  sharper.
-- Rules that need more than two variables, and changes that take longer than one period, are
-  found late or not at all.
+- A slanted boundary across two variables is found at one spot; joining the spots would make it
+  sharper. Rules that need more than two variables are found late or not at all.
+- Two groups that part slowly look much like two that part at one date. With a few hundred rows
+  natex mostly says nothing then, also where it was a date.
+- Where the distance between two groups follows a curve, the interval for a bend of it holds the
+  truth in 76 of 100 tables and not in 95. Those for steps hold it in 93 to 95.
+- A law that moves shares of one whole (the market shares of ten firms) is compared with nobody
+  when natex finds the date, but still with the other shares when the law is a column.
+- If ten similar columns pile up at one round number, this counts as ten signs and not as one.

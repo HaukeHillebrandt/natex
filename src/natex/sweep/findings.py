@@ -932,8 +932,20 @@ def after_search(t: Test, known: bool = False) -> Check:
 def has_to_repeat(checks: list[Check]) -> list[Check]:
     """The checks of a place that only the search found. It was chosen among thousands because it
     stood out, so one half of the data has to confirm what the other one shows. What somebody asked
-    about may be there and too small for half of the rows."""
-    return [replace(c, decisive=True) if c.name == HALVES else c for c in checks]
+    about may be there and too small for half of the rows.
+
+    And something has to tie the change to its date. Two groups that part over the years are
+    furthest from a smooth course somewhere, and that is no event."""
+    loose = any(c.name == NEAREST[0] and c.passed is None for c in checks)
+
+    def needed(c: Check) -> Check:
+        if c.name == "sharp" and loose and c.passed is False:
+            return replace(c, decisive=True, detail=(
+                f"{c.detail}, and the nearest rows do not tell where the levels are: nothing shows "
+                "that it happened at one date"))
+        return replace(c, decisive=True) if c.name == HALVES else c
+
+    return [needed(c) for c in checks]
 
 
 def twice_at_one_place(t: Test, two: tuple[str, str, float] | None) -> Check | None:

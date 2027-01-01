@@ -62,6 +62,23 @@ def test_two_columns_without_a_common_scatter(seed):
     assert found(_deaths(seed, cars=4, common=1.0)) is None
 
 
+@pytest.mark.parametrize("what", ["notes", "names"])
+def test_who_fills_in_the_table_says_nothing_about_the_world(what):
+    """Two columns of notes that begin at one place, or two that say "unknown" there, are no luck:
+    somebody worked on the table. That is no reason to believe a third column."""
+    df, rng = _deaths(0), np.random.default_rng(1)
+    late = df.age >= 21
+    for k in ("first", "second"):
+        seen = rng.random(len(df)) < np.where(late, 0.95, 0.15)
+        df[k] = np.where(seen, rng.choice(["a", "b"], len(df)), None if what == "notes" else "unknown")
+    table = build_table(df)
+    keys = [f"{k} is reported" if what == "notes" else f"{k} = unknown" for k in ("first", "second")]
+    assert all(k in table for k in keys)
+    two = [_break(k, q) for k, q in zip(keys, (0.001, 0.03))]
+    assert second_column(table, two, lambda t, o: _ask_at(t, o, np.random.default_rng(0), 199),
+                         4, 0.01) is None
+
+
 def test_a_place_that_was_only_found_needs_more():
     fine = [Check(k, True, "") for k in ("sharp", "window", "held-out halves", "clear size")]
     found, named = (after_search(_break("cars", 0.03), known) for known in (False, True))
