@@ -526,11 +526,15 @@ policies, amounts and feasts are corrected as families of their own.
    column that broke at the date is asked by itself, first next to the date and, where few rows
    are near it, over the whole course of the groups. Cells with several names ("Industry,
    Academia") are searched name by name, and compared as whole cells, which do not overlap.
-3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves
-   the others, all others leave it. Such mirror images are dropped. Counties with low wages are also
+3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves the
+   others, all others leave it. Such mirror images are dropped. Counties with low wages are also
    poor and in the South: if a group moved, or all rows, or if two amounts go together, the change
    is told as what explains it better when both are measured at once, and the other one is named
-   beside it.
+   beside it. Each is told only if it has something of its own to say: next to the other one a
+   third of its change has to be left, in the same direction, and half of it for a set of units
+   that the search put together because they changed most. If a wage floor lifts all low wages,
+   poor states lose jobs because of the wage, and the counties that lost most are those with most
+   of what matters, with some luck added.
 4. **Lead with the outcome.** If a yes/no column flips at the cutoff for at least 40% of the
    rows, the finding is what else changed there; the flip is its reason.
 5. **Check and grade.**

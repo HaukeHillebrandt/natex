@@ -994,6 +994,16 @@ def _by_law(table: ColumnTable, t: Test, law: Test) -> bool:
     return abs(moved(y - law.adoption.estimate * x)) < abs(moved(y)) / 3
 
 
+def _nearly_those_with(table: ColumnTable, t: Test, law: Test) -> bool:
+    """Are units that the search put together those that got a law at that time, give or take one in
+    five? Chance adds a few to them and leaves others out."""
+    if t.design != "did" or law.design not in LAWS or not table[t.group].members or (
+            not _same_time(t, law)):
+        return False
+    mine, theirs = _leavers(table, t), _leavers(table, law)
+    return bool((mine & theirs).sum() >= 0.8 * (mine | theirs).sum())
+
+
 def _clearest_first(table: ColumnTable, events: list[Event]) -> list[Event]:
     """Events in the order in which one may hide the next. The units that changed together may be
     those with a new law, or some of them. It says why they changed, so it comes before them,
@@ -1007,9 +1017,10 @@ def _clearest_first(table: ColumnTable, events: list[Event]) -> list[Event]:
         for o in [o for o in events if id(o) in laws and o.lead.running == e.lead.running]:
             both, law = (mine & laws[id(o)]).sum(), laws[id(o)].sum()
             same = [m for m in o.members for t in e.members if m.target == t.target]
-            if same and both >= 0.95 * mine.sum() and (
+            if same and _nearly_those_with(table, e.lead, o.lead) or (
+                    same and both >= 0.95 * mine.sum() and (
                     both >= 0.95 * law and _same_time(o.lead, e.lead)
-                    or any(_by_law(table, e.lead, m) for m in same if m.target == e.lead.target)):
+                    or any(_by_law(table, e.lead, m) for m in same if m.target == e.lead.target))):
                 p[id(o)] = min(p[id(o)], e.lead.p_value)
     return sorted(events, key=lambda e: (e.lead.design != "within", p[id(e)], id(e) not in laws))
 
@@ -1046,7 +1057,8 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
                     continue
                 theirs = _leavers(table, o.lead)
                 inside = (mine & theirs).sum()
-                if t.group is not None and inside >= 0.95 * mine.sum():  # a part of their group
+                if t.group is not None and (inside >= 0.95 * mine.sum()  # a part of their group
+                                            or _nearly_those_with(table, t, o.lead)):
                     left = [m for m in e.members if not _told_by(table, m, o, rng)]
                     if not left and t.group != o.lead.group:
                         o.parts.append(t)

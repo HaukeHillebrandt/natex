@@ -25,7 +25,7 @@ from natex.sweep.exposed import (
 )
 from natex.sweep.exposure import slopes_of
 from natex.sweep.findings import Effect
-from natex.sweep.runner import sweep
+from natex.sweep.runner import Event, sweep
 
 
 @pytest.fixture
@@ -431,6 +431,50 @@ def test_mirror_images_are_told_once(rng):
     kept, gone = told_once(table, [Event(back), Event(t)], None)
     assert gone == 1 and [e.lead.target for e in kept] == ["jobs"]
     assert [p.target for p in kept[0].parts] == ["low wage share"]
+
+
+def lifted(rng, per_point=0.0, states=48):
+    """In 2009 every state below 7.25 dollars is lifted to 7.25, and every dollar costs two jobs.
+    Where wages were low there is more poverty."""
+    year, low = np.arange(2000, 2019), rng.choice([5.15, 5.5, 5.85, 6.15, 6.5, 7.25, 7.5, 8.0], states)
+    poverty = (12 + 4 * (7.25 - low) + rng.normal(0, 2, states)).round(1)
+    wage = np.where(year >= 2009, np.maximum(low[:, None], 7.25), low[:, None])
+    jobs = (rng.normal(60, 3, (states, 1)) + rng.normal(0, 0.5, year.size).cumsum()
+            + rng.normal(size=wage.shape) - 2 * (wage - wage[:, :1])
+            + per_point * poverty[:, None] * (year >= 2009))
+    u, t = (x.ravel() for x in np.indices(jobs.shape))
+    return pd.DataFrame({"state": [f"S{i:02d}" for i in u], "year": year[t], "poverty": poverty[u],
+                         "minwage": wage.ravel(), "jobs": jobs.ravel().round(2)})
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("per_point, told", [(0.0, ["minwage"]), (-0.3, ["minwage", "poverty"])])
+def test_what_goes_with_a_wage_floor_is_not_told_once_more(seed, per_point, told):
+    """"A drop in jobs in 2009 where poverty is high" stood beside the wage as a strong finding of
+    its own. It stays if poverty does something by itself."""
+    rng = np.random.default_rng(seed)
+    table = build_table(lifted(rng, per_point))
+    tests = [min(run_job(table, job, rng, replicas=99), key=lambda t: t.p_value) for job in (
+        Job("dose", "year", ("jobs",), "minwage", "state"),
+        Job("exposure", "year", ("jobs",), "poverty", "state", at=2009.0))]
+    assert all(t.p_value < 0.01 for t in tests)
+    kept, gone = told_once(table, [Event(t, [t]) for t in tests], None)
+    assert sorted(e.lead.group for e in kept) == told and gone == 2 - len(told)
+
+
+@pytest.mark.parametrize("seed", [0, 2])
+def test_counties_that_fell_most_are_no_group_besides_the_amount(seed):
+    """From 2001 on every point of workers in manufacturing costs jobs. The counties with the
+    most of them were told once more, as a group that fell more than the others."""
+    rng = np.random.default_rng(seed)
+    year, share = np.arange(1990, 2015), rng.uniform(5, 45, 60).round(1)
+    y = (rng.normal(62, 3, (60, 1)) + 0.1 * (year - 1990) + rng.normal(0, 1.2, (60, year.size))
+         - 0.2 * share[:, None] * (year >= 2001))
+    u, t = (x.ravel() for x in np.indices(y.shape))
+    d = pd.DataFrame({"county": [f"County {i + 1:02d}" for i in u], "year": year[t],
+                      "manufacturing share": share[u], "employment": y.ravel().round(1)})
+    found = sweep(d, designs=["subset", "exposure"], replicas=99, rng=rng).findings
+    assert [f.test.design for f in found] == ["exposure"]
 
 
 def test_nothing_is_reported_where_nothing_happens():
