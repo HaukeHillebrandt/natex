@@ -663,12 +663,12 @@ def test_an_effect_that_stays_is_told_as_before():
 
 
 def test_of_a_grant_and_its_running_maximum_the_better_one_is_told():
-    df = _grants()
-    f, checks = _law(df)
-    assert f.test.group == "grant" and f.grade == "strong"
-    assert f.headline == "A rise in hours while grant is in force"
-    assert checks["gone afterwards"].passed is True and "lasts" not in checks
+    for known in (1.0, 0.9):
+        f, checks = _law(_grants(known=known))
+        assert f.test.group == "grant" and f.grade == "strong"
+        assert f.headline == "A rise in hours while grant is in force"
+        assert checks["gone afterwards"].passed is True and "lasts" not in checks
     assert _law(_grants(later=30.0))[0].test.group == "cgrant"
     # a column whose name says that it is the change of another one is a mark and no more
-    table = build_table(df.rename(columns={"grant": "ccgrant"}))
+    table = build_table(_grants(known=1.0).rename(columns={"grant": "ccgrant"}))
     assert table.skipped["ccgrant"] == "the change in cgrant"
