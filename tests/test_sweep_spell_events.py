@@ -95,7 +95,8 @@ def test_what_ended_is_not_told_as_lasting():
 
 def test_a_change_in_one_town_only():
     f, = _told(_swept(_visits(only="Ash", wait=12.0), "its", "did"))
-    assert (f.test.kind, f.test.design, f.grade) == ("spell", "did", "strong")
+    assert (f.test.kind, f.test.design, f.grade) == ("spell", "did", "moderate")
+    assert {c.name for c in f.checks if c.needed and not c.passed} == {"placebo groups"}  # 4 towns
     assert f.headline.startswith("A temporary rise in ")
     assert " for Ash from 2020-03-" in f.headline and f.headline.endswith(
         ", but not for the others")

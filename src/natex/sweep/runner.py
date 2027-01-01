@@ -183,6 +183,7 @@ from natex.sweep.refusals import (
     unasked_groups,
     unusable,
 )
+from natex.sweep.repeated import counted_once
 from natex.sweep.spell_events import (
     at_once,
     both_ends,
@@ -2106,7 +2107,7 @@ def _examine_events(
             if t.design == "within" and (more := other_edge(table, rel.two, e, result, g)):
                 result.add(more)
             for check in (who_is_listed(table, t, g), more_than_its_usual_steps(
-                    table, t, result.effect, g)) if t.clear else ():
+                    table, t, result.effect, g) or counted_once(table, result)) if t.clear else ():
                 if check is not None:
                     result.add(check)
             if t.clear:

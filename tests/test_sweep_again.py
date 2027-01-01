@@ -237,14 +237,16 @@ def test_two_ages_are_two_findings():
 
 
 def test_a_group_may_leave_the_others_and_come_back(tmp_path):
-    """After four of ten years all is as before: that is one change, and not two."""
+    """After four of ten years all is as before: that is one change, and not two. It is not strong:
+    one of four towns has the largest change whatever happens."""
     df = towns(np.random.default_rng(5), (3, 1.5), (7, -1.5))
     out = sweep(df, rng=np.random.default_rng(0), designs=["did"])
     (away,), _ = told(out, 2013, near=0.3)
     # a wave that everybody rides is no change that everybody saw on that day
     assert away.headline.startswith("A temporary rise in price for Ash from ")
     assert away.headline.endswith(", but not for the others") and away.test.kind == "spell"
-    assert away.grade == "strong" and abs(away.test.end - 2017) < 0.3
+    assert away.grade == "moderate" and abs(away.test.end - 2017) < 0.3
+    assert {c.name for c in away.checks if c.needed and not c.passed} == {"placebo groups"}
     assert lead_figure(out.table, away, tmp_path, "lead").png.exists()
 
 

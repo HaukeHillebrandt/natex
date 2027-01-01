@@ -128,6 +128,7 @@ CALM, ONE_GROUP, MIX, POSSIBLE = ("others stay calm", "no single group", "mix of
                                   "possible levels")
 LISTED = "who is listed"  # see :mod:`natex.sweep.listed`
 HALVES = "held-out halves"
+BEGINS = "inside the table"
 USUAL = "more than its usual steps"  # see :mod:`natex.sweep.stocks`
 # What these say when they fail is another explanation: it happened to everybody, the table was
 # kept in another way, one group did it all, other kinds of rows came in, or the size cannot be.
@@ -152,6 +153,7 @@ UNITS = {"seconds", "minutes", "hours", "days", "weeks", "months", "quarters", "
          "meters", "metres", "cm", "mm", "kg", "tons", "dollars", "euros"}
 SETTLED = 0.001  # a break in one column this sharp settles the place for the others
 A_QUARTER = 0.25  # a group with this share of the rows, or less, is not what "the rows" do
+FEW_THERE = 0.05  # of all rows on one side of a jump in their number: a list begins or ends there
 SWITCH = 0.4  # a yes/no column that flips for this share of the rows acts like a rule
 # A curve bends everywhere a little. At 19 in 20 other points the trend may change by half of a
 # bend at most, and by a fifth where a rise turns into a fall or the reverse: the top of every
@@ -1025,11 +1027,16 @@ def _by_definition(v: Variable, x: np.ndarray, c: float, h: float) -> list[Check
 
 def _placebo(p: float, k: int, what: str, larger: int | None = None, why: str = "") -> Check:
     """Is the change larger than at the ``k`` other places? ``larger`` counts those where it is not:
-    where p is the rank among them, it says so itself. ``why`` adds to p what it cannot tell."""
+    where p is the rank among them, it says so itself. ``why`` adds to p what it cannot tell.
+    One of four groups has the largest change of them all whatever happens: that is no failure, but
+    as long as there are fewer than nine others, the finding is not "strong"."""
     if larger is None and np.isfinite(p):
         larger = round(p * (k + 1)) - 1
     share = f"{k - larger}" if larger else "all"
     most = 0.05 if what == "groups" else 0.10
+    if what == "groups" and larger == 0 and p > 0.10:
+        return Check(f"placebo {what}", None, f"larger than at all of {k} other groups, but one of "
+                     f"{k + 1} has the largest change whatever happens (p = {p:.2g}{why})", needed=True)
     return _verdict(
         f"placebo {what}", p, p <= max(most, 1.001 / (k + 1)),
         f"larger than at {share} of {k} other {what} (p = {p:.2g}{why})",
@@ -1963,6 +1970,15 @@ def _in_rows(e: Effect, level: float) -> Effect:
                    right=each * e.right, ci=(each * e.ci[0], each * e.ci[1]))
 
 
+def _inside(x: np.ndarray, t: Test, up: bool, rows: str) -> Check:
+    """Where hardly any row lies on one side, a list begins or ends: with its own limit for who is
+    listed, or with a limit in the world, such as a minimum wage. Only a rule tells them apart."""
+    share, side = float(np.mean((x < t.cutoff) == up)), "below" if up else "above"
+    return Check(BEGINS, share > FEW_THERE, f"{share:.0%} of all {rows} lie {side}" if share > FEW_THERE
+                 else f"only {share:.1%} of all {rows} lie {side}: the list may "
+                 f"{'begin' if up else 'end'} here because of its own limit for who is listed")
+
+
 def _count(table: ColumnTable, t: Test, r: Variable, window: float | None = None) -> Finding:
     """The number of rows jumps or bends: bunching, avoidance, a wave of new entries."""
     timed = t.design == "arrivals"
@@ -1994,8 +2010,9 @@ def _count(table: ColumnTable, t: Test, r: Variable, window: float | None = None
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
     away = center - t.cutoff
     near = np.abs(away) < fit.bandwidth
-    spread = tuple(float(np.mean((z - line[0] - line[1] * away)[near & side] ** 2))
-                   for line, side in zip(fit.lines, (away < 0, away >= 0)))
+    rest = [(z - line[0] - line[1] * away)[near & side]
+            for line, side in zip(fit.lines, (away < 0, away >= 0))]
+    spread = [float(np.mean(off**2)) if off.size else float("nan") for off in rest]
     e = in_averages(e, *spread) if t.kind == "jump" and np.isfinite(spread).all() else e
     where = _where(r, t)
     rows = table.rows_are if unit is None else f"units ({table.panel.unit})"
@@ -2022,6 +2039,8 @@ def _count(table: ColumnTable, t: Test, r: Variable, window: float | None = None
     step = step_name(float(edges[1] - edges[0]), r)
     unit = f"per {step}"
     up = e.estimate > 0
+    if t.kind == "jump" and not timed:
+        checks.append(_inside(x if keep is None else x[keep], t, up, all_))
     if t.kind == "jump":
         told = _told(None, e)
         headline = _title(t, f"The number of {of} {'jumps' if up else 'drops'} {where}",

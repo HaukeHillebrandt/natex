@@ -1,0 +1,99 @@
+"""Was a number measured again, or only carried on?
+
+Where nothing new is known, many tables repeat the number of the period before: the nine robots of
+four quarters in a row were counted once and not four times. No test knows that. To it they are
+four measurements without any scatter, beside which every step looks clear, and it happens on the
+day on which somebody looked up the next number. A price or a rate that somebody sets stays the
+same as well: its step is a cause to look at, and no effect.
+
+What is measured anew may come out the same, too, if it is rounded or a small count, and nothing
+stays nothing. So a series only counts as carried on if more than half of its steps are none at
+all although the others are large. Then every number counts once, and a change needs as many of
+them on both sides as any other one needs periods.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from scipy.special import ive
+from scipy.stats import binom
+
+from natex.sweep.beside import _rows
+from natex.sweep.breaks import LAST
+from natex.sweep.columns import ColumnTable, Variable
+from natex.sweep.derived import _step
+from natex.sweep.designs import SPELL
+from natex.sweep.findings import Check, Finding, logs_of
+from natex.words import format_number
+
+CARRIED = "measured again"
+BY_CHANCE = 0.001  # how often as many values that are measured anew would come out the same
+
+
+def readings(y: np.ndarray, top: float | None = None, at: int | None = None) -> np.ndarray | None:
+    """Which values are numbers of their own, if most only repeat the one before. None: the series
+    is measured in every period, as far as one can see. ``top``: the largest value that there can
+    be. ``at``: the first value after the change, whose step says nothing about the others."""
+    step = np.diff(y)
+    same = np.abs(step) <= 1e-9 * np.abs(y[1:])
+    asked = ~(same & ((y[1:] == 0) | (y[1:] == top)))  # nothing stays nothing, and all stays all
+    if at is not None:
+        asked[at - 1] = False
+    n, again = int(asked.sum()), int((asked & same).sum())
+    moves = np.abs(step[asked & ~same])
+    usual = np.median(moves) if moves.size else np.ptp(y)
+    if 2 * again <= n or usual == 0:
+        return None
+    unit = _step(y)
+    chance = unit / usual
+    if unit >= 1 and y.min() >= 0:  # two counts that are both about 9 are equal in 1 of 11 cases
+        chance = max(chance, float(ive(0, 2 * y[1:][asked]).mean()))
+    if binom.sf(again - 1, n, min(chance, 1.0)) > BY_CHANCE:
+        return None
+    return np.r_[True, ~same]
+
+
+def _in_the_table(v: Variable, y: np.ndarray) -> np.ndarray:
+    """Values as they are printed: dollars and not their logarithm, and the two numbers that a
+    yes/no column stands for."""
+    for no, yes in v.pairs.values():
+        return no + y * (yes - no)
+    base = logs_of(v)
+    return y if base is None else np.array([float(f"{x:.9g}") for x in base**y])
+
+
+def counted_once(table: ColumnTable, f: Finding) -> Check | None:
+    """Where the numbers of a series are carried on: are there enough of them on both sides of the
+    date, or within and beside the time that was different? (A whole number that seldom moves in a
+    series of 30 periods or more is a matter of :mod:`natex.sweep.stocks`.)"""
+    t = f.test
+    if t.design not in ("its", "did") or t.kind not in ("jump", SPELL) or t.target not in table:
+        return None
+    v, (x, y) = table[t.target], _rows(table, t)
+    when, row = np.unique(x, return_inverse=True)
+    y = _in_the_table(v, np.bincount(row, y) / np.bincount(row))
+    at = int(np.searchsorted(when, t.cutoff - 1e-9))
+    top = 1.0 if v.kind == "binary" and not v.pairs else v.top  # a share of the rows
+    new = readings(y, top, at) if 0 < at < when.size else None
+    if new is None:
+        return None
+    if t.kind == SPELL:
+        inside = (when >= t.cutoff - 1e-9) & (when < t.end - 1e-9)
+        sides = ((inside, 2, "at that time"), (~inside, LAST + 1, "before and after it"))
+    else:
+        near = np.abs(when - t.cutoff) < f.effect.bandwidth
+        before = when < f.evidence.get("climb", (t.cutoff,))[0] - 1e-9
+        sides = ((near & before, LAST + 1, "before that date"),
+                 (near & (when >= t.cutoff - 1e-9), LAST + 1, "after that date"))
+    counts = [1 + int(new[side][1:].sum()) for side, _, _ in sides]
+    for (side, few, where), n in zip(sides, counts):
+        if n < few:
+            what = (f"one and the same number, {format_number(float(y[side][0]))}, stands"
+                    if n == 1 else f"only {n} different numbers stand")
+            return Check(CARRIED, False, (
+                f"{where} {what} in {int(side.sum())} periods: most numbers of this series are "
+                "carried on from one period to the next, or set, and each of them counts once"),
+                decisive=True)
+    return Check(CARRIED, True, (
+        "most numbers of this series are carried on from one period to the next, but there are "
+        f"{counts[0]} of them {sides[0][2]} and {counts[1]} {sides[1][2]}"))
