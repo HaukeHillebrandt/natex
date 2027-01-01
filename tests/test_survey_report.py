@@ -118,6 +118,66 @@ def test_the_survey_opens_with_the_figure_of_the_clearest_finding(surveyed):
     assert res.search["findings"][0]["headline"] == "A jump in pay at score = 60"
 
 
+def _with_an_empty_search(status, **rdd):
+    """A survey whose search found nothing, while the discontinuity method has this status."""
+    result = _doctored_result()
+    result["families"]["rdd"] |= {"status": status, "reason": "aid jumps at a + b = 100"} | rdd
+    result["families"]["dee"]["status"] = status  # a check, which never opens a page
+    result["search"] = {"title": "scores.csv", "summary": "0 findings · 12 questions asked",
+                        "findings": [], "nothing": "No break in these data stands out from chance.",
+                        "how": []}
+    return result
+
+
+def test_what_a_method_found_opens_the_page_when_the_search_found_nothing(tmp_path):
+    """The page said "No break in these data stands out from chance", and right below it a method
+    was credible."""
+    (tmp_path / "jump.png").write_bytes(b"a picture")
+    figures = {"A jump in pay at a + b = 100": "jump.png", "How aid changes": "jump.png"}
+    result = _with_an_empty_search("credible", figures=figures) | {"context": "Pupils in 2020."}
+    html = write_survey_report(result, tmp_path).read_text(encoding="utf-8")
+    first, rest = html[html.index("<article"):].split("</article>", 1)
+    assert re.findall(r"<(figure|p)\b", first)[:2] == ["figure", "p"]
+    assert "<p>Pupils in 2020. Aid jumps at a + b = 100. " + FAMILIES["rdd"].caveat in first
+    assert "1 finding by regression discontinuity, none by the search · 12 questions asked" in html
+    assert "stands out from chance" not in html and "<article" not in rest
+    assert '<details id="rdd">' in rest  # its first figure is on top already
+    text = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert text.index("![A jump in pay at a + b = 100](jump.png)") < text.index("## What each")
+    # without the search nothing is said about it
+    html = write_survey_report(result | {"search": None}, tmp_path).read_text(encoding="utf-8")
+    assert "1 finding by regression discontinuity · only the individual methods were run" in html
+    # two methods that find something both open the page
+    result["families"]["kink"] = result["families"]["rdd"] | {"reason": "pay bends at a = 50"}
+    html = write_survey_report(result, tmp_path).read_text(encoding="utf-8")
+    assert "2 findings by regression discontinuity and regression kink, none by the search" in html
+    assert html.count("<article") == 2
+
+
+def test_a_usable_design_without_an_effect_is_told_beside_the_empty_search(tmp_path):
+    html = write_survey_report(_with_an_empty_search("design"), tmp_path).read_text("utf-8")
+    assert ("<p>The search: no break in these data stands out from chance. Regression "
+            "discontinuity found a usable design: Aid jumps at a + b = 100.</p>") in html
+    assert "0 findings · 12 questions asked" in html and "<article" not in html
+
+
+def test_a_slanted_rule_that_only_a_method_finds_opens_the_survey(tmp_path):
+    """Aid from 120 points in two tests together on. Along each test alone the share of pupils with
+    aid rises slowly, so the search is right to find nothing."""
+    pytest.importorskip("matplotlib")
+    rng = np.random.default_rng(5)
+    reading, maths = rng.uniform(20, 100, (2, 1000)).round(1)
+    aid = (rng.random(1000) < np.where(reading + maths >= 120, 0.9, 0.1)).astype(int)
+    pay = (200 + 0.9 * (reading + maths) + 60 * aid + rng.normal(0, 60, 1000)).round(1)
+    res = survey(pd.DataFrame({"reading": reading, "maths": maths, "aid": aid, "pay": pay}),
+                 rng=np.random.default_rng(0), out_dir=tmp_path, outcomes=["pay"], seed=0)
+    assert res.search["findings"] == [] and res.families["rdd"].status == "credible"
+    html = (tmp_path / "report.html").read_text(encoding="utf-8")
+    first = html[html.index("<article"):html.index("</article>")]
+    assert re.findall(r"<(figure|p)\b", first)[:2] == ["figure", "p"]
+    assert "A jump in pay at reading + 0." in first and "stands out from chance" not in html
+
+
 def test_the_page_needs_no_template_engine_and_loads_nothing(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "jinja2", None)
     res = survey(_plain_cross_section(), rng=np.random.default_rng(1), out_dir=tmp_path,

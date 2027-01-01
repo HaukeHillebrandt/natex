@@ -379,7 +379,7 @@ def survey(
         typer.echo(str(exc))
         raise typer.Exit(code=2) from None
     if res.search is not None:
-        typer.echo(res.search["summary"])
+        typer.echo(f"{'search':<10}{res.search['summary']}")
         _echo_findings((f["grade"], f["headline"]) for f in res.search["findings"])
     for name, fam in res.families.items():
         typer.echo(fill(fam.reason, 110, initial_indent=f"{name:<10}{fam.status:<14}",

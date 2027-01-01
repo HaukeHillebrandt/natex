@@ -13,10 +13,11 @@ uv run natex survey data.csv --context "<where the data came from, one sentence>
 
 This does two things and writes one report. First it runs the search of `natex sweep`:
 every column against every date and measured column, for all rows and each group. Its
-findings open the report, figure first (the natex-sweep skill says how to refute and present
-them; use that skill alone when nobody asked about particular methods or there are several
-tables). Then it tries ALL seven method families, in a fixed order, and gives a verdict for
-each, including reasoned SKIPs. The seven families:
+findings open the report, figure first, or what one of the families found when the search found
+nothing (the natex-sweep skill says how to refute and present them; use that skill alone when
+nobody asked about particular methods or there are several tables). Then it tries ALL seven
+method families, in a fixed order, and gives a verdict for each, including reasoned SKIPs. The
+seven families:
 
 - **rdd** — regression discontinuity: finds places where a yes/no column jumps along a
   measured one, then checks each place and measures how far every outcome jumps there.

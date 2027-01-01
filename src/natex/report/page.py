@@ -15,7 +15,8 @@ linked). Nothing is computed here.
 ``doubtful``   [headline, what speaks against it] of breaks that failed the checks
 ``methods``    one dict per method family: ``name``, ``title``, ``about``, ``status``,
                ``label``, ``reason``, ``figures`` ({path, caption}), ``numbers`` ([name,
-               value]), ``tables`` ({title, columns, rows}), ``notes``, ``error``
+               value]), ``tables`` ({title, columns, rows}), ``notes``, ``error``,
+               and ``on_top`` when one of the findings above is its own
 ``how``        paragraphs on what was searched; ``accounts`` the details per table
 ``run``        version, seed and date
 """
@@ -140,7 +141,7 @@ def _method(m: dict, folder: Path) -> str:
     notes = "".join(f'<p class="soft">{escape(n)}</p>' for n in m["notes"])
     error = f"<p>Stopped with: {escape(m['error'])}</p>" if m["error"] else ""
     about = f"<p>{escape(m['about'])}</p>" if m["about"] else ""
-    shown = " open" if m["status"] == "credible" and m["figures"] else ""
+    shown = " open" if m["status"] == "credible" and m["figures"] and not m.get("on_top") else ""
     return (f'<details id="{escape(m["name"], quote=True)}"{shown}><summary>{escape(m["title"])}'
             f"</summary><div>{figures}{about}{error}{tables}{notes}</div></details>")
 

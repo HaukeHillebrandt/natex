@@ -32,7 +32,7 @@ from natex.report.style import (
 )
 from natex.report.style import mpl as _mpl
 from natex.report.style import save as _save
-from natex.words import any_of, number_or_dash, tick_text
+from natex.words import number_or_dash, tick_text
 
 if TYPE_CHECKING:
     from natex.data.spec import Dataset
@@ -517,8 +517,9 @@ def rdd_figures(
         cutoff = float(x[best.members[upper]].min()) if place is None else place
         where = summary.get("where") or f"{name} = {_full(cutoff)}"
     else:
-        name, where = f"distance to the boundary in {any_of(list(spec.forcing))}", "the boundary"
-        x, cutoff = across(dataset, best)
+        name, where = "distance to the boundary (standard deviations)", "the boundary"
+        x, first = across(dataset, best)
+        x, cutoff = x - first, 0.0
     figs["density_hist"] = density_hist(
         signed_distance(dataset, best) if place is None else x - place,
         out_dir=out,

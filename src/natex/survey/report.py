@@ -17,6 +17,7 @@ from natex.words import capitalized, format_number
 
 SURVEY_BANNER = "Automated search — verify before citing"
 CHECKED = "check done"  # DEE has no design of its own
+ONLY_METHODS = "only the individual methods were run"
 MISSING = "—"
 MAX_ROWS = 30  # per table on the page; the file of the family has them all
 
@@ -90,17 +91,22 @@ def _decision(applicability: dict) -> Iterable[str]:
         yield f"The advice for this method could not be used: {applicability['guidance_error']}"
 
 
+def _caveats(name: str, fam: dict) -> list[str]:
+    """What a method cannot rule out; the first one holds for every result of it."""
+    told = (fam.get("diagnostics") or {}).get("caveats")
+    return [str(c) for c in told or ([FAMILIES[name].caveat] if name in FAMILIES else [])]
+
+
 def _method(name: str, fam: dict) -> dict:
     known = FAMILIES.get(name)
     status = str(fam.get("status") or "failed")
     diagnostics = {k: v for k, v in (fam.get("diagnostics") or {}).items() if k not in _NOT_SHOWN}
-    caveats = (fam.get("diagnostics") or {}).get("caveats") or ([known.caveat] if known else [])
     figures = [{"path": path, "caption": caption}
                for caption, path in (fam.get("figures") or {}).items()]
     ran = status not in ("skipped", "needs_input")
     notes = [*_decision(fam.get("applicability") or {}),
              *([fam["no_figure_reason"]] if ran and fam.get("no_figure_reason") else []),
-             *map(str, caveats),
+             *_caveats(name, fam),
              *([f"All numbers: {fam['details_path']}"] if fam.get("details_path") else [])]
     return {
         "name": name,
@@ -135,6 +141,46 @@ def _dataset_lines(result: dict) -> list[str]:
     return out + [str(n) for n in (result.get("coverage") or {}).get("notes") or []]
 
 
+def _plain(m: dict) -> str:
+    """The name of a method inside a sentence."""
+    return m["title"][0].lower() + m["title"][1:]
+
+
+def _found_by(m: dict, caveats: list[str], about: str | None, table: str) -> dict:
+    """What a method found, told like a finding of the search: its figure, then one paragraph."""
+    lead = m["figures"][0] if m["figures"] else {"caption": m["title"], "path": None}
+    found = m["reason"].rstrip(".") + "."
+    return {
+        "headline": lead["caption"], "figure": lead["path"], "more": None,
+        "alt": f"{lead['caption']}. {found}",
+        "paragraph": " ".join(s for s in (about, found, *caveats[:1]) if s),
+        "grade": m["label"], "table": table, "members": None, "also": [], "p": "",
+        "checks": [[None, "not settled", c] for c in caveats[1:]],
+        "verdict": f"Found by {_plain(m)}"}
+
+
+def _put_methods_first(page: dict, result: dict) -> None:
+    """Open the page with what the methods found when the search found nothing. It used to say
+    that nothing stands out from chance, right above a method with a clear result."""
+    able = [m for m in page["methods"] if m["name"] != "dee"]  # a check finds nothing itself
+    found = [m for m in able if m["status"] == "credible"]
+    if found:
+        families = result["families"]
+        page["findings"] = [_found_by(m, _caveats(m["name"], families[m["name"]] or {}),
+                                      result.get("context"), page["title"]) for m in found]
+        for m in found:
+            m["on_top"] = True
+        by = f"{len(found)} finding{'s'[:len(found) - 1]} by {' and '.join(map(_plain, found))}"
+        first, _, rest = page["summary"].partition(" · ")
+        page["summary"] = (
+            f"{by}, none by the search · {rest}" if first == "0 findings" else
+            f"{by} · {'the search could test nothing' if result.get('search') else ONLY_METHODS}")
+    usable = [f"{m['title']} found a usable design: {m['reason'].rstrip('.')}."
+              for m in able if m["status"] == "design"]
+    if usable and (said := page.get("nothing")):
+        page["nothing"] = " ".join([f"The search: {said[0].lower()}{said[1:]}", *usable])
+
+
 def survey_page(result: dict) -> dict:
     """The page (see :mod:`natex.report.page`) for the content of ``survey.json``."""
     families = result.get("families") or {}
@@ -142,10 +188,12 @@ def survey_page(result: dict) -> dict:
     names += [n for n in families if n not in FAMILY_ORDER]
     page = dict(result.get("search") or {
         "title": str((result.get("dataset") or {}).get("source") or "Survey"),
-        "summary": "Only the individual methods were run", "findings": []})
+        "summary": capitalized(ONLY_METHODS), "findings": []})
     seed = "" if result.get("seed") is None else f", seed {result['seed']}"
-    page["summary"] = f"{page['summary']} · {SURVEY_BANNER}"
     page["methods"] = [_method(n, families[n] or {}) for n in names]
+    if not page["findings"]:
+        _put_methods_first(page, result)
+    page["summary"] = f"{page['summary']} · {SURVEY_BANNER}"
     page["how"] = [*page.get("how", []), *_dataset_lines(result)]
     page["run"] = (f"natex {result.get('natex_version') or ''}{seed}, "
                    f"{str(result.get('created') or '')[:10]}")

@@ -174,6 +174,34 @@ def test_a_boundary_in_two_variables_gets_a_map(tmp_path, monkeypatch):
     assert {"with aid", "without aid", "test", "need", "distance to the boundary"} <= set(texts)
 
 
+def test_a_slanted_boundary_is_drawn_along_the_score_that_it_is_named_after(tmp_path, monkeypatch):
+    """The axis counted standard deviations without saying so, and the boundary lay at 0.06 of
+    them, not at 0."""
+    pytest.importorskip("matplotlib")
+    texts, rng = _titles(monkeypatch), np.random.default_rng(3)
+    xy, scale, normal = rng.uniform(0, 100, (2, 600)), np.array([20.0, 25.0]), np.array([0.8, 0.6])
+    from_row = normal @ ((xy - 50) / scale[:, None])  # the boundary is 0.06 from this row
+    score = xy[0] + 0.6 * xy[1]  # 0.6 / 25 over 0.8 / 20
+    t = (from_row >= 0.06).astype(float)
+    line = {"values": xy, "normal": normal, "scale": scale, "center": 50 + 0.06 * normal * scale}
+    design = _rdd()["designs"][0] | {
+        "running": ["test", "need"], "running_scale": "distance", "running_values": from_row,
+        "cutoff": 0.06, "where": "test + 0.6 x need = 81.5, near test = 51 and need = 50.9",
+        "line": line, "treatment_values": t, "treatment_lines": _lines(from_row, t, 0.06, 1),
+        "treatment_bandwidth": 1.0, "outcomes": []}
+    r, cutoff, cut, unit = survey_figures._across(design)
+    assert (r.key, cut, unit) == ("test + 0.6 x need", "81.5", 25.0)
+    assert np.allclose(r.values, score) and np.isclose(cutoff, 81.5)
+    assert np.array_equal(r.values >= cutoff, t == 1)
+    render_family_figures("rdd", {"designs": [design]}, tmp_path)
+    assert {"test + 0.6 x need", "81.5"} <= set(texts)
+    # with more columns, or when one of them decides nearly alone, no such score has a name
+    for other in ({"line": None}, {"where": "test = 51, near need = 50.9"}):
+        r, cutoff, cut, unit = survey_figures._across(design | other)
+        assert (r.key, cutoff, cut, unit) == (survey_figures.FROM_BOUNDARY, 0.0, "boundary", 1.0)
+        assert np.allclose(r.values, from_row - 0.06)
+
+
 def test_two_figures_with_the_same_caption_are_both_kept(tmp_path):
     pytest.importorskip("matplotlib")
     twice = {"designs": _rdd()["designs"] * 2}

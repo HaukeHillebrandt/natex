@@ -174,12 +174,13 @@ open out/survey/report.html    # report.md is always written alongside
 ```
 
 The report opens with the findings of the search, figure first, under the line "Automated
-search — verify before citing". A table with one verdict and one reason per family follows,
-with figures, numbers and caveats one click away. `credible` means a usable natural
-experiment and an outcome that clearly moved; `design` a usable natural experiment in which
-no measured outcome clearly moved; `null` tested, and nothing usable found; `inconclusive`
-could not be tested properly, so it says nothing either way. Families that have to be told
-where to look (kink cutoffs, instruments, bunching thresholds) say `needs_input`. Details:
+search — verify before citing". When only one of the families finds something, that opens
+it. A table with one verdict and one reason per family follows, with figures, numbers and
+caveats one click away. `credible` means a usable natural experiment and an outcome that
+clearly moved; `design` a usable natural experiment in which no measured outcome clearly
+moved; `null` tested, and nothing usable found; `inconclusive` could not be tested properly,
+so it says nothing either way. Families that have to be told where to look (kink cutoffs,
+instruments, bunching thresholds) say `needs_input`. Details:
 [docs/method_cards/survey.md](docs/method_cards/survey.md) and the
 [natex-survey skill](skills/natex-survey/SKILL.md).
 
@@ -517,7 +518,7 @@ Legacy scan outputs are not ground truth in parity tests.
 
 ## Project status
 
-Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 5863
+Version 0.4.0 (December 2026). Run of record: `uv run pytest -q` collects 5867
 offline tests across Python 3.11 to 3.14 in CI, `uv run pytest -m backtest` collects 32
 real-data backtests, and `uv run ruff check src tests` is clean.
 
