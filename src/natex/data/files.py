@@ -40,8 +40,10 @@ def _head(path: Path) -> bytes:
 
 
 def _reads(cell: str) -> bool:
-    """Is this a number or a date?"""
-    return any(read(pd.Series([cell])) is not None for read in (parse_dates, parse_numbers))
+    """Is this a number or a date? "2019 sales" is a name."""
+    cell = pd.Series([cell])
+    return parse_dates(cell) is not None or (
+        parse_numbers(cell) is not None and not cell.str.contains(r"[^\W\d_]{3}").any())
 
 
 def _with_numbers(rows: list[list[str]], size: int) -> list[int]:
@@ -106,7 +108,8 @@ def _sheet_header(cells: pd.DataFrame) -> int | None:
     None if the sheet holds no table, but remarks or a list of contents."""
     rows = [["" if pd.isna(x) else str(x) for x in r] for r in cells.itertuples(index=False)]
     filled = [n for r in rows if (n := sum(bool(cell.strip()) for cell in r))]
-    if len(filled) < 3 or statistics.median(filled) < 2 or not _with_numbers(rows, len(rows[0])):
+    if len(filled) < 3 or (usual := statistics.median(filled)) < 2 or (
+            usual < 4 and not _with_numbers(rows, len(rows[0]))):
         return None
     return _header(rows, len(rows[0]), [False] * len(rows))
 
@@ -187,8 +190,9 @@ def _all_columns(path: Path, **how) -> pd.DataFrame:
 def _points(df: pd.DataFrame, again: Callable[..., pd.DataFrame]) -> pd.DataFrame:
     """A German 1.231 is 1,231, but pandas takes the point for a decimal point.
 
-    A decimal comma anywhere in the file settles it, for all its columns. So the cells in doubt
-    are read ``again`` as they are written. Where nothing settles it, a note says so.
+    A decimal comma anywhere in the file settles it for all its columns, if no other one has a
+    decimal point. So the cells in doubt are read ``again`` as they are written. Where the file
+    does not settle it, a note says so.
     """
     def thousandths(x: np.ndarray) -> bool:
         x = 1000 * x[~np.isnan(x)]
@@ -198,12 +202,14 @@ def _points(df: pd.DataFrame, again: Callable[..., pd.DataFrame]) -> pd.DataFram
         df[c].to_numpy(dtype=float))]
     said = comma_says(rest := df.drop(columns=doubt))
     if "decimals" not in said:  # else 45.000, which pandas takes for 45, is 45,000
+        if "groups" in said:
+            return df
         doubt = [c for c in doubt if (df[c] % 1 > 0).any()]
     cells = again(dtype=dict.fromkeys(doubt, str))[doubt] if doubt else df[[]]
-    said |= comma_says(cells)
-    if "groups" in said:
+    said = (said | comma_says(cells)) & {"groups", "decimals"}
+    if said == {"groups"}:
         return df
-    if "decimals" in said:
+    if said == {"decimals"}:
         for c in [c for c in doubt if unclear_point(cells[c])]:
             df[c] = pd.to_numeric(cells[c].str.replace(".", "", regex=False))
         return df
@@ -212,8 +218,8 @@ def _points(df: pd.DataFrame, again: Callable[..., pd.DataFrame]) -> pd.DataFram
     if odd:
         cell = next(x.strip() for x in next(iter(odd.values())).dropna() if "." in x)
         df.attrs["notes"] = [
-            f"read as a number with decimals: {cell} in {any_of([_tidy(c) for c in odd])}. Nothing "
-            "in the file says whether a point marks decimals or stands between thousands. If it "
+            f"read as a number with decimals: {cell} in {any_of([_tidy(c) for c in odd])}. The "
+            "file does not tell whether a point marks decimals or stands between thousands. If it "
             "stands between thousands, take it out"]
     return df
 

@@ -99,6 +99,7 @@ def test_a_title_above_two_columns_is_no_header(above, names, rows, tmp_path):
 
 def test_names_that_are_numbers_or_missing_are_still_the_header(tmp_path):
     for text, names in (("People\n\nCountry,2001\nChad,8\nMali,11\nTogo,5\n", ["Country", "2001"]),
+                        ("People\nland,2001 people\nChad,8\nMali,11\n", ["land", "2001 people"]),
                         (",x\n0,1.5\n1,2.5\n", ["Unnamed: 0", "x"]),
                         ("name,colour\na,red\nb,blue\n\nSource: office\n", ["name", "colour"]),
                         ("Colours\n\nname,colour\na,red\nb,blue\n", ["name", "colour"]),
@@ -173,7 +174,8 @@ def _sales(path, more="", sep=";"):
     days = pd.date_range("2019-06-01", periods=len(sales))
     lines = [sep.join([f"{d:%d.%m.%Y}", f"{x:,}".replace(",", "."), *([more] if more else [])])
              for d, x in zip(days, sales, strict=True)]
-    path.write_text("\n".join([sep.join(["day", "sales", "more"][: 3 if more else 2]), *lines]))
+    names = ["day", "sales", "more", "hour"][:lines[0].count(sep) + 1]
+    path.write_text("\n".join([sep.join(names), *lines]))
     return read_table(path), sales
 
 
@@ -192,12 +194,16 @@ def test_a_file_that_does_not_tell_what_a_point_means_gets_a_note(tmp_path):
     df, sales = _sales(tmp_path / "t.csv")
     assert list(df["sales"])[:2] == [969, 1.231]
     found = sweep(df, at=[("day", "20.06.2019", None)], search=False, replicas=19)
-    assert found.remarks[0].startswith("read as a number with decimals: 1.231 in sales. Nothing")
+    told = "read as a number with decimals: 1.231 in sales. The file does not tell whether a point"
+    assert found.remarks[0].startswith(told)
+    df, _ = _sales(tmp_path / "t.csv", "9,6;12.30")  # a decimal comma, and an hour with a point
+    assert list(df["sales"])[:2] == [969, 1.231] and df.attrs["notes"][0].startswith(told)
     df, _ = _sales(tmp_path / "t.csv", "9.6")  # a decimal point
     assert list(df["sales"])[:2] == [969, 1.231] and "notes" not in df.attrs
     for cells in ("1.231,2.5,3.125", "0.969,1.231,1.15", "969,1231,1.231", "1.231,2.105,3.125",
                   "969,898,1231"):
-        (tmp_path / "t.csv").write_text("\n".join(["x", *cells.split(",")] ) + "\n")
+        rows = [f"{c};Ulm\n" for c in cells.split(",")]
+        (tmp_path / "t.csv").write_text("".join(["x;town\n", *rows]))
         df = read_table(tmp_path / "t.csv")
         assert list(df["x"]) == [float(c) for c in cells.split(",")] and "notes" not in df.attrs
 
