@@ -11,7 +11,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from natex.sweep.again import beyond, clearest, neighbours
+from natex.sweep.again import (
+    Known,
+    beyond,
+    both_or_none,
+    clearest,
+    neighbours,
+    only_ended,
+    series_of,
+    without_odd_ones,
+)
 from natex.sweep.breaks import row_scanner, scan_breaks
 from natex.sweep.columns import Variable, build_table
 from natex.sweep.designs import Test as Asked
@@ -123,11 +132,30 @@ def test_the_two_breaks_of_a_pair_are_told_like_any_other():
     y = steps(rng, (40, 4.0), (80, -4.0))
     out = scan_breaks(np.arange(120.0), y, rng, serial=True, most=2, kinds=("jump",))["jump"]
     first, second = out.pair
-    assert first.cutoff < second.cutoff and out.p_value <= first.p_value == second.p_value < 0.01
+    assert first.cutoff < second.cutoff
+    assert all(out.p_value <= t.p_value < 0.01 for t in out.pair)
     for t in out.pair:
         assert t.kind == "jump" and t.pair is None and t.reason is None
         assert t.cutoff_ci[0] <= t.gap[0] < t.cutoff <= t.cutoff_ci[1]
         assert t.n_left == t.n_right == 40  # each is measured with the rows up to the other one
+
+
+@pytest.mark.parametrize("large, small", [((35, 5.0), (85, 1.7)), ((85, -5.0), (35, 1.7))])
+def test_the_clear_one_of_two_breaks_is_not_as_doubtful_as_the_other(large, small):
+    """That one break is not enough is a doubt about the small one. The large one is there without
+    it, and nobody would describe the series by the small one alone."""
+    seen = 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        out = scan_breaks(np.arange(120.0), steps(rng, large, small, rho=0.0), rng, serial=True,
+                          most=2, kinds=("jump",), replicas=199)["jump"]
+        if out.pair is None or not 0.002 < max(p.p_value for p in out.pair) <= 0.05:
+            continue
+        mine, other = sorted(out.pair, key=lambda p: abs(p.cutoff - large[0]))
+        if abs(mine.cutoff - large[0]) <= 2:
+            seen += 1
+            assert mine.p_value < 1e-4 < other.p_value, seed
+    assert seen >= 3
 
 
 def test_nobody_looks_for_a_second_break_without_being_asked():
@@ -426,6 +454,19 @@ def test_a_stretch_of_a_score_that_was_made_of_two_columns():
     assert np.isfinite(part["x − limit"].values).sum() == 6 and np.isfinite(part["x"].values).all()
 
 
+def test_a_break_found_with_another_one_counts_only_if_that_one_does():
+    """Else it is told with the rows up to a place where nothing happened. The single break at
+    the same place has them all."""
+    large = replace(asked(20, p=1e-6, between=(-np.inf, 39)), q_value=1e-5)
+    small = replace(asked(40, p=0.004, between=(20, np.inf)), q_value=0.03)
+    other = replace(small, target="other", q_value=0.2)
+    assert both_or_none([large, small, other]) == [large, small, other]
+    doubt = replace(small, q_value=0.06)
+    first, second, last = both_or_none([large, doubt, other])
+    assert (first.p_value, first.q_value, first.clear) == (0.004, 0.06, False)
+    assert (second, last) == (doubt, other)
+
+
 def test_a_clear_pair_says_more_than_the_single_break_that_stands_for_it():
     one = asked(30, p=0.001)
     pair = [asked(20, p=0.004, between=(-np.inf, 39)), asked(40, p=0.004, between=(20, np.inf))]
@@ -525,11 +566,51 @@ def test_a_short_series_without_a_change_stays_quiet():
     assert sum(told) <= 1
 
 
-def _answer(at, p, kind="jump", q=float("nan"), ci=None, between=None, outside=(), target="entries"):
+def test_one_extreme_month_does_not_hide_what_lasts():
+    """New drug trials per month: from July 2005 on there are four times as many, and in September
+    thirty times. Next to that month every other change looked small, and none was told."""
+    rng, t = np.random.default_rng(8), np.arange(300)
+    y = rng.normal(0, 1, t.size) + 1.6 * (t >= 150)
+    y[[103, 120]] += 15
+    y[152] += 60
+    df = pd.DataFrame({"month": pd.date_range("2000-01-01", periods=t.size, freq="MS"), "entries": y})
+    (f,) = sweep(df, rng=np.random.default_rng(0), replicas=199).findings
+    assert f.headline == "A jump in entries in Jul 2012" and f.grade == "moderate"
+
+
+def test_what_lasts_is_asked_once_more_without_odd_months():
+    """And without the next one that shows up then. The clearer one of two answers counts, and it
+    pays for both."""
+    def odd(at, gain=80.0):
+        return replace(_answer(at, 0.4, "spell", gap=(at, at + 1)), end=at + 1.0, gain=gain)
+
+    def ask(p):
+        def answers(jobs):
+            asked.extend(jobs)
+            return [[_answer(39, p), _answer(70, 0.5, "kink"), *[odd(20)] * (len(j.outside) == 1)]
+                    for j in jobs]
+        return answers
+
+    first, asked = [_answer(40, 0.2), _answer(44, 0.3, "kink"), odd(50)], []
+    jump, bend, rush = without_odd_ones(first, ask(0.001))
+    assert [j.outside for j in asked] == [((50, 51),), ((20, 21), (50, 51))]
+    assert (jump.cutoff, jump.p_value, bend.p_value, rush) == (39, 0.002, 1.0, first[2])
+    assert without_odd_ones(first, ask(0.15)) == first
+    asked.clear()
+    usual = [*first[:2], odd(50, gain=12.0)]  # a curve with a jump describes it nearly as well
+    assert without_odd_ones(usual, ask(0.001)) == usual and not asked
+    # what shows without that month may have ended again as well: then nothing lasts
+    lockdown = replace(_answer(60, 0.001, "spell", gap=(59, 60)), end=70.0, gain=12.0)
+    assert without_odd_ones(first, lambda jobs: [[_answer(60, 0.001), lockdown]]) == first
+    unclear = replace(lockdown, p_value=0.2)
+    assert without_odd_ones(first, lambda jobs: [[_answer(60, 0.001), unclear]])[0].cutoff == 60
+
+
+def _answer(at, p, kind="jump", q=float("nan"), ci=None, target="entries", gap=None, **more):
     return Asked(design="its", running="date", target=target, kind=kind, group=None, unit=None,
-                 cutoff=at, cutoff_ci=ci or (at - 0.1, at + 0.1), gap=(at - 0.1, at), gain=9.0,
-                 p_value=p, p_sharp=p, rho=0.0, df=3, n=90, n_left=45, n_right=45, label=None,
-                 reason="", q_value=q, between=between, outside=outside)
+                 cutoff=at, cutoff_ci=ci or (at - 0.1, at + 0.1), gap=gap or (at - 0.1, at),
+                 gain=9.0, p_value=p, p_sharp=p, rho=0.0, df=3, n=90, n_left=45, n_right=45,
+                 label=None, reason="", q_value=q, **more)
 
 
 def test_what_was_found_before_is_one_question_when_it_is_asked_again():
@@ -562,3 +643,54 @@ def test_a_rush_just_before_a_deadline_does_not_hide_the_level_from_the_rule_on(
     assert "temporary rise in entries from Sep 2005 to Oct 2005" in said, said
     assert "jump in entries in Jul 2005" in said, said
     assert not any("could not check" in n for n in out.notes), out.notes
+
+
+def test_a_day_named_in_advance_may_be_the_end_of_a_long_change():
+    """What came right before it is the level of that change, and no time to leave out."""
+    slump = _answer(2007.75, 1e-9, "spell", gap=(2007.5, 2007.75), end=2020.25)
+    known, away = Known(spells=[slump]), ((2007.75, 2020.25),)
+    assert known.rows(2020.25, fixed=True) == ((2007.75, np.inf), ())
+    assert known.rows(2015.0, fixed=True) == ((2007.75, 2020.25), ())
+    # its first day is the change itself, and what the search looks for is another break
+    assert known.rows(2007.75, fixed=True) == known.rows(2020.25) == (None, away)
+    # next to a break beyond it the stretch ends there, and a rush of two quarters stays left out
+    known.breaks.append(_answer(2023.0, 1e-9, gap=(2022.75, 2023.0), ci=(2022.75, 2023.25)))
+    assert known.rows(2020.25, fixed=True) == ((2007.75, 2022.75), ())
+    rush = replace(slump, end=2008.25)
+    assert Known(spells=[rush]).rows(2008.25, fixed=True) == (None, ((2007.75, 2008.25),))
+
+
+@pytest.mark.parametrize("lasts, story", [(0.001, True), (0.4, False)])
+def test_the_last_day_of_a_change_is_a_story_only_if_something_lasts(lasts, story):
+    """A rule ends with the lockdown, and things are as before: that is the lockdown, told once."""
+    lockdown = _answer(2020.2, 1e-9, "spell", gap=(2020.19, 2020.2), end=2020.4)
+    drop = _answer(2020.4, 1e-9, gap=(2020.39, 2020.4), between=(2020.2, np.inf))
+    asked, known = [], {series_of(drop): Known(spells=[lockdown])}
+
+    def ask(jobs):
+        asked.extend(jobs)
+        return [[_answer(2020.4, lasts)] for _ in jobs]
+
+    def gone(told, *more):
+        return only_ended([drop, *told], told, [[drop, *more], [lockdown]], known, ask)[0]
+
+    assert gone([lockdown]) == (set() if story else {id(drop)})
+    (job,) = asked
+    assert (job.at, job.between, job.outside) == (2020.4, None, ((2020.2, 2020.4),))
+    asked.clear()
+    assert not gone([]), "a change that did not hold up says nothing"
+    other = replace(drop, target="staff")  # and it did not change for a while
+    assert not gone([lockdown], other) and not asked
+
+
+def test_the_jump_after_a_long_slump_is_measured_from_the_slump():
+    """Ten lean years end with a jump beyond the old level. Who asks about that day is told how far
+    it went from the day before, and not from what was ten years ago."""
+    rng, k = np.random.default_rng(4), np.arange(160)
+    y = 50 + rng.normal(0, 1, 160) - 3 * ((k >= 70) & (k < 110)) + 2 * (k >= 110)
+    days = pd.date_range("1980-01-01", periods=160, freq="QS")
+    out = sweep(pd.DataFrame({"date": days, "output": y}), rng=np.random.default_rng(0),
+                at=[("date", str(days[110].date()), "reform")])
+    f = next(f for f in out.findings if f.test.label == "reform")
+    assert f.test.kind == "jump" and f.effect.ci[0] < 5 < f.effect.ci[1], f.sentence
+    assert f.effect.estimate > 4 and f.grade != "weak", (f.grade, f.sentence)

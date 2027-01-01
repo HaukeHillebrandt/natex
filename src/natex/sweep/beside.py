@@ -16,6 +16,7 @@ from natex.sweep.breaks import LAST
 from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.designs import Test, count_of, part_of
 from natex.sweep.findings import (
+    Check,
     Finding,
     _ends,
     _left_out,
@@ -224,6 +225,11 @@ def in_counts(table: ColumnTable, f: Finding) -> None:
         f.sentence += f" {against}, the {name_of(v, rows)} is {size.size} afterwards" + (
             "" if size.rough else f" (95% interval {size.interval})") + "."
     f.sentence += rest
+    if exact[0] and only and t.label is None and v.key != v.source and not (
+            v.values[r.values < here.min()] == 1).any():
+        f.add(Check("there before", False, f"no row of the table has {v.key} before that: something "
+                    "new came out, or was entered for the first time. That is no effect on what was "
+                    "there", decisive=True))
 
 
 def in_the_table(table: ColumnTable, f: Finding) -> None:

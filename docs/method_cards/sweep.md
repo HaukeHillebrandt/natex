@@ -372,6 +372,13 @@ other. Every part is then examined against its own past, which can never be stro
 parts that change at one date are told once. Nothing is asked about the average of all parts, which
 only says how many there are, and a note says all this.
 
+**Copies.** A table of the visits of every shop by product often holds the customers of the shop as
+well, once in the row of each product. Six copies of 24 towns are still 24 towns. So a number that
+is the same, period after period, for several units of one name is kept in the row of one of them,
+and a note says so: each shop counts once. What a unit keeps all the time, such as the tax rate of
+its state, needs no such care, because there whole states are compared. Nor do laws, which are
+handed out again by state.
+
 **Two periods in one column.** A table made for a comparison of two periods often holds the
 answer to "which rows are treated, and when": a column that is the product of two yes/no
 columns, such as `after × high earner`. One of the two is the period and the other the group.
@@ -455,9 +462,12 @@ has to be paid for the search. They are tested as a family of their own:
 - *named in advance* with `--at`. The value is read as the column is: `sold=05/10/2016` is 5 October
   where other cells say 25/10/2016, and the run prints that. `income=20k` is 20,000. A yes is held
   against all other places of the same series: if one fits clearly better (6 BIC points), headline
-  and sentence name it, and a bend is told with the range in which it may lie. With `--fdr 1` every
-  named question is answered, also with no. The answer then reads "No clear jump …", carries the
-  grade `none`, and says which changes the data still allow. If a column of the table switches at
+  and sentence name it, and a bend is told with the range in which it may lie. An answer of no is a
+  line in the notes ("nothing clear at month = May 2018 (strike): queue (p = 0.23)"). With `--fdr 1`
+  it is an entry of its own. That reads "No clear jump …", carries the
+  grade `none`, and says which changes the data still allow. A place that lies within a change of
+  four periods or more, or right at its end, is compared with the level during that change: was
+  April 2020 a jump, after a slump that had lasted for years? If a column of the table switches at
   the place that was named, both are told as one finding. So is a place right beside the switch: 60
   for "more than 60", or a date less than a week off; the text says how far. Two places that were
   named, or a pension from 60 on and free travel from 65 on, stay two;
@@ -543,10 +553,12 @@ column looks like any other column: name it with `--assigned`.
 
 ## One question, one p-value
 
-`breaks` answers one question about y along x. It cuts x into at most 120 bins with equal
-numbers of rows and compares two families of models by BIC: smooth curves (flat, straight,
-steep at one end, cubic splines with up to 12 degrees of freedom), and the same curves with a
-jump, or a bend, at one of all possible positions:
+`breaks` answers one question about y along x. It cuts x into at most 120 bins with equal numbers
+of rows, or, where every period has one row, into at most 360 bins with equal numbers of periods:
+two bad months in twenty years are two values then, and no part of one that looks odd by chance.
+It compares two families of models by BIC: smooth curves (flat, straight, steep at one end, cubic
+splines with up to 12 degrees of freedom), and the same curves with a jump, or a bend, at one of
+all possible positions:
 
 ```text
 G = min BIC(smooth curve)  -  min BIC(smooth curve + break at c),  over all curves and all c
@@ -586,6 +598,11 @@ if each of them is clear without the other and the level was as usual in between
 shorter one lasted. Whether a change ended again is a second question, asked only where something
 clearly changes, and corrected for the number of those series. Where a change that ended describes
 a series better by far than any that lasts, it is told as one, with the p-value of the change.
+
+One month with thirty times as many entries as usual makes everything else look small, also a level
+that is four times as high from then on. So a series with such a period is asked once more what
+lasts in it without that one, and without the next ones that show up then, four at most. Of the two
+answers the clearer one counts, with twice its p-value.
 
 Four designs work on something derived from the data first. For `did` it is the gap between the
 group and all other rows, period by period. How much it moves by chance is read from the rows
@@ -659,16 +676,17 @@ breaks hide each other from a search that can only imagine one: next to the firs
 break at the second describes the data well. So the scan also tries two breaks of the same kind,
 if they describe the data better than any single one, and better than every smooth curve by 3 BIC
 points (an S-curve has two bends, but it is one story). The p-value of "there is a break" pays for
-both attempts (times 1.25 for one, times 5 for two), and a second test asks whether one break is
-not enough: its null data have the one break and a smooth curve. Only if both are clear are two
-breaks told. Then `again` looks on both sides of every break for further ones, until nothing new
-turns up, with false alarms kept at 5% as in every other family. Each break is measured with the
-rows between its two neighbours and nothing else, and the report says so: what lies beyond the
-next break would be measured against the wrong level. If a group is then where it was before, as
-far as the data can tell, it has changed for a while only: its two breaks are told as one temporary
-change, however long it lasted. A place that a rule or a person fixed in
-advance is asked about once more among the same rows. Three steps up in a row, evenly spaced, look
-like a straight line and are not found.
+both attempts (times 1.25 for one, times 5 for two), and a second test asks of each of the two
+whether the other one is enough: its null data have one break and a smooth curve. So a small break
+next to a large one is as doubtful as it should be, and the large one is not. Only if both are
+clear are two breaks told. Then `again` looks on both sides of every break for further ones, until
+nothing new turns up, with false alarms kept at 5% as in every other family. Each break is
+measured with the rows between its two neighbours and nothing else, and the report says so: what
+lies beyond the next break would be measured against the wrong level. If a group is then where it
+was before, as far as the data can tell, it has changed for a while only: its two breaks are told
+as one temporary change, however long it lasted. A place that a rule or a person fixed in advance
+is asked about once more among the same rows. Three steps up in a row, evenly spaced, look like a
+straight line and are not found.
 
 **Rare answers.** Where hardly any row is unlike the others there is no scatter to compare with. In
 a table of models two of 337 rows had no country, both of one day, and p was 5e-49. For temporary
@@ -723,7 +741,7 @@ discoveries they would make the other designs less careful.
 | Check | Fails when | Applies to |
 |---|---|---|
 | known rule | stays open when nothing says why it should happen at this value: no column of the table follows it as a rule, it is not where a margin changes its sign, and nobody named it with `--at`. A column that starts there for a part of the rows is mentioned, but does not settle it: a grant that some decline looks like a brand that is never cheap. It fails for rows that pile up at a value or around it without a rule: people round, work 40 hours, and write zero for "none" and "no change". Only a pile on one side of a value looks like people who stay below a limit. It fails as well where only the kind of rows changes along a measured variable (another maker, another cell that is filled in) and nothing says why: that is how a table is made up | `rd`, `within`, `density` |
-| clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01). A pile that nothing explains fails then: round values are chosen for many reasons | all |
+| clear after the search | never fails, but stays open when more than 1 in 100 findings this clear are false alarms (q > 0.01), and that alone makes a place weak that nobody named and no rule explains. It passes all the same if two columns break there that do not scatter together (below). A pile that nothing explains fails then: round values are chosen for many reasons | all |
 | at the date itself, at the cutoff itself | the nearest values on one side lie nearer to the level of the other side, and neither another date inside the interval of the date nor lines through fewer values put that right. As many values count as it takes to tell the two levels apart. Decides alone, unless the place was known. Open for a climb: a change in several steps, told with its first and its last day and never strong (`nearest.py`) | every jump between averages in order |
 | sharp | a steep but smooth curve, S-shaped ones included, describes the data as well (`p_sharp` > 0.02). Stays open when another column jumps at the same place beyond doubt (`p_sharp` ≤ 0.001): a grant that starts at 60 points settles where to look for its effect. Of a group that is judged by its units: open where a gap that grows steadily describes the data almost as well | jumps, and bends in `did` and `exposure` |
 | window | the size or sign depends on how much data around the break is used | all but `policy`, `dose` and piles |
@@ -745,7 +763,7 @@ discoveries they would make the other designs less careful.
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
 | who is listed | the outcome never varies within a name of another column (a maker has one country, a report one number of examples), so what changes is who is listed. Asked where at least six names are seen again and hold two thirds of the rows, and 95% of these rows have the usual value of their name. If every name has one date, each of them counts once and the break has to be clear again (p ≤ 0.01) | jumps and bends in `its`, `did`, without a panel |
 | more than its usual steps | a whole number that stays the same most of the time (open adverts, staff) has made steps of this size elsewhere: what counts there are its moves, not the days. It passes where one step is 6.3 times as large as every other one, or where the moves within 30 steps in a row add up to more than the same moves do in 999 random orders. A change of four or less is never enough | jumps in a single series in `its`, or of some units of a panel in `did` |
-| table kept alike | notes, links or sources change at the same date or value, or so does the number of rows of which nobody knows what they are ("unknown"): the table was probably filled in differently from then on. Decides on its own for numbers of rows; for averages it caps the grade at weak as well, see below | `its`, `rd`, `within`, `density`, `arrivals`, `did`, `exposure`, `policy`, `dose`, `waves`, where a table has notes, links or sources |
+| table kept alike | notes, links or sources change at the same date or value, or so does the number of rows of which nobody knows what they are ("unknown"; not in a cross table, where "unspecified" is a cell like the others): the table was probably filled in differently from then on. Decides on its own for numbers of rows; for averages it caps the grade at weak as well, see below | `its`, `rd`, `within`, `density`, `arrivals`, `did`, `exposure`, `policy`, `dose`, `waves`, where a table has notes, links or sources |
 | the world, not the table | never fails, but stays open where a cell is filled in from some date on, or where the group is "unknown": that may be the work on the table. Never strong | "X is reported", categories such as "unknown" |
 | one kind of rows | the cell is filled in for every row of one kind, more of them are listed from then on, and among the others most of the change is gone | "X is reported" |
 | back afterwards | half of a temporary change or more is still there afterwards, compared with where a straight line through the time before and after would be. Open with fewer than two periods on a side | temporary changes |
@@ -759,6 +777,7 @@ discoveries they would make the other designs less careful.
 | all along the amount | the change does not grow from the lowest over the middle to the highest third of the amount, or most of it is gone without the tenth with the least and the tenth with the most: a few extreme rows make the slope | `exposure` |
 | same kind of rows | most of the change is gone when every period gets the same mix of amounts, or among the units that are there before and after | `exposure` |
 | measured as before | the amounts are recorded in another way from that date on: three times as many different values among as many rows, or a third, or they scatter more or less. Sizes that are only estimated seem to matter less. An error of the amounts leaves their covariance with the outcome as it was and only makes the slope flatter; where that explains most of the change the check decides on its own. Scatter that explains nothing does not count | `exposure`, where rows have amounts of their own |
+| there before | no row of the whole table had this value before that date: a product came out, or a kind of entry was made for the first time. Listed only where it fails, and not for a date that somebody named. Decides on its own | shares of a category that begin |
 | not another label | what one label of a column loses in the periods next to the date, the other labels get (three quarters of it or more, and more than they usually change by), while all together stay within a tenth: 800 records that were "unknown" are "low" or "high" from then on. The same if one label goes and nearly the same one comes. The sentence says from where to where they moved. Listed only where it fails. Decides on its own | `did`, `arrivals`, for numbers of rows and amounts that add up |
 | in percent, too | the group gains more in numbers, and the others more in percent: which side gains more depends on how one counts. Listed only where it fails. Decides on its own | `did`, `waves`, for positive plain numbers |
 | in percent, too; in odds, too | all change by the same percentage. That is more where the values are larger anyway, and has nothing to do with the amount. Shares are compared in odds: near 0% or 100% there is no room to move | `exposure`, not for logarithms or where values are negative |
@@ -774,8 +793,28 @@ discoveries they would make the other designs less careful.
 placebo or held-out rows), none of the first two is open, and there is a comparison.
 *Moderate*: at most one failed. *Weak*: two failed, or one failed and the result is not clear
 after the search, or one failed at a value that nothing explains, or nothing repeated the result
-there, or one failed that decides on its own or names another explanation; weak findings appear
-only in the list "Did not hold up".
+there, or one failed that decides on its own or names another explanation, or the size may be zero,
+or only the search says that something happens there and it may be luck; weak findings appear only
+in the list "Did not hold up".
+
+**Just clear is not enough for a place that was only found.** The procedure above promises that at
+most one in twenty of all reported breaks is a false alarm. Those that are only just clear carry
+most of that risk. In 220 made-up tables 13 strong or moderate findings had a q between 0.01 and
+0.05, and 7 of them were false; of the clearer ones it was 10 of 130. Of eight that a blind pass
+over Epoch's tables had brought, five have been before independent checkers, and none of the five
+was an effect. So they are weak now, unless a rule of the table or a person names the place. That
+costs 6 of the 126 planted effects that were told before, and leaves 1 of 50 quiet tables with
+such a finding, where there had been 5. Changes that ended again are not meant: their p-value
+allows for single months that lie far outside by nature, so it is never very small, and none of
+the 7 was one.
+
+**Unless luck would have to strike twice.** It picks a place for every column by itself. In a table
+of deaths by age, all deaths jump at 21, and one in 40 breaks this clear is a false alarm. But
+deaths in cars jump there too, and so do suicides. The second column is asked at that place only,
+without what it shares with the first one: what scatters in both of them from one age to the next,
+so that a part of a total says nothing new. The q-value of the first column times the p-value of the
+second one, times the number of columns that might have joined in, has to be at most 0.01
+(``natex.sweep.agree``). So the legal drinking age is found without a hint.
 
 Seven checks name another explanation when they fail: "others stay calm" (it happened to
 everybody), "table kept alike" (the table was filled in differently), "no single group" (one group
@@ -784,9 +823,10 @@ were listed), "more than its usual steps" (the number moves by as much now and t
 levels" (the comparison expects a share below 0% or above 100%). Of 14 findings in real tables
 about language models that independent checkers tried to refute, five had failed one of the first
 four, and none of the five was an effect. "Sharp" is none of these checks: people act before a
-deadline, so a true change need not be abrupt. Neither is "clear size", as long as the search
-itself is clear: that banks failed in December 1930 is sure, and how many more than usual is not
-(−27, interval −79 to 25).
+deadline, so a true change need not be abrupt. "Clear size" names no other explanation, but decides
+as well. A search can be sure that something changes at a date while the size stays open, and who
+reads "27 fewer, and it may be 25 more" has learned of no effect. Of 126 planted effects that were
+found, none failed it.
 
 The rule matters most. Among 150 published tables a jump at a value that nothing explains was
 usually a difference between kinds of rows (first basemen drop fewer balls, an associate degree

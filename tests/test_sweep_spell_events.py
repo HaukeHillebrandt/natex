@@ -287,17 +287,19 @@ def test_one_month_that_stands_out_does_not_hide_what_lasts():
     assert 350 < f.effect.levels[1] < 600
 
 
-def test_a_column_that_follows_has_one_odd_month_of_its_own():
+@pytest.mark.parametrize("seed", [1, 2])
+def test_a_column_that_follows_has_one_odd_month_of_its_own(seed):
     """It changes where another column does, and what it changes by is measured without the month
-    that stood out long before."""
-    rng, t = np.random.default_rng(1), np.arange(96)
+    that stood out long before. Next to that month so small a step was not clear."""
+    rng, t = np.random.default_rng(seed), np.arange(96)
     df = pd.DataFrame({
         "month": pd.date_range("2012-01-01", periods=96, freq="MS").strftime("%Y-%m-%d"),
         "price": rng.normal(size=96) + 6 * (t >= 60),
-        "demand": rng.normal(size=96) + 1.6 * (t >= 60) + 15 * (t == 30)})
+        "demand": rng.normal(size=96) + 0.7 * (t >= 60) + 15 * (t == 30)})
     result = _swept(df)
     follows = result.tests[(result.tests.stage == "linked") & (result.tests.target == "demand")]
     assert follows.p_value.min() < 0.05
+    assert all(len(some) == 1 for some in follows.outside)
     f, = _told(result)
     assert f.headline.startswith("A jump in price") and "demand" in " ".join(f.also)
 

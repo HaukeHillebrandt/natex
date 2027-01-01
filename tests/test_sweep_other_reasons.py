@@ -30,12 +30,14 @@ def test_one_other_fault_does_not(name):
     assert grade_of([*FINE, Check(name, False, "")], comparison=True) == "moderate"
 
 
-def test_a_size_that_may_be_zero_decides_unless_the_search_is_clear():
-    """In December 1930 banks failed for sure, and nobody can say from the table how many more."""
-    size = Check("clear size", False, "")
-    assert grade_of([*FINE, size], comparison=True) == "moderate"
-    unclear = [replace(c, passed=None) if c.name == "clear after the search" else c for c in FINE]
-    assert grade_of([*unclear, size], comparison=True) == "weak"
+@pytest.mark.parametrize("searched", [True, None])
+def test_a_size_that_may_be_zero_decides(searched):
+    """"27 banks fewer, and it may also be 25 more" is no answer, however sure the search is that
+    something changed."""
+    checks = [replace(c, passed=searched) if c.name == "clear after the search" else c
+              for c in FINE]
+    assert grade_of([*checks, Check("clear size", False, "")], comparison=True) == "weak"
+    assert grade_of([*checks, Check("clear size", None, "")], comparison=True) != "weak"
 
 
 def _sales(seed=0, n=1500, *, all_rise=False):

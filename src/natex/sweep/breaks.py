@@ -69,6 +69,9 @@ FEWEST = 10  # positions: with fewer, a jump and a slope look the same
 LAST = 3  # periods at an end of a series in which no jump can be told
 AT_AN_END = "it changes in the last three periods, or the first: too close to the end to say how"
 MAX_BINS = 120
+# of a series with one row per period, as each period is a position then: two bad months in thirty
+# years that share a position are one odd value, and nobody can tell that from chance
+FINE = 360
 # S-shaped changes that count as smooth in the second look: the scale of a logistic curve in
 # shares of the rows (going from 10% to 90% takes 4.4 times as many)
 S_WIDTHS = (0.035, 0.05, 0.07, 0.11)
@@ -104,8 +107,8 @@ class BreakTest:
     n_left: int  # of a spell: before and after it
     n_right: int  # of a spell: during it
     reason: str | None = None
-    # the two breaks that describe the data better than this one alone. Their p-value says whether
-    # one is not enough, and the rows on their sides are those up to the other one
+    # the two breaks that describe the data better than this one alone. Their p-values say whether
+    # the other one is not enough, and the rows on their sides are those up to the other one
     pair: tuple[BreakTest, BreakTest] | None = None
 
     def each(self, change: Callable[[BreakTest], BreakTest]) -> BreakTest:
@@ -666,22 +669,36 @@ class BreakScanner:
         y = (mean - mean.mean(axis=0)) * self.root_w[:, None]
         return self._gain(y, kind, self._easy, more).max(axis=0)
 
-    def _not_enough(self, y: np.ndarray, kind: str, one, two, rng, b: int, more=0.0) -> float:
-        """p-value of "one break is enough". ``one`` and ``two`` are the best model with one break
-        and with two, each as (number of the model, indices of the positions).
+    def _not_enough(self, y: np.ndarray, kind: str, one, two, rng, b: int, more=0.0
+                    ) -> list[float]:
+        """For both breaks the p-value of "the other one is enough". ``one`` and ``two`` are the
+        best model with one break and with two, each as (number of the model, indices of the
+        positions). A small break next to a large one is the doubtful one of the two.
 
         The null data have the one break and a curve that is one step looser. Their noise is
         that of the model with two, since a break that is left out would pass for noise."""
-        def gain(z, more):
+        def fits(z, more):
             _, broken, _, total = self._ssr(z, (kind,), more, self._easy)
-            single, pair = self._with_breaks(broken[kind], total)[:, self._easy].min(axis=1)
-            return single - pair
+            return self._with_breaks(broken[kind], total)[:, self._easy].min(axis=1)
 
-        drawn = self._replicas(y, two[0], rng, b, broken=(kind, two[1]),
-                               curve=(self._looser(one[0]), one[1]))
-        used = self._k[two[0]] + 4
-        return tail_p_value(gain(*drawn), float(gain(y, more)[0]),
-                            self._size / max(self._size - used, 1.0))
+        (best,), (pair,) = fits(y, more)
+        drawn = fits(*self._replicas(y, two[0], rng, b, broken=(kind, two[1]),
+                                     curve=(self._looser(one[0]), one[1])))
+        stretch = self._size / max(self._size - self._k[two[0]] - 4, 1.0)
+        # the one at the better place of the two is hardly worse than the best one anywhere
+        alone = [self._with_one_at(y, kind, j, more) for j in two[1][::-1]]
+        return [tail_p_value(drawn[0] - drawn[1], float(v - min(alone) + best - pair), stretch)
+                for v in alone]
+
+    def _with_one_at(self, y: np.ndarray, kind: str, j: int, more: float) -> float:
+        """The criterion of the best model whose only break is the one at index ``j``."""
+        ssr = np.full((len(self.models), 1), np.inf)
+        for i, mod in enumerate(self.models):
+            if self._easy[i] and mod.bends is None:
+                v = _lag(y, mod.rho)
+                ssr[i] = (v**2).sum() - ((mod.q.T @ v) ** 2).sum() - (
+                    mod.breaks[kind][j] @ v) ** 2 + more
+        return float(self._with_breaks([ssr], (y**2).sum(axis=0) + more)[0].min())
 
     def _null_gain(self, y, kind: str, i: int, rng, b: int, use: np.ndarray, most: int = 1,
                    **null) -> np.ndarray:
@@ -777,10 +794,11 @@ class BreakScanner:
                 p, p_sharp = min(p, p2), min(p_sharp, sharp2)
                 if p2 <= 0.05:
                     best, at = best_of(bic1, 2)
-                    q = max(p2, self._not_enough(y, kind, best_of(bic1, 1), (best, at), rng,
-                                                 max(replicas, 199), more))
-                    pair = tuple(self._result(kind, best, y, a, float(gains[1]), q, sharp2,
-                                              beside=b) for a, b in (at, at[::-1]))
+                    needed = self._not_enough(y, kind, best_of(bic1, 1), (best, at), rng,
+                                              max(replicas, 199), more)
+                    pair = tuple(self._result(kind, best, y, a, float(gains[1]), max(p2, q),
+                                              sharp2, beside=b)
+                                 for a, b, q in zip(at, at[::-1], needed))
             best, at = best_of(bic1, 1)
             out[kind] = replace(self._result(kind, best, y, at[0], float(gains[0]), p, p_sharp),
                                 pair=pair)
@@ -991,6 +1009,14 @@ def rows_of_series(x: np.ndarray, serial: bool) -> int:
     return 12 if serial and np.unique(x).size == np.size(x) else 20
 
 
+def most_positions(x: np.ndarray, serial: bool) -> int:
+    """How many positions the rows at ``x`` are put into at most. In a series with one row per period
+    each position holds as many periods as the next one: where some hold one and others two, an
+    unusual period shows here and disappears there."""
+    n = np.size(x)
+    return n // -(-n // FINE) if serial and n and np.unique(x).size == n else MAX_BINS
+
+
 def untestable(kind: str, reason: str, n: int) -> BreakTest:
     nan = float("nan")
     return BreakTest(
@@ -1007,7 +1033,7 @@ def scan_breaks(
     *,
     serial: bool = False,
     kinds: tuple[str, ...] = ("jump", "kink"),
-    max_bins: int = MAX_BINS,
+    max_bins: int | None = None,
     replicas: int = 499,
     unit: np.ndarray | None = None,
     at: float | None = None,
@@ -1036,7 +1062,7 @@ def scan_breaks(
 
 def row_scanner(
     x: np.ndarray, *, serial: bool = False, kinds: tuple[str, ...] = ("jump", "kink"),
-    max_bins: int = MAX_BINS, unit: np.ndarray | None = None, at: float | None = None,
+    max_bins: int | None = None, unit: np.ndarray | None = None, at: float | None = None,
     few: bool = False, most: int = 1, split: tuple[float, ...] = (),
     between: tuple[float, float] | None = None,
 ) -> tuple[BreakScanner, Bins]:
@@ -1044,7 +1070,7 @@ def row_scanner(
     five values, and two on one side of a break: there, a jump and a slope look the same.
     ``split``: further places at which bins have to end. ``between``: known breaks at both ends
     of the rows, infinite where there is none."""
-    b = bin_series(x, max_bins, split=split or at)
+    b = bin_series(x, max_bins or most_positions(x, serial), split=split or at)
     cluster = None
     if unit is not None and not serial:
         cluster = (b.index, np.unique(unit, return_inverse=True)[1])

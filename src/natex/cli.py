@@ -433,7 +433,8 @@ def sweep(
         None, "--at", help="cutoff known in advance, written as in the column: COL=VALUE or "
         "COL=VALUE=LABEL; the name of a column as LABEL says that this is the treatment; for "
         "something that ended again COL=FIRST..LAST=LABEL, as in "
-        "'date=2020-03-16..2020-05-31=lockdown' (repeatable)"
+        "'date=2020-03-16..2020-05-31=lockdown'; the notes say where nothing clear happened "
+        "(repeatable)"
     ),
     assigned: list[str] = typer.Option(
         None, "--assigned", help="column that somebody set, by lot or on purpose: COL, or 'COL "

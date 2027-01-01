@@ -14,6 +14,7 @@ from natex.data.cells import find_cells, total_rows
 from natex.sweep.columns import build_table
 from natex.sweep.designs import plan, relations, run_job
 from natex.sweep.did import group_break
+from natex.sweep.findings import KEPT
 from natex.sweep.runner import sweep
 
 
@@ -330,3 +331,76 @@ def test_nothing_in_a_cross_table_is_nothing(seed):
     rng = np.random.default_rng(100 + seed)
     r = sweep(_postings(rng, totals=True))
     assert not [f for f in r.findings if f.grade in ("strong", "moderate")]
+
+
+def _visits(seed=0, products=6, jump=0.0, towns=24, months=36, wide=0.1):
+    """Visitors of a shop in every town and month, once more in the row of each of its products,
+    next to what was sold of that product."""
+    rng = np.random.default_rng(seed)
+    t, town, product = (a.ravel() for a in np.meshgrid(
+        np.arange(months), np.arange(towns), np.arange(products), indexing="ij"))
+    visitors = np.exp(rng.normal(5, 0.5, towns) + np.cumsum(rng.normal(0, wide, (months, towns)), 0)
+                      + jump * (np.arange(months)[:, None] >= 20) * (np.arange(towns) < 8))
+    return pd.DataFrame({
+        "month": pd.period_range("2021-01", periods=months, freq="M").astype(str).to_numpy()[t],
+        "town": [f"town {k}" for k in town], "region": np.where(town < 8, "north", "south"),
+        "product": [f"product {k}" for k in product], "visitors": visitors[t, town].round(1),
+        "sold": np.exp(rng.normal(3, 0.4, t.size)).round(1)})
+
+
+def test_a_number_that_every_product_repeats_counts_once():
+    """Six copies of the visitors of 24 towns are 24 towns, and not 144 units."""
+    df = _visits(jump=0.5)
+    table = build_table(df)
+    unit = table.units[table.panel.unit]
+    known = {k: np.unique(unit[np.isfinite(table[k].values)]).size for k in ("visitors", "sold")}
+    assert known == {"visitors": 24, "sold": 144}
+    assert any("visitors is the same for every product" in n for n in table.notes)
+    # the answer is that of a table with one row for every town and month
+    once = df[df["product"] == "product 0"].drop(columns=["product", "sold"])
+    a, b = (next(f for f in sweep(z, targets=["visitors"], groups=["region = north"]).findings
+                 if f.test.design == "did").effect for z in (df, once))
+    assert a.estimate == pytest.approx(b.estimate, rel=0.02)
+    assert a.ci == pytest.approx(b.ci, rel=0.1)
+
+
+def test_copies_of_a_town_prove_nothing():
+    """A town goes its own way. Six copies of it that all do look like six proofs."""
+    p = []
+    for seed in range(12):
+        r = sweep(_visits(seed), targets=["visitors"], groups=["region = north"], replicas=99)
+        p.append(r.tests.p_value.min())
+    assert np.median(p) > 0.05
+
+
+def test_a_number_of_the_state_in_the_row_of_every_county():
+    rng = np.random.default_rng(3)
+    year, county = (a.ravel() for a in np.meshgrid(np.arange(2000, 2020), np.arange(60),
+                                                   indexing="ij"))
+    state = county // 5
+    jobless = rng.normal(6, 1, 12) + np.cumsum(rng.normal(0, 0.3, (20, 12)), 0)
+    df = pd.DataFrame({"county": [f"c{k}" for k in county], "state": [f"s{k}" for k in state],
+                       "year": year, "jobless": jobless[year - 2000, state],
+                       "births": rng.normal(12, 1, year.size)})
+    table = build_table(df)
+    unit = table.units[table.panel.unit]
+    assert table.panel.unit == "county"
+    assert np.unique(unit[np.isfinite(table["jobless"].values)]).size == 12
+    assert np.unique(unit[np.isfinite(table["births"].values)]).size == 60
+    # what is the same everywhere is one series, and a number of its own stays what it is
+    df["nation"] = df.groupby("year").jobless.transform("mean")
+    assert np.isfinite(build_table(df)["nation"].values).all()
+
+
+def test_what_was_sold_without_a_name_says_nothing_about_the_visitors():
+    """Nobody looks up the cells of a cross table: "unspecified" is one of its products. Its own
+    number changes on the day when the visitors do, and that is no other way to keep the table."""
+    df = _visits(jump=0.5)
+    df["product"] = df["product"].replace({"product 5": "unspecified"})
+    df["sold"] *= np.where((df["month"] >= "2022-09") & (df["product"] == "unspecified"), 3, 1)
+    sold, visitors = (next(f for f in found if f.test.target == k) for found in [
+        sweep(df).findings] for k in ("sold", "visitors"))
+    assert not [c for c in visitors.checks if c.name == KEPT and c.passed is False]
+    assert visitors.grade == "strong"
+    # and it goes by the name that six products have, not by those of 24 rows or a few more
+    assert sold.headline.startswith("A jump in sold for unspecified in Sep 2022"), sold.headline

@@ -51,7 +51,8 @@ def test_others_among_which_it_never_occurs_are_no_comparison(tmp_path):
     assert "By lines through the rows on both sides, the share of rows with" in f.sentence
     assert "There is nobody to compare with: no other rows have dataset = WikiText." in f.sentence
     assert "there is no comparison group" in f.assumption
-    assert f.grade == "moderate"  # never strong without a comparison
+    assert [c.name for c in f.checks if c.passed is False] == ["there before"]
+    assert f.grade == "weak"  # it came out then, and that is all
     assert not {"placebo groups", "others stay calm", "parallel before"} & {
         c.name for c in f.checks}
     assert lead_figure(table, f, tmp_path).png.exists()

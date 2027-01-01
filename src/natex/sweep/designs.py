@@ -1431,7 +1431,7 @@ def _by_itself(table: ColumnTable, job: Job, key: str, rng: np.random.Generator,
     return [a for t in tests[key].values() for a in _told(job, key, t, timed=timed)]
 
 
-def _series(table: ColumnTable, job: Job, bins: int = MAX_BINS) -> Iterator[
+def _series(table: ColumnTable, job: Job, bins: int | None = None) -> Iterator[
         tuple[str, np.ndarray, np.ndarray, tuple[BreakScanner, Bins] | str]]:
     """What a job along one running variable scans: every target with x and y of its complete
     rows, and a scanner for them or the reason why there is none.

@@ -7,12 +7,14 @@ summarises them:
 ``strong``    at least four checks ran, all passed, and the design has a comparison; the
               result was repeated (placebo or held-out rows), is clear after the search,
               and something says why it happens there (``Check.needed``)
-``moderate``  at most one check failed, or nothing failed but one of these is missing
+``moderate``  at most one check failed, or nothing failed but one of these is missing; a place that
+              was only found has to be as clear as for ``strong``, or two columns that do not
+              scatter together break there (:mod:`natex.sweep.agree`)
 ``weak``      two or more checks failed, or one that decides on its own (``Check.decisive``), or
-              one that names another explanation (``EXPLAINED``), or one failed and the result
-              could be luck among so many questions; or the answer is no (``Test.clear``), and
-              the finding says how large a change could still be; or it is news about the table
-              (``Finding.news``), which the page tells in a section of its own
+              one that names another explanation (``EXPLAINED``), or the size may be zero, or one
+              failed and the result could be luck among so many questions; or the answer is no
+              (``Test.clear``), and the finding says how large a change could still be; or it is
+              news about the table (``Finding.news``), which the page tells in a section of its own
 
 "Strong" means the pattern is real, abrupt and not explained by the usual
 artefacts. Whether it is causal rests on the assumption printed with it.
@@ -113,7 +115,10 @@ from natex.words import (
 
 GRADES = ("strong", "moderate", "weak")
 NONE = "none"  # what is printed in place of a grade when the answer is no
-CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
+CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows, and "moderate"
+# where nothing but the search says that it should happen there; these designs look for a place:
+PLACES = ("rd", "within", "corner", "its", "did", "subset", "exposure", "density", "arrivals",
+          "feast")
 SEARCHED, RULE, SIZE = "clear after the search", "known rule", "clear size"
 NEAREST = "at the date itself", "at the cutoff itself"
 KEPT, FILLED = "table kept alike", "the world, not the table"
@@ -124,10 +129,10 @@ LISTED = "who is listed"  # see :mod:`natex.sweep.listed`
 USUAL = "more than its usual steps"  # see :mod:`natex.sweep.stocks`
 # What these say when they fail is another explanation: it happened to everybody, the table was
 # kept in another way, one group did it all, other kinds of rows came in, or the size cannot be.
-# The best of such findings is weak, whatever else speaks for it. ``SIZE`` is not among them: a
-# search can be sure that something changes at a date, and not by how much (banks that fail in a
-# panic). Where the search is not clear either, ``grade_of`` says weak anyway
-EXPLAINED = (CALM, KEPT, ONE_GROUP, MIX, POSSIBLE, LISTED, USUAL)
+# The best of such findings is weak, whatever else speaks for it. ``SIZE`` names no other
+# explanation, but decides as well: a search can be sure that something changes at a date, and who
+# reads "27 fewer, and it may be 25 more" has learned nothing that could be called an effect
+EXPLAINED = (CALM, KEPT, ONE_GROUP, MIX, POSSIBLE, LISTED, USUAL, SIZE)
 CAUSAL = "This is causal if"  # how the assumption of a finding begins
 NO_CAUSE = "As an answer about cause and effect this holds if"
 NARROW = " and rule out larger changes."  # how the sentence goes on that says what they allow
@@ -900,8 +905,13 @@ def known_rule(why: str | None, perhaps: str | None = None) -> Check:
         "or a rule there"), needed=True)
 
 
-def after_search(t: Test) -> Check:
-    """Clear enough for one of very many questions? (false-discovery rate)"""
+def after_search(t: Test, known: bool = False) -> Check:
+    """Clear enough for one of very many questions? (false-discovery rate)
+
+    A place that is ``known`` for a reason, or that somebody named, needs no more than that. Among
+    places that were only found, those that are not clear beyond doubt are mostly luck or faults of
+    the table, whatever the rate says: it holds where the noise is as it was assumed. A change that
+    ended again has a stricter measure already: how rarely does any month lie so far outside?"""
     if not t.clear:
         return Check(SEARCHED, False, f"no: chance alone does as much too often ({_luck(t)})",
                      needed=True)
@@ -910,7 +920,19 @@ def after_search(t: Test) -> Check:
                  f"clear even after correcting for every question asked (q = {t.q_value:.2g})"
                  if clear else
                  f"among breaks this clear about 1 in {1 / t.q_value:.0f} is a false alarm, given "
-                 f"how many questions were asked (q = {t.q_value:.2g})", needed=True)
+                 f"how many questions were asked (q = {t.q_value:.2g})", needed=True,
+                 decisive=not known and t.design in PLACES and t.kind != SPELL)
+
+
+def twice_at_one_place(t: Test, two: tuple[str, str, float] | None) -> Check | None:
+    """The check :func:`after_search` where two columns that do not scatter together change at the
+    place of ``t`` (see :mod:`natex.sweep.agree`)."""
+    if two is None:
+        return None
+    a, b = sorted(two[:2], key=lambda k: k != t.target)
+    return Check(SEARCHED, True, (
+        f"alone it may be luck (q = {t.q_value:.2g}), but {a} and {b} both change at this point, "
+        f"also when what scatters in both of them is taken out (p = {two[2]:.2g})"), needed=True)
 
 
 def kept_alike(notes: list[str], p: list[float], dated: bool, ends: bool = False,
@@ -1139,8 +1161,8 @@ def grade_of(checks: list[Check], comparison: bool) -> str:
     failed = sum(c.passed is False for c in checks)
     # most breaks lie where they were found: to have looked there makes no finding better
     ran = sum(c.passed is not None for c in checks if c.name not in NEAREST)
-    if any(c.passed is False and (c.decisive or c.name in EXPLAINED) or (
-            c.name == FILLED and not c.passed) for c in checks):
+    if any(c.passed is False and (c.decisive or c.name in EXPLAINED) or not c.passed and (
+            c.name == FILLED or c.name == SEARCHED and c.decisive) for c in checks):
         return "weak"
     repeated = any(c.passed for c in checks if c.name.startswith(("placebo", "held-out")))
     unexplained = any(c.name == RULE and not c.passed for c in checks)
@@ -1687,7 +1709,8 @@ def _same_number(table: ColumnTable, f: Finding, rng: np.random.Generator) -> No
     told, (a, b) = _told(None, counted.effect), count_of(
         np.array([counted.effect.left, counted.effect.right]))
     share, v = abs(b - a) / max(a, b), f.evidence["values"].values
-    spread = np.nanstd(v if t.group is None else v[table[t.group].values == 1])
+    alone = t.group is None or f.evidence.get("alone")  # such values are those of the group already
+    spread = np.nanstd(v if alone else v[table[t.group].values == 1])
     if "kink" not in (t.kind, n.kind) and 3 * share * spread < abs(f.effect.estimate):
         return f.add(Check(SAME_NUMBER, True, f"the number of {of} changes by {100 * share:.0f}% "
                            f"{moment}, which is too little to move the average that far"))

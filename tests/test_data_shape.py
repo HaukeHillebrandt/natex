@@ -250,8 +250,10 @@ def test_the_search_reads_one_column_per_month():
     out = sweep(wide, replicas=199)
     assert (out.table.panel.unit, out.table.panel.time) == ("RegionName", "date")
     lead = out.findings[0]
-    assert lead.test.group == "StateName = TX" and lead.grade in ("strong", "moderate")
-    assert abs(lead.test.cutoff - 2012.5) < 0.1 and "Jul 2012" in lead.headline
+    # a town elsewhere that seems to change in 2010 may be left out of the comparison
+    assert lead.test.group.split(", without ")[0] == "StateName = TX"
+    assert lead.grade in ("strong", "moderate") and "for StateName = TX in Jul 2012" in lead.headline
+    assert abs(lead.test.cutoff - 2012.5) < 0.1
     assert any("one column per month" in n for n in out.notes)
 
 

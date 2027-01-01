@@ -110,6 +110,22 @@ def test_the_group_is_counted_and_not_the_others():
     assert "Compared with all other rows, the share of rows with sure is" in f.sentence
 
 
+@pytest.mark.parametrize("known", [False, True])
+def test_something_new_is_no_effect(known):
+    """From the day on which a chip comes out some rows are about it. With a few rows about it from
+    before, by whomever, something has changed."""
+    rng, n = np.random.default_rng(2), 1200
+    day, owner = rng.integers(0, 1800, n), rng.choice(["Google", "Meta", "Amazon"], n)
+    new = (owner == "Google") & (day >= 900) & (rng.random(n) < 0.6)
+    new |= known & (owner == "Meta") & (day < 900) & (rng.random(n) < 0.1)
+    df = pd.DataFrame({"date": _dates(day, "2018-01-01"), "owner": owner,
+                       "chip": np.where(new, "TPU", rng.choice(["A", "B"], n))})
+    f = _found(df, "did", "chip = TPU", group="owner = Google")
+    assert f.headline.startswith("The first rows with chip = TPU for Google are from 2020-0")
+    assert ("there before" in {c.name for c in f.checks if c.passed is False}) is not known
+    assert (f.grade == "weak") is not known
+
+
 def test_without_a_row_for_half_a_year_both_ends_are_named():
     """"In Apr 2026" was only the first row after 170 days without any."""
     rng = np.random.default_rng(1)

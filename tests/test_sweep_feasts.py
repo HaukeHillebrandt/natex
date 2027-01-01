@@ -316,7 +316,7 @@ def test_launches_with_many_rows_count_by_the_day():
     k = np.repeat(np.arange(len(df)), np.random.default_rng(0).choice([1, 1, 2, 4, 8], len(df)))
     df = df.iloc[k].reset_index(drop=True)
     f = next(f for f in _sweep(df, rows="models", groups=["country = China"]).findings
-             if f.grade != "weak")
+             if f.test.label == "Chinese New Year")
     china = df[df.country == "China"]
     assert f.headline == ("The number of days with new models with country = China falls at the "
                           "Chinese New Year")
