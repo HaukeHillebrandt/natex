@@ -23,10 +23,10 @@ from natex.data.registry import REGISTRY, data_root, verify
 from natex.data.spec import FEWEST_VALUES, Dataset, DatasetSpec
 from natex.dee.debias import dee_debias
 from natex.dee.vknn import honest_experiments, strong_experiments
-from natex.did.effects import did_effect, placebo_dimension_tests, tau_randomization_test
-from natex.did.panel import build_panel, why_left_out
+from natex.did.effects import did_effect, tau_randomization_test
+from natex.did.panel import all_of, build_panel, why_left_out
 from natex.did.suddds import resolve_default_model, suddds_scan
-from natex.discover import DiscoverReport
+from natex.discover import DiscoverReport, placebo_dimension_tests
 from natex.discover import discover as run_discover
 from natex.estimate.local2sls import EffectEstimate, average_effect, local_2sls, wald_estimate
 from natex.intake.analyst import IntakeReport
@@ -37,6 +37,7 @@ from natex.iv.pipeline import discover_instruments
 from natex.jsonutil import jsonable
 from natex.kink import difference_in_kinks, regression_kink
 from natex.llm import AgentBackend, AnthropicBackend, GeminiBackend, GuidanceBackend
+from natex.rdd.evidence import ALPHA, RowJump
 from natex.rdd.lord3 import Discovery, lord3_scan, separate_places
 from natex.report.bundle import ResultsBundle
 from natex.report.paper import did_check, render_paper
@@ -47,7 +48,7 @@ from natex.survey import survey as run_survey
 from natex.sweep.report import write_report
 from natex.sweep.runner import sweep as run_sweep
 from natex.sweep.tables import find_tables
-from natex.validate.density import ALPHA, RowJump, density_test
+from natex.validate.density import density_test
 from natex.validate.panel import (
     anticipation_test,
     composition_test,
@@ -56,7 +57,6 @@ from natex.validate.panel import (
 )
 from natex.validate.placebo import PlaceboReport, placebo_tests
 from natex.validate.randomization import randomization_test
-from natex.words import all_of
 
 app = typer.Typer(add_completion=False)
 
@@ -565,15 +565,6 @@ def _dataset(csv: Path, **roles) -> Dataset:
         raise typer.Exit(code=2) from None
 
 
-def _spread_ties(ds: Dataset, rng: np.random.Generator) -> Dataset:
-    """Let the paper's scan cut between rows of the same age or mark, and say so."""
-    ds = ds.spread_ties(rng)
-    if ds.spread:
-        typer.echo(f"values of {', '.join(ds.spread)} that occur more than once were moved apart at "
-                   "random, by less than half a step, so that the scan can cut between the rows")
-    return ds
-
-
 def _effect_block(est: EffectEstimate) -> dict:
     return {"tau": est.tau, "se": est.se, "ci": list(est.ci),
             "first_stage_t": est.first_stage_t, "weak_instrument": est.weak_instrument,
@@ -595,6 +586,15 @@ def _speaks_against(
     if effect is not None and effect.weak_instrument:
         return "the treatment jumps too little there to measure an effect"
     return None
+
+
+def _spread_ties(ds: Dataset, rng: np.random.Generator) -> Dataset:
+    """Let the paper's scan cut between rows of the same age or mark, and say so."""
+    ds = ds.spread_ties(rng)
+    if ds.spread:
+        typer.echo(f"values of {', '.join(ds.spread)} that occur more than once were moved apart at "
+                   "random, by less than half a step, so that the scan can cut between the rows")
+    return ds
 
 
 def _discover_rdd(
