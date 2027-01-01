@@ -393,6 +393,23 @@ def test_where_one_of_two_conditions_is_enough_the_edge_is_among_the_others():
     assert _checks(lead)["the other edge"].passed
 
 
+@pytest.mark.parametrize("seed", range(2))
+def test_what_the_years_before_a_rule_do_at_its_edge_is_no_event_of_the_rule(seed):
+    """Prices rise up to 16,000 feet from a site in every year, and an incinerator was built there after
+    the first one. The published table stopped with an error."""
+    rng = np.random.default_rng(seed)
+    dist = rng.uniform(1000, 40000, 320).round(-2)
+    late = np.repeat([False, True], [180, 140])
+    near = late & (dist < 16000)
+    price = 11 + np.minimum(dist, 16000) / 20000 - 0.1 * near + 0.3 * late + rng.normal(0, 0.06, 320)
+    df = pd.DataFrame({"year": np.where(late, 1981, 1978), "dist": dist, "price": price,
+                       "near_site": near.astype(int)})
+    r = sweep(df, rng=np.random.default_rng(0), replicas=199)
+    asked = r.tests[(r.tests.stage == "rule") & (r.tests.group == "year = 1978")]
+    assert (asked.p_value < 0.01).any()
+    assert not [f for f in r.findings if f.test.group == "year = 1978" and "near_site" in f.sentence]
+
+
 def test_rules_of_two_columns_can_be_asked_for_alone():
     out = _sweep(_later_income(), designs=["corner"])
     assert out.findings[0].headline == "A jump in later income at the score cutoff of each school"

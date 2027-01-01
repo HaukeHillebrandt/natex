@@ -1108,7 +1108,10 @@ def sweep(
     named = [explained(table, t) for t in _with_q(named, lambda t: "known", level)]
     hits += more
 
-    events = _events(held(ruled))
+    # the same place was asked about in the groups without the rule: what they do there is no event of
+    # the rule, but counts against it
+    events = _events(held([t for t in ruled if t.kind == SPELL or t.group is None or any(
+        k[:2] == (t.running, t.group) for k in corners)]))
     for e in events:
         e.rule = rule_at(e.lead)
     for e in _events(held([t for t in named if t.design != "corner"])):
