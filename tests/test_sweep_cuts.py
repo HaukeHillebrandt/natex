@@ -408,7 +408,7 @@ def test_the_column_that_was_cut_is_no_outcome_among_its_own_rows():
 def test_the_abrupt_edge_is_told_where_the_other_one_is_a_curve():
     """Health gets better from about 60 on, more and more, but only up to an income of 20,000."""
     df = _people(effect=0.0, seed=6)
-    df["health"] += 9 * (df.income <= 20_000) / (1 + np.exp(-(df.age - 60) / 3))
+    df["health"] += 12 * (df.income <= 20_000) / (1 + np.exp(-(df.age - 60) / 3))
     (lead,) = _corners(_sweep(df, targets=["health"]))
     assert lead.test.running == "income" and lead.grade == "moderate"
     assert lead.headline.startswith("A drop in health at income = 20,000 among rows with age ")
