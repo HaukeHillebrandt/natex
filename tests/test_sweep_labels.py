@@ -45,7 +45,7 @@ def _label_check(f):
     return next((c for c in f.checks if c.name == "not another label"), None)
 
 
-@pytest.mark.parametrize("seed, slow", [(0, 1), (1, 1), (2, 2), (3, 3)])
+@pytest.mark.parametrize("seed, slow", [(0, 1), (1, 1), (2, 2), (7, 2), (3, 3)])
 def test_what_leaves_one_label_and_arrives_in_the_others_only_changed_its_label(seed, slow):
     f = _examined(_counted(True, seed, slow), "did", "month", "count", 2022.5, "severity = UNKNOWN")
     check = _label_check(f)
