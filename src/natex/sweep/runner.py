@@ -978,7 +978,9 @@ def sweep(
     turned = None
     if not isinstance(df, ColumnTable):
         df = plain_columns(df)
+        before = set(df.columns)
         df, turned = longer(df) if units is None else (stacked(df, units), None)
+        ignore = [c for c in ignore if c in df or c not in before]  # the yearly mean has gone by now
     workers = max(1, min(int(workers), os.cpu_count() or 1))
     table = df if isinstance(df, ColumnTable) else build_table(
         df, ignore=list(ignore), rows=rows,
