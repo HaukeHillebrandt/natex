@@ -19,7 +19,8 @@
    group seen from elsewhere is dropped, along time and along measured variables.
 6. *Check.* Effect size, robustness checks, grade, words.
 
-Cutoffs known in advance (``at=``) form their own family, like those of the rules.
+Cutoffs known in advance (``at=``) form their own family, like those of the rules, and so do
+limits that need two columns.
 """
 
 from __future__ import annotations
@@ -898,8 +899,8 @@ def sweep(
                                  if j.design != "corner"], rng, replicas, workers),
                     lambda t: "natural", level) if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
-                       lambda t: t.design if t.design in ("policy", "trial") else "search" if
-                       t.design != "feast" else f"feast, {t.target in table}", level)
+                       lambda t: t.design if t.design in ("policy", "trial", "corner") else "search"
+                       if t.design != "feast" else f"feast, {t.target in table}", level)
     if fdr >= 1:  # every answer is wanted, also why there is none
         searched = [explained(table, t) for t in searched]
     notes += no_answers(table, [*named, *(

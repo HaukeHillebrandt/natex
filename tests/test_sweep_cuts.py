@@ -484,6 +484,20 @@ def test_a_corner_along_few_values_can_be_confirmed(seed):
     assert halves.passed and halves.detail.startswith("found in one half of the data, confirmed")
 
 
+def test_corners_change_nothing_about_the_other_questions():
+    """They are corrected among themselves. Otherwise they would take a part of the false alarms that
+    the other designs may make, and every corner that is found would make these less careful."""
+    df = _people(1500)
+    both, alone = _sweep(df), _sweep(df, designs=["rd", "within", "density"])
+    corner = both.tests.design == "corner"
+    assert (both.tests[corner].q_value <= 0.05).any()
+    by = ["design", "running", "target", "group", "kind"]
+    one, two = (t[t.stage == "search"].set_index(by)[["p_value", "q_value"]].sort_index()
+                for t in (both.tests[~corner], alone.tests))
+    assert len(one) > 50
+    pd.testing.assert_frame_equal(one, two)
+
+
 @pytest.mark.parametrize("seed", range(3))
 def test_a_break_of_all_rows_is_no_corner(seed):
     rng = np.random.default_rng(seed)
