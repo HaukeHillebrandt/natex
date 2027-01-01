@@ -34,22 +34,23 @@ rows), and, if all rows get it from some value or date on, what changes there.
 `columns` turns every column into variables that can be compared: dates into decimal years,
 "$1,200" into numbers, skewed positive numbers into logarithms (in a single series only if it
 scatters more where it is higher), categories and lists in cells into one yes/no variable per
-frequent level, and gaps into "is reported". Dates are read as spreadsheets and statistics packages
-write them (2023Q2, 2010/11, May-23, 196407, days since 1960), in one column or in several (`year`
-beside `month`, `quarter` or `week`). Numbers that only name things, such as a district code or a
-brand number, become categories. A comma means the same in every column: next to a price of 0,072 a
-sugar content of 2,000 is two grams, not two thousand, and sales of 1.231 are 1,231. If a file does
-not tell what a point means, a note says so. A table with one column per year, month,
-week or day (1990, 2012-01, Jan-12, 2018W01, 1/22/20), or with the columns `Year, Jan, ..., Dec`,
-is turned into one row per year, month, week or day first, and a note says so; with `--units state`
-so is a table with one column per state. Where one column holds the numbers and another says what
-they are (`indicator`, `value`, as the World Bank, Eurostat and the WHO hand them out), every
-indicator gets a column of its own, which a note says too; one number for each region or product
-stays one outcome. Where several columns hold numbers and another one their units of measurement (a
-low, a middle and a high estimate in dollars, in tons or as a share), each is taken apart by unit:
-`estimate (tons)` is examined by itself, and no unit is a group that is compared with the others.
-The units of a hospital, whose numbers are alike, stay groups. Columns that cannot be used (free
-text, constants, row numbers) are listed with the reason. `designs.plan` then writes down every question:
+frequent level, and gaps into "is reported". Dates are read as spreadsheets and statistics
+packages write them (2023Q2, 2010/11, May-23, 196407, days since 1960), in one column or in
+several (`year` beside `month`, `quarter` or `week`). Numbers that only name things, such as a
+district code or a brand number, become categories. A comma means the same in every column: next
+to a price of 0,072 a sugar content of 2,000 is two grams, not two thousand, and sales of 1.231
+are 1,231. If a file does not tell what a point means, a note says so. A table with one column per
+year, month, week or day (1990, 2012-01, Jan-12, 2018W01, 1/22/20), or with the columns `Year,
+Jan, ..., Dec`, is turned into one row per year, month, week or day first, and a note says so;
+with `--units state` so is a table with one column per state. Where one column holds the numbers
+and another says what they are (`indicator`, `value`, as the World Bank, Eurostat and the WHO hand
+them out), every indicator gets a column of its own, which a note says too; one number for each
+region or product stays one outcome. Where several columns hold numbers and another one their
+units of measurement (a low, a middle and a high estimate in dollars, in tons or as a share), each
+is taken apart by unit: `estimate (tons)` is examined by itself, and no unit is a group that is
+compared with the others. The units of a hospital, whose numbers are alike, stay groups. Columns
+that cannot be used (free text, constants, row numbers) are listed with the reason. `designs.plan`
+then writes down every question:
 
 | Design | Question | Compared with |
 |---|---|---|
@@ -104,22 +105,23 @@ checks and the grade are those of `within`, and as long as nobody knows of the r
 income see a doctor 70% more often and no column says why, the sweep found it in 9. Whoever knows
 the group names it: `--at "age=65=Medicare" --group "income < 20000"` asks a single question.
 
-**A group of units that has a name.** Firms, years, and a column that says which firms were treated,
-in all years alike: the plainest table of all. The gap between both averages is one number per year,
-and with six years its ups and downs do not show what is chance. The firms do. Each has a change of
-its own from before a date to after it, and the question is whether these changes differ between the
-two groups by more than they differ within them. Every date is tried and the largest difference
-counts. Then the group is drawn again among the firms, with their whole histories, and all dates are
-tried again. So the p-value pays for the dates, it does not matter how much of a year carries on to
-the next one, and with few firms in the group it cannot get lower than one in the number of ways to
-draw it. Two things that no draw shows are held against a date: a gap that goes up and down by more
-than its firms explain, and a gap that grows steadily or bends slowly, if that describes it as well
-as a jump. From ten periods on both questions are asked, of the gap and of the units, and the
-clearer answer is told; its p-value pays for the other one. If nearly the same units are found by
-the search described next, they go by the name of the column. In 1,000 made-up panels of each of
-three kinds, 30 units over 3 to 16 years with 2, 4 or 10 of them in a group to which nothing happens,
-p ≤ .05 comes up in 5.2% (independent years), 3.4% (years that carry on) and 4.2% (random walks), and
-p ≤ .01 in 0.9%, 0.8% and 0.7% (`benchmarks/run_test_calibration.py`).
+**A group of units that has a name.** Firms, years, and a column that says which firms were
+treated, in all years alike: the plainest table of all. The gap between both averages is one
+number per year, and with six years its ups and downs do not show what is chance. The firms do.
+Each has a change of its own from before a date to after it, and the question is whether these
+changes differ between the two groups by more than they differ within them. Every date is tried
+and the largest difference counts. Then the group is drawn again among the firms, with their whole
+histories, and all dates are tried again. So the p-value pays for the dates, it does not matter
+how much of a year carries on to the next one, and with few firms in the group it cannot get lower
+than one in the number of ways to draw it. Two things that no draw shows are held against a date:
+a gap that goes up and down by more than its firms explain, and a gap that grows steadily or bends
+slowly, if that describes it as well as a jump. From ten periods on both questions are asked, of
+the gap and of the units, and the clearer answer is told; its p-value pays for the other one. If
+nearly the same units are found by the search described next, they go by the name of the column.
+In 1,000 made-up panels of each of three kinds, 30 units over 3 to 16 years with 2, 4 or 10 of
+them in a group to which nothing happens, p ≤ .05 comes up in 5.2% (independent years), 3.4%
+(years that carry on) and 4.2% (random walks), and p ≤ .01 in 0.9%, 0.8% and 0.7%
+(`benchmarks/run_test_calibration.py`).
 
 **Units that change together.** Four states of sixteen that change in the same year have to stand
 out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does:
@@ -140,23 +142,24 @@ each other, since a panel in which groups jump now and then has no quiet years t
 each at its own date) and 11.8% (three years with four times the noise), and p ≤ .01 in 0.0%, 0.4%,
 1.8%, 4.2% and 2.6% (`benchmarks/run_test_calibration.py`).
 
-**Amounts.** Often there is no group but an amount that was there before. A minimum wage bites where
-many earned little, and a tax on space makes large flats dearer. `exposure` compares much of an
-amount with little of it, as `did` compares two groups: in every period the outcome has a slope on
-the amount (for a yes/no column that is the gap between its two groups), and the question is from
-which date on this slope is another one. Rows such as sales or patients have an amount each and
-share one curve of the outcome along the amount; otherwise new buyers who want other sizes would
-look like a new price. Units such as counties or firms keep their amount and have a level of their
-own, and units, not rows, are independent. What changes within a unit may itself respond to what
-happens, so a unit counts with what it had in the first eighth of its periods, and these are left
-out; if that says little about later, a note says that the amount was not asked about. What only
-tells the time is no amount, nor is a law, a code, or a rank among ever more rows. Some columns
-were computed from the outcome itself: towns whose jobs grew until 2013 have more jobs in the end,
-whatever happened. They give themselves away because they know the luck of the outcome (they explain
-its value in one year, an average or the growth between two years 20 times better than the same
-number for the years beside it) and are left out for this outcome. At most 24 amounts are asked
-about, those first that units keep and that change least with time. "Larger flats became dearer"
-and "dearer flats became larger" are one fact and one question.
+**Amounts that were there before.** Often there is no group but an amount that was there before. A
+minimum wage bites where many earned little, and a tax on space makes large flats dearer.
+`exposure` compares much of an amount with little of it, as `did` compares two groups: in every
+period the outcome has a slope on the amount (for a yes/no column that is the gap between its two
+groups), and the question is from which date on this slope is another one. Rows such as sales or
+patients have an amount each and share one curve of the outcome along the amount; otherwise new
+buyers who want other sizes would look like a new price. Units such as counties or firms keep
+their amount and have a level of their own, and units, not rows, are independent. What changes
+within a unit may itself respond to what happens, so a unit counts with what it had in the first
+eighth of its periods, and these are left out; if that says little about later, a note says that
+the amount was not asked about. What only tells the time is no amount, nor is a law, a code, or a
+rank among ever more rows. Some columns were computed from the outcome itself: towns whose jobs
+grew until 2013 have more jobs in the end, whatever happened. They give themselves away because
+they know the luck of the outcome (they explain its value in one year, an average or the growth
+between two years 20 times better than the same number for the years beside it) and are left out
+for this outcome. At most 24 amounts are asked about, those first that units keep and that change
+least with time. "Larger flats became dearer" and "dearer flats became larger" are one fact and
+one question.
 
 In 2,000 made-up tables each of seven kinds without an effect p ≤ .05 comes up in 2.1% to 5.3% and
 p ≤ .01 in 0.4% to 1.1% (`benchmarks/run_test_calibration.py`): a curve with other rows later on,
@@ -171,6 +174,28 @@ date on, p ≤ .01 in 76 of 100 tables with 400 to 1,600 rows and in 64 of 100 p
 units over 18 to 45 periods, in 32 where good years carry on, and in 4 with twelve units. A change
 that builds up slowly needs far more.
 
+**What ends again.** A strike, a lockdown or a rush before a deadline is no step and no bend, and a
+search that knows only these tells it as a rise that lasts, or not at all. So `its`, `did` and
+`arrivals` also ask whether the level was different for a while (`spells`), with every beginning and
+every length from one period to a quarter of the series. Such a change has to describe the series
+better than every smooth curve, than a jump or a bend, and than a slow wave, which has no edges. A
+deadline often brings both, a rush and then a new level, and each of the two is noise to the other
+one: in series of 24 periods or more they are looked for together. A rush and the dip right after
+it are one event, something was done earlier than it would have been. Two lockdowns may hide each
+other, so up to four such changes of one series are tried at once, and a change that lasted from a
+first event to the end of a second one is told as two if the level was as usual in between.
+
+A single period may be an outlier as well. Counts and averages of many rows know how much they
+move by chance; where nothing does, one period counts only if it is far beyond every other one
+(6.3 times as far for p = .05; Rényi 1953). In 300 made-up series each of eight kinds without an
+event, 60 periods long, an odd period has p ≤ .05 in 2% to 6% and p ≤ .01 in 0% to 3%, the most
+where the noise itself has very heavy tails. Odd periods that say nothing by themselves are left
+out where they would make a lasting change look larger or smaller, and every figure shows what was
+left out.
+
+Who knows when it began and ended names both: `--at "date=2020-03-16..2020-05-31=lockdown"`. Of
+several such stretches each is asked about without the time of the others.
+
 **Numbers of rows.** One launch can fill thirty rows, one for every setting that was tested, and it
 is one event. So natex looks at how rows arrive within the months: if they share a day, or lie
 within three days of each other, more often than chance has it, they come in lots. Then every day
@@ -184,15 +209,15 @@ in 25 of 40 lists.
 
 **Averages of rows that come in lots.** Sixteen settings of one model all name the same lab, but
 their scores may differ as much as those of other rows do. So where rows come in lots, those with
-one date are compared with each other and with those of the dates next to it, a trend and the season
-aside. If they differ by a share r less, n of them count as n / (1 + (n − 1) r) rows (Kish 1965):
-all of them for r = 0, a single one for r = 1. That holds for the averages and shares of a series,
-of a group against the others, of units that change together, of two periods with dates and around
-feasts, and also where a question needs a least number of rows on both sides. The report says how
-many rows are left. Rows that arrive one by one all count. In a real table of 141 test results from
-47 release dates the dates were shuffled 20 times, and all rows of one date kept together: when every
-row counted, 3 of these tables had a strong or moderate finding about an average or a share, and none
-has one now.
+one date are compared with each other and with those of the dates next to it, a trend and the
+season aside. If they differ by a share r less, n of them count as n / (1 + (n − 1) r) rows (Kish
+1965): all of them for r = 0, a single one for r = 1. That holds for the averages and shares of a
+series, of a group against the others, of units that change together, of two periods with dates
+and around feasts, and also where a question needs a least number of rows on both sides. The
+report says how many rows are left. Rows that arrive one by one all count. In a real table of 141
+test results from 47 release dates the dates were shuffled 20 times, and all rows of one date kept
+together: when every row counted, 3 of these tables had a strong or moderate finding about an
+average or a share, and none has one now.
 
 **Feasts.** What happens at Christmas may be the winter. Easter, Ramadan, Diwali and the Chinese
 New Year follow the moon, so the same day of the year comes with the feast and without it, and
@@ -204,9 +229,9 @@ shifted. Where rows come in lots every day with new rows counts once, as above. 
 large factors: what the same days of other years say is pulled towards an even spread, and no more
 rows are expected on the days of a feast than the fullest stretch of that year held. If there are
 only three feasts, at least five have to be expected at each. natex computes the dates itself, for
-the years from 1900 to 2100. A group is asked about only if it has enough rows for 20 of them to fall
-into the weeks around the feast. In 2,000 made-up tables each of three kinds without an effect
-p ≤ .05 comes up in 5.1% to 5.3% and p ≤ .01 in 0.8% to 1.1% (same script).
+the years from 1900 to 2100. A group is asked about only if it has enough rows for 20 of them to
+fall into the weeks around the feast. In 2,000 made-up tables each of three kinds without an
+effect p ≤ .05 comes up in 5.1% to 5.3% and p ≤ .01 in 0.8% to 1.1% (same script).
 
 **Experiments.** A randomised column looks like any other column, so whoever asks has to say that
 something was assigned: `--assigned treat`, or `--assigned "effort within model"` for models that
@@ -258,21 +283,22 @@ periods, moves in three units or more, and has more than two values that do not 
 for kinds of something (0, 1, 2, or 1 to 8 where the name does not say how much, as "tax" and
 "hours" do). An income that changes every year is none, unless somebody names it (`--group
 income`). The amount belongs to the units that set it: where all shops of a state share one wage,
-states are compared. Set by places it is a law, and so no outcome. A firm sets its price itself, so
-its price can also respond to something. What moves only because the amount does is set aside: a
-real wage, a price with tax, the rank of a state, what the wage was a year ago, or its change, and
-also what is the amount times or divided by another column, to within rounding, such as a minimum
-wage as a share of the median wage. If higher values take larger steps, as prices do, the effect is
-told for every doubling or every 10%, and otherwise for every unit: a tax goes up by a point
-wherever it was before. A unit that has taken a step serves as a comparison no more. So a step that
-all take together, such as a federal minimum wage, ends the comparison, and the sentence says after
-when. Both "minage rises" and the amount are asked about, and every outcome is told once: per unit
-if larger steps did more, as a mere switch if they did not, and in the clearer version if the data
-cannot tell. A yes/no column that says whether a state has left its first amount is that switch
-too, and goes by its own name. Once every state has raised its wage, the states with any other law
-are among them, and without them nobody is left to compare. So another law is asked about once more while the wage of a state stays as it is, corrected for the number of outcomes, and told as well if it shows then. If not, the report only names it
-next to the finding, and where both always came together it says that these data cannot tell the
-two apart.
+states are compared. Set by places it is a law, and so no outcome. A firm sets its price itself,
+so its price can also respond to something. What moves only because the amount does is set aside:
+a real wage, a price with tax, the rank of a state, what the wage was a year ago, or its change,
+and also what is the amount times or divided by another column, to within rounding, such as a
+minimum wage as a share of the median wage. If higher values take larger steps, as prices do, the
+effect is told for every doubling or every 10%, and otherwise for every unit: a tax goes up by a
+point wherever it was before. A unit that has taken a step serves as a comparison no more. So a
+step that all take together, such as a federal minimum wage, ends the comparison, and the sentence
+says after when. Both "minage rises" and the amount are asked about, and every outcome is told
+once: per unit if larger steps did more, as a mere switch if they did not, and in the clearer
+version if the data cannot tell. A yes/no column that says whether a state has left its first
+amount is that switch too, and goes by its own name. Once every state has raised its wage, the
+states with any other law are among them, and without them nobody is left to compare. So another
+law is asked about once more while the wage of a state stays as it is, corrected for the number of
+outcomes, and told as well if it shows then. If not, the report only names it next to the finding,
+and where both always came together it says that these data cannot tell the two apart.
 
 Two laws that the same states passed some years apart would each have a part of the other one's
 effect in its number. So if a fifth of the states with one of them got the other one as well, both
@@ -306,25 +332,26 @@ panel. Here and in every other panel rows that are the total or the average of t
 firms") are left out, with a note: such a row moves whenever one of its parts does. The numbers
 decide. Two or three parts have to add up to the last digit in three of four cells, more parts
 within 1% in nine of ten. Where the name says it ("World", "All"), it is enough that the row is
-hardly ever smaller than a part, or that it lies between them. Where units join late, each is followed from then on: its own level
-is taken out by a two-way fit, so a small new city does not lower the average. In any panel, what
-never changes within a unit (the continent of a country) is no outcome over time.
+hardly ever smaller than a part, or that it lies between them. Where units join late, each is
+followed from then on: its own level is taken out by a two-way fit, so a small new city does not
+lower the average. In any panel, what never changes within a unit (the continent of a country) is
+no outcome over time.
 
-**Piles.** Limits are round numbers, so up to 40 round values of every measured variable are
-tried (2,500, 5,000, 7,500 and so on; 1, 2 and 5 times every power of ten when a quantity spans
-orders of magnitude). At each the rows are compared with a smooth curve through the bins next
-to it, and the p-value counts all values tried. A hump of the distribution looks like a wide
-pile, so without a named limit only piles of up to a fifth of a standard deviation count. Where
-one value holds most of the extra rows it is compared with the other values that are as round:
-people round their pay to thousands everywhere. Where more than half of all rows lie at a value,
-that is where the table is, and no pile. And nobody counts rows along a rank. A maker may list one
-machine in fourteen sizes, all of them as wide. So if a column says whose rows these are, with ten
-rows per name or fewer, every value counts once for each name: at least half of the pile has to be
-left then, with five names or more ("no single group"). In nine kinds of columns without a pile, 0 to 8
-of 100 had p ≤ .05 and 0 to 3 had p ≤ .01. When 30% of those who would earn up to 12% more
-than a limit of 40,000 stay just below it, p ≤ .05 in 99 of 100 columns with 3,000 rows and in
-32 of 100 with 800 rows; when they report exactly 40,000, in 100 and in 66. The test itself is
-described with the [kinks](kink.md#bunching-do-people-pile-up-at-a-threshold).
+**Piles.** Limits are round numbers, so up to 40 round values of every measured variable are tried
+(2,500, 5,000, 7,500 and so on; 1, 2 and 5 times every power of ten when a quantity spans orders
+of magnitude). At each the rows are compared with a smooth curve through the bins next to it, and
+the p-value counts all values tried. A hump of the distribution looks like a wide pile, so without
+a named limit only piles of up to a fifth of a standard deviation count. Where one value holds
+most of the extra rows it is compared with the other values that are as round: people round their
+pay to thousands everywhere. Where more than half of all rows lie at a value, that is where the
+table is, and no pile. And nobody counts rows along a rank. A maker may list one machine in
+fourteen sizes, all of them as wide. So if a column says whose rows these are, with ten rows per
+name or fewer, every value counts once for each name: at least half of the pile has to be left
+then, with five names or more ("no single group"). In nine kinds of columns without a pile, 0 to 8
+of 100 had p ≤ .05 and 0 to 3 had p ≤ .01. When 30% of those who would earn up to 12% more than a
+limit of 40,000 stay just below it, p ≤ .05 in 99 of 100 columns with 3,000 rows and in 32 of 100
+with 800 rows; when they report exactly 40,000, in 100 and in 66. The test itself is described
+with the [kinks](kink.md#bunching-do-people-pile-up-at-a-threshold).
 
 **Nobody to compare with.** No chess program ever learned from a set of texts, neither before a date
 nor after it. Where an outcome never occurs among the others, or in fewer than one of 200 rows, the
@@ -337,6 +364,13 @@ three times or more, or by two groups without a common value and medians ten tim
 medians more than a hundred times apart, if it explains more than 70% of the differences. Then plain
 numbers are neither averaged nor compared across its groups. Each group can still be asked about by
 itself, and logarithms can be compared (`natex.sweep.comparable`).
+
+**Parts of a whole.** What one kind of chip gains in market share the others lose, whoever caused
+it. Where the values of all names of a column add up to the same in nine of ten periods, for shares
+mostly 100 (or do so within every country, or for groups of parts), they are no comparison for each
+other. Every part is then examined against its own past, which can never be strong evidence, and
+parts that change at one date are told once. Nothing is asked about the average of all parts, which
+only says how many there are, and a note says all this.
 
 **Two periods in one column.** A table made for a comparison of two periods often holds the
 answer to "which rows are treated, and when": a column that is the product of two yes/no
@@ -388,13 +422,14 @@ yearly rise. There the name of a column has to say that it adds up ("total_cases
 units"), or the names of the rows do ("A100 cumulative to March 2024"), or it begins small and never
 falls in any of many units.
 
-**In percent or in units.** A wave brings 50 more cases in a small country and 5,000 more in a large
-one. Counted in cases every country leaves the path of the others, in percent none does. Logarithms
-are taken where the units of a panel move alike in percent, and not where they move alike in units of
-the table: the better scale leaves less over once every unit and every period has a level of its own
-(the likelihood of Box and Cox 1964). If one value in ten or fewer is zero, it counts as half of the
-smallest other value, and a note says so. A column whose cells end in a percent sign
-is a share, whatever its name: where no logarithms are taken, its changes are told in points.
+**In percent or in units.** A wave brings 50 more cases in a small country and 5,000 more in a
+large one. Counted in cases every country leaves the path of the others, in percent none does.
+Logarithms are taken where the units of a panel move alike in percent, and not where they move
+alike in units of the table: the better scale leaves less over once every unit and every period
+has a level of its own (the likelihood of Box and Cox 1964). If one value in ten or fewer is zero,
+it counts as half of the smallest other value, and a note says so. A column whose cells end in a
+percent sign is a share, whatever its name: where no logarithms are taken, its changes are told in
+points.
 
 **What is not asked.** Tables prepared for a regression repeat themselves, and every copy would
 ask every question again: a war is a jump in time, so it is a jump along the square of time too.
@@ -559,6 +594,9 @@ then only the ups and downs of the gap itself tell. The places decide which it i
 averages scatter more than their rows explain (or less, as when the same people come back), the
 rows are not used. None of 19 is no proof where one or two are expected, so a share is given at
 least the variance of the share that the group would have, had it moved like the others.
+Gaps also close by themselves: poor countries grow faster, and a new shop catches up with the old
+ones, by the same share of the rest every year. That bends strongly at first and then less, so two
+curves of this kind are among the smooth ones that a break of the gap has to beat.
 Both groups have to be there at the same time. In a panel, periods without one of them are left out.
 Rows with dates of their own can be put together, so a time at which one group has none joins the
 nearest one, never across a date that was asked for, and rows with nobody of the other group at
@@ -641,6 +679,10 @@ stretches that hold as many.
 The p-value asks whether a break describes the data better than a smooth curve. The interval that is
 printed with it measures the break, if there is one. When the two disagree, the sentence says why.
 
+What the first search has found among all rows is asked again without the time of another change, a
+rush beside it for example. That is the same question: it was paid for when it was found, and it
+stays one of as many as it was. Only what nobody saw before is corrected as something new.
+
 Over all questions of the search the Benjamini-Hochberg procedure keeps the expected share of
 false alarms among the reported breaks at 5%. Every design gets an equal part of these 5%
 (weighted Benjamini-Hochberg; Genovese, Roeder and Wasserman 2006), so that thousands of
@@ -664,11 +706,13 @@ discoveries they would make the other designs less careful.
    it has "from then on" is the average of the group in the table, and the level "instead of" which
    it has that is this average minus the effect.
 3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves the
-   others, all others leave it. Such mirror images are dropped, and a note names them. Counties with low wages are also
-   poor and in the South: if a group moved, or all rows, or if two amounts go together, the change
-   is told as what explains it better when both are measured at once, and the other one is named
-   beside it. Each is told only if it has something of its own to say: next to the other one a
-   third of its change has to be left, in the same direction, and half of it for a set of units
+   others, all others leave it. Such mirror images are dropped, and a note names them. Where more
+   of the mothers work, more of those who work are mothers: of two yes/no columns that change
+   together the one whose own share stays what it was is the group. Counties with low wages are
+   also poor and in the South: if a group moved, or all rows, or if two amounts go together, the
+   change is told as what explains it better when both are measured at once, and the other one is
+   named beside it. Each is told only if it has something of its own to say: next to the other one
+   a third of its change has to be left, in the same direction, and half of it for a set of units
    that the search put together because they changed most. If a wage floor lifts all low wages,
    poor states lose jobs because of the wage, and the counties that lost most are those with most
    of what matters, with some luck added.
@@ -685,7 +729,7 @@ discoveries they would make the other designs less careful.
 | window | the size or sign depends on how much data around the break is used | all but `policy`, `dose` and piles |
 | placebo cutoffs, dates, groups, amounts, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well. Of other dates one in ten may change by as much, of other groups one in twenty | all |
 | as round | other values that are as round hold as many rows | piles at one value |
-| others stay calm | all other rows change at the same moment, and the group does not, or they change by as much, or in the other direction. Decides on its own if a fifth of the other groups or more have their largest jump at that moment and chance does not explain that (p ≤ 0.001): probably something is counted in another way since then. The same if neither side breaks when one looks at it alone: then the distance between them may have grown slowly. At a feast: by half as much or more. For an amount: the end that moves less still moves by more than the two ends differ | `did`, `exposure`, `feast` |
+| others stay calm | all other rows change at the same moment, and the group does not, or they change by as much, or in the other direction. Decides on its own if a fifth of the other groups or more have their largest jump at that moment and chance does not explain that (p ≤ 0.001): probably something is counted in another way since then. The same if neither side breaks when one looks at it alone: then the distance between them may have grown slowly. At a feast: by half as much or more. Also if a group was found only because it changed, and the others change the same way by half of its lead or more: then something happened to everybody, and this group may just feel more of it. For an amount: the end that moves less still moves by more than the two ends differ | `did`, `exposure`, `feast` |
 | only there | at the same cutoff the other rows move the same way by half as much or more, or the two changes do not differ clearly | `within` |
 | in most groups | in fewer than two thirds of the groups the change goes the same way, or in one of them it clearly goes the other way | cutoffs that every group has for itself |
 | the other edge | where the second condition ends, the change does not turn back. Stays open if too few rows show it, or if a corner that no column records fades out there instead of stopping | rules with two conditions, corners |
@@ -701,6 +745,11 @@ discoveries they would make the other designs less careful.
 | other variables, mix of rows | among rows that are alike in another variable, or category, the change is mostly gone. If that variable itself changed for the same rows, it may be the reason and not the culprit: the check then stays open. What a rule changes at this point, or what a named cutoff is called after, is the treatment, and is never held fixed. For an amount that was there before: most of the change is gone once another column, such as the region or a second amount, may also change what it does at that date | `rd`, `within`, `its`, `waves`, `exposure` |
 | who is listed | the outcome never varies within a name of another column (a maker has one country, a report one number of examples), so what changes is who is listed. Asked where at least six names are seen again and hold two thirds of the rows, and 95% of these rows have the usual value of their name. If every name has one date, each of them counts once and the break has to be clear again (p ≤ 0.01) | jumps and bends in `its`, `did`, without a panel |
 | more than its usual steps | a whole number that stays the same most of the time (open adverts, staff) has made steps of this size elsewhere: what counts there are its moves, not the days. It passes where one step is 6.3 times as large as every other one, or where the moves within 30 steps in a row add up to more than the same moves do in 999 random orders. A change of four or less is never enough | jumps in a single series in `its`, or of some units of a panel in `did` |
+| table kept alike | notes, links or sources change at the same date or value, or so does the number of rows of which nobody knows what they are ("unknown"): the table was probably filled in differently from then on. Decides on its own for numbers of rows; for averages it caps the grade at weak as well, see below | `its`, `rd`, `within`, `density`, `arrivals`, `did`, `exposure`, `policy`, `dose`, `waves`, where a table has notes, links or sources |
+| the world, not the table | never fails, but stays open where a cell is filled in from some date on, or where the group is "unknown": that may be the work on the table. Never strong | "X is reported", categories such as "unknown" |
+| one kind of rows | the cell is filled in for every row of one kind, more of them are listed from then on, and among the others most of the change is gone | "X is reported" |
+| back afterwards | half of a temporary change or more is still there afterwards, compared with where a straight line through the time before and after would be. Open with fewer than two periods on a side | temporary changes |
+| not every year | the level changes in the same way at the same time of other years, by half as much or more: a season. Open if the table has no other year. Decides on its own | temporary changes |
 | same number of rows | the number of rows jumps, or is different for a while, at the same date as their average, and by enough to explain it: others may be recorded since then (new customers, another register), so the average can move although nothing has changed for anybody. A few more rows do no harm where they would have to lie three standard deviations away from all others. Both are then told as one event. Only where a row is something that happened, and no cell of a panel | `its`, `did` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
@@ -709,6 +758,7 @@ discoveries they would make the other designs less careful.
 | no wave | a smooth course that goes up and down describes the slopes as well as the jump does, or nearly: there are good and bad times for those with much of the amount | jumps in `exposure` |
 | all along the amount | the change does not grow from the lowest over the middle to the highest third of the amount, or most of it is gone without the tenth with the least and the tenth with the most: a few extreme rows make the slope | `exposure` |
 | same kind of rows | most of the change is gone when every period gets the same mix of amounts, or among the units that are there before and after | `exposure` |
+| measured as before | the amounts are recorded in another way from that date on: three times as many different values among as many rows, or a third, or they scatter more or less. Sizes that are only estimated seem to matter less. An error of the amounts leaves their covariance with the outcome as it was and only makes the slope flatter; where that explains most of the change the check decides on its own. Scatter that explains nothing does not count | `exposure`, where rows have amounts of their own |
 | not another label | what one label of a column loses in the periods next to the date, the other labels get (three quarters of it or more, and more than they usually change by), while all together stay within a tenth: 800 records that were "unknown" are "low" or "high" from then on. The same if one label goes and nearly the same one comes. The sentence says from where to where they moved. Listed only where it fails. Decides on its own | `did`, `arrivals`, for numbers of rows and amounts that add up |
 | in percent, too | the group gains more in numbers, and the others more in percent: which side gains more depends on how one counts. Listed only where it fails. Decides on its own | `did`, `waves`, for positive plain numbers |
 | in percent, too; in odds, too | all change by the same percentage. That is more where the values are larger anyway, and has nothing to do with the amount. Shares are compared in odds: near 0% or 100% there is no room to move | `exposure`, not for logarithms or where values are negative |
@@ -727,32 +777,35 @@ after the search, or one failed at a value that nothing explains, or nothing rep
 there, or one failed that decides on its own or names another explanation; weak findings appear
 only in the list "Did not hold up".
 
-Seven checks name another explanation when they fail: "others stay calm" (it happened to everybody),
-"table kept alike" (the table was filled in differently), "no single group" (one group did it all),
-"mix of rows" (other kinds of rows came in), "who is listed" (nobody changed, others were listed),
-"more than its usual steps" (the number moves by as much now and then) and "possible levels" (the
-comparison expects a share below 0% or above 100%). Of 14 findings in real tables about language models that independent
-checkers tried to refute, five had failed one of the first four, and none of the five was an
-effect. "Sharp" is none of these checks: people act before a deadline, so a true change need not
-be abrupt. Neither is "clear size", as long as the search itself is clear: that banks failed in
-December 1930 is sure, and how many more than usual is not (−27, interval −79 to 25).
+Seven checks name another explanation when they fail: "others stay calm" (it happened to
+everybody), "table kept alike" (the table was filled in differently), "no single group" (one group
+did it all), "mix of rows" (other kinds of rows came in), "who is listed" (nobody changed, others
+were listed), "more than its usual steps" (the number moves by as much now and then) and "possible
+levels" (the comparison expects a share below 0% or above 100%). Of 14 findings in real tables
+about language models that independent checkers tried to refute, five had failed one of the first
+four, and none of the five was an effect. "Sharp" is none of these checks: people act before a
+deadline, so a true change need not be abrupt. Neither is "clear size", as long as the search
+itself is clear: that banks failed in December 1930 is sure, and how many more than usual is not
+(−27, interval −79 to 25).
 
 The rule matters most. Among 150 published tables a jump at a value that nothing explains was
 usually a difference between kinds of rows (first basemen drop fewer balls, an associate degree
 takes two years), not an effect. So the best a blind search can say there is *moderate*: look for
-a law, a limit or a rule at that value, name it with `--at`, and run it again. A group that
-drifts away from the others at a steady pace has no real comparison (the drift is taken out, but
-the others do not show what would have happened), and neither have the months of a single series,
-nor two periods: they are moderate at best. Some checks decide on their own. Along a measured
-variable a jump must be sharp, unless the cutoff was known from another column, because steep
-curves are far more common than jumps. A bend must be far larger than the change of the trend at
-other points on both sides, and its interval must exclude zero. A break along another variable
-must remain when the date is held fixed, as a curve and as a step on the day that parts the rows on
-both sides of the value best: above a price of 98,000 often only means "sold later". A price index
-that passes 720 only once, in April 1978, tells nothing but that date, and the check says so.
-And a break in one group must be larger than the breaks of the other groups at the same date. More rows than before must not come with other notes or sources: who keeps a table in another way
-changes its rows first. A change along an amount must be larger than when the same amounts are shuffled among the rows or
-units, must be no wave, and must be more than one percentage (or one change of the odds) for all.
+a law, a limit or a rule at that value, name it with `--at`, and run it again. A group that drifts
+away from the others at a steady pace has no real comparison (the drift is taken out, but the
+others do not show what would have happened), and neither have the months of a single series, nor
+two periods: they are moderate at best. Some checks decide on their own. Along a measured variable
+a jump must be sharp, unless the cutoff was known from another column, because steep curves are
+far more common than jumps. A bend must be far larger than the change of the trend at other points
+on both sides, and its interval must exclude zero. A break along another variable must remain when
+the date is held fixed, as a curve and as a step on the day that parts the rows on both sides of
+the value best: above a price of 98,000 often only means "sold later". A price index that passes
+720 only once, in April 1978, tells nothing but that date, and the check says so. And a break in
+one group must be larger than the breaks of the other groups at the same date. More rows than
+before must not come with other notes or sources: who keeps a table in another way changes its
+rows first. A change along an amount must be larger than when the same amounts are shuffled among
+the rows or units, must be no wave, and must be more than one percentage (or one change of the
+odds) for all.
 
 What the comparison of a bend with the other points achieves was measured where it matters most,
 with the point at the sharpest place of a smooth curve: 156 settings with humps, waves, growth and
@@ -828,10 +881,10 @@ table, dates as 2015-07-01. The numbers that were scanned stand under `test.scan
 | `stage` | who chose the place: a `rule` in the table, somebody (`known`), a `natural` one such as zero, the `search`, a second look beside a break (`further`), or another column (`linked`) |
 | `scanned_scale`, `scanned_cutoff`, `scanned_end` | the scale that was scanned, and the places on it |
 
-A question that somebody named and that cannot be tested is
-listed in the report under "no answer", with every condition that fails and what the table has. A
-design that does not fit the axis is replaced ("asked as its instead of rd") or explained. A table in
-which nothing could be tested is reported as that, with the reason, and not as one without a break.
+A question that somebody named and that cannot be tested is listed in the report under "no
+answer", with every condition that fails and what the table has. A design that does not fit the
+axis is replaced ("asked as its instead of rd") or explained. A table in which nothing could be
+tested is reported as that, with the reason, and not as one without a break.
 
 ## How often it errs
 
