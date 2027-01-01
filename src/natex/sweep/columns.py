@@ -772,8 +772,11 @@ def _one_clock(table: ColumnTable) -> None:
 
 
 def _find_panel(df: pd.DataFrame, table: ColumnTable) -> Panel | None:
-    """A unit and a time that identify the rows: rows of one unit are not independent."""
-    used = df[[c for c in df.columns if "ignored" not in table.skipped.get(str(c), "")]]
+    """A unit and a time that identify the rows: rows of one unit are not independent. January
+    comes once in every year as a country does, but it is a part of the date, and no unit."""
+    parts = {part for v in table.of_kind("time") for part in v.key.split(" + ")[1:]}
+    used = df[[c for c in df.columns if str(c) not in parts
+               and "ignored" not in table.skipped.get(str(c), "")]]
     for p in find_panels(used, {v.source: v.values for v in table.of_kind("time")}):
         if p.per_cell <= PER_CELL:
             return Panel(p.unit, p.time, p.n_units, p.n_times)
@@ -1217,9 +1220,9 @@ def build_table(
             if table.categories.pop(part, None) is not None:  # January is no group of rows
                 table.variables = [v for v in table.variables if v.source != part]
                 table.skipped[part] = f"a part of {name}"
-            for v in table.variables:
-                if v.source == part and v.kind == "time":
-                    v.kind = "numeric"  # the month of the year comes round again
+            for v in (v for v in table.variables if v.source == part):
+                v.kind = "numeric" if v.kind == "time" else v.kind  # January comes round again
+                v.outcome = False
     dated = with_columns(dated, clocks | {c: x for c, x in dates.items() if x is not None})
     starts = started(dated)
     for name, on in starts.items():

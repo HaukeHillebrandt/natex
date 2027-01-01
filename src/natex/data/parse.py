@@ -45,12 +45,13 @@ _SINCE = {"since", "after", "before", "until"}
 _POLICY = {  # what the time to treatment leads up to, in each state its own year
     "treat", "treatment", "policy", "reform", "law", "adoption", "intervention", "launch"}
 # Words that change nothing about a time: event time, elapsed time; time step, time trend.
-_BEFORE_TIME = {"event", "rel", "relative", "calendar", "elapsed", "unix", "decimal"}
+_COUNTS = {"calendar", "iso", "epi", "mmwr"}  # years, and three ways to count their weeks
+_BEFORE_TIME = _COUNTS | {"event", "rel", "relative", "elapsed", "unix", "decimal"}
 _AFTER_TIME = {"elapsed", "step", "point", "trend", "decimal", "frac", "fraction"}
 _OVER = {  # hours worked last week, grade in the first year
     "last", "past", "previous", "prior", "this", "each", "every", "first", "second", "third", "final",
 }
-_PARTS = {"month": 12, "mon": 12, "quarter": 4, "qtr": 4}
+_PARTS = {"month": 12, "mon": 12, "quarter": 4, "qtr": 4, "week": 53, "wk": 53}
 _CYCLE = _PARTS | {"semester": 2, "week": 52, "day": 31}  # the last one, counted from 1
 _UNITS = {"day", "week", "month", "quarter", "of", "year"}  # nothing else: day, week of year
 _SHORT = {"hours", "minutes", "seconds", "hrs", "mins", "secs", "ms"}
@@ -1047,14 +1048,40 @@ def _part_of_year(s: pd.Series) -> np.ndarray:
     return text.str[:3].map(_NAMED_PERIODS).fillna(number).to_numpy(dtype=float)
 
 
+def first_days(year: np.ndarray, part: np.ndarray, per_year: int) -> pd.Series:
+    """The first day of a month, a quarter or a week, of which a year has 12, 4 or at most 53.
+
+    Week 1 begins on the Monday nearest to New Year (ISO), on the Sunday nearest to it (health
+    offices in America) or on 1 January. Only some years have a week 53 and these are others
+    in every count: in a wrong one it would begin on the day of the next week 1. Weeks that are
+    counted from 0 begin with the first Monday; what comes before it is week 0.
+    """
+    if per_year != 53:
+        month = (part - 1) * 12 / per_year + 1
+        return pd.to_datetime(pd.DataFrame({"year": year, "month": month, "day": 1}))
+    first = pd.to_datetime(pd.DataFrame({"year": year, "month": 1, "day": 1}))
+    weekday, week = first.dt.weekday, pd.to_timedelta(7 * (part - 1), unit="D")
+    if part.min() == 0:
+        return (first + pd.to_timedelta(-weekday % 7, unit="D") + week).clip(lower=first)
+    distinct = np.unique(np.column_stack([year, part]), axis=0).shape[0]
+    for shift in ((3 - weekday) % 7 - 3, (2 - weekday) % 7 - 3, 0 * weekday):
+        when = first + pd.to_timedelta(shift, unit="D") + week
+        if when.nunique() == distinct:
+            break
+    return when
+
+
 def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
-    """A year column and its month or quarter column as one clock, "year + month", or
+    """A year column and its month, quarter or week column as one clock, "year + month", or
     "year + month + day" if there is a column for the day of the month.
 
-    They belong together when the rest of their names agrees (sale_year, sale_month).
+    They belong together when the rest of their names agrees (sale_year, sale_month). Weeks are
+    those of the year only if they go on to the 52nd: a football season has 17.
     Nothing is made when a column of dates, already in decimal years, has the same years.
     """
     words = {c: name_parts(c)[0] for c in df.columns if not pd.api.types.is_bool_dtype(df[c])}
+    words = {c: [w for w in some if w not in _COUNTS | {"no", "nr", "num", "number"}]
+             for c, some in words.items()}  # epi_year and week_number are a year and a week
     made: dict[str, np.ndarray] = {}
     for year in [c for c, w in words.items() if w and w[-1] in {"year", "yr", "fy"}]:
         y = pd.to_numeric(df[year], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
@@ -1065,19 +1092,19 @@ def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
             m = _part_of_year(df[part])
             ok = np.isfinite(y) & np.isfinite(m)
             if np.unique(m[ok]).size < 2 or not (
-                set(m[ok]) <= set(range(1, most + 1)) and set(y[ok]) <= set(range(1700, 2201))
-            ):
+                set(m[ok]) <= set(range(most < 53, most + 1)) and set(y[ok]) <= set(range(1700, 2201))
+            ) or most == 53 and m[ok].max() < 52:
                 continue
             dates = [x for c in df if pd.api.types.is_numeric_dtype(df[c])
                      and are_dates(x := df[c].to_numpy(dtype=float, na_value=np.nan))]
             if any(np.mean(np.floor(x)[ok] == y[ok]) > 0.95 for x in dates):
                 continue
-            first = pd.DataFrame({"year": y[ok], "month": (m[ok] - 1) * 12 / most + 1, "day": 1})
-            when = pd.to_datetime(first)
+            when = first_days(y[ok], m[ok], most)
             for day in [c for c, w in words.items() if w and w[-1] == "day" and most == 12
                         and w[:-1] == words[year][:-1] and f"{name} + {c}" not in df.columns]:
                 d = pd.to_numeric(df[day], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-                exact = pd.to_datetime(first.assign(day=d[ok]), errors="coerce")
+                exact = pd.to_datetime(pd.DataFrame({"year": y[ok], "month": m[ok], "day": d[ok]}),
+                                       errors="coerce")
                 if np.unique(d[ok]).size > 7 and exact.notna().all():  # and no day of the week
                     name, when = f"{name} + {day}", exact
                     break
