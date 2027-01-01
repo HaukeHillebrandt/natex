@@ -757,7 +757,8 @@ def test_debias_with_many_forcing_columns_asks_at_the_rows(tmp_path):
               "--grid", "30", "--out", str(tmp_path / "out")])
     assert result.exit_code == 0, result.output
     said = " ".join(result.output.split())
-    assert "30 points in each of 3 columns would be too many, so predictions are made for rows" in said
+    assert ("30 points in each of 3 columns would be too many, so predictions are made for "
+            "rows") in said
     grid = json.loads((tmp_path / "out" / "dee_result.json").read_text())["grid"]
     rows = {tuple(row) for row in x.round(9)}
     assert np.shape(grid["query"]) == (500, 3) and all(

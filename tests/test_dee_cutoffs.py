@@ -110,7 +110,8 @@ def test_what_only_states_the_rule_is_not_compared(where):
         f"eligible, told and grade only tell on which side of {p.where} a row lies, so nothing can "
         "be compared in them. If one of them is more than the rule, such as another benefit from "
         "the same point on, that may be what moves income.")
-    assert pooled(frame[["score", "distance", "trait", "grant", "income"]]).said_by_rule("y") is None
+    plain = frame[["score", "distance", "trait", "grant", "income"]]
+    assert pooled(plain).said_by_rule("y") is None
 
 
 def test_columns_that_only_name_the_rows_are_not_compared():
@@ -143,7 +144,17 @@ def test_a_cutoff_between_schools_does_not_cost_the_pupils(best):
     assert [d.where for d in p.designs] == ["score = 0.2"] and p.data.n == 6000
     assert p.axes == ["score", "size"] and p.places("grant").n_places >= 3
     left = len(np.unique(frame["size"]))
-    assert p.not_used == {"size = 400": "rows with the same size are one observation there, so only "
-                                        f"{left} of 6,000 would count"}
+    assert p.not_used == {"size = 400": "rows with the same size are one observation there, so "
+                                        f"only {left} of 6,000 would count"}
     both = pooled(frame, *designs[1:], others=["score", "size"])
     assert both.data.n == left  # alone it is used, with what it has
+
+
+def test_it_is_said_when_not_all_rows_are_used(monkeypatch):
+    frame = table(800)
+    assert pooled(frame).drawn == []
+    five = frame.loc[np.repeat(frame.index, 5)].reset_index(names="person")
+    assert pooled(five).drawn == ["Several rows belong together, like those of one person, so one "
+                                  "of each was drawn at random: 800 of 4,000 rows."]
+    monkeypatch.setattr("natex.dee.cutoffs.MOST_ROWS", 500)
+    assert pooled(frame).drawn == ["To save time, 500 of 800 rows were drawn at random."]

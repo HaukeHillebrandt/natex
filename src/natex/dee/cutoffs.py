@@ -88,6 +88,7 @@ class Pool:
     # follows from where a row lies, like the logarithm of a score
     by_rule: dict[str, str]  # columns that only tell the side of a row -> the cutoff
     not_used: dict[str, str]  # further cutoffs, and why they are left out
+    drawn: list[str]  # why not all rows are used, in sentences
     lost: float  # share of the rows with a gap in one of the forcing columns after the first
 
     @property
@@ -141,8 +142,8 @@ class Pool:
         if len(along) != 1:
             return None
         d = self.designs[along.pop()]
-        return (f"All places lie at {_short(d)}: if the effect depends on "
-                f"{d.running[0] if len(d.running) == 1 else 'the distance from it'}, the average is "
+        what = d.running[0] if len(d.running) == 1 else "the distance from it"
+        return (f"All places lie at {_short(d)}: if the effect depends on {what}, the average is "
                 "off and its interval too narrow. Only another cutoff could show that.")
 
     def comparable(self, rng: np.random.Generator) -> tuple[float, str | None]:
@@ -339,9 +340,12 @@ def pool(
     space = list(dict.fromkeys((*axes.values(), *(a for a in along.values() if a is not None))))
     known &= np.all([np.isfinite(a.values) for a in space], axis=0)
     rows = np.flatnonzero(known)
+    every = rows.size
     for axis in axes.values():  # the same people may repeat along one axis and not along another
         rows = rows[one_row_each(blind.iloc[rows], unit, t[rows], axis.values[rows], rng)]
+    drawn = [one_of_each(rows.size, every)] if rows.size < every else []
     if rows.size > MOST_ROWS:
+        drawn.append(f"To save time, {MOST_ROWS:,} of {rows.size:,} rows were drawn at random.")
         rows = np.sort(rng.choice(rows, MOST_ROWS, replace=False))
 
     position = "position across"
@@ -363,7 +367,7 @@ def pool(
     unusable = data.excluded  # names, ids, free text
     return Pool(data, [a.name for a in space], cuts, cutoffs, owner, beside,
                 [c for c in controls if c not in unusable], sorted(moved), recorded, by_rule,
-                not_used, float(1 - known.sum() / max(whole.sum(), 1)))
+                not_used, drawn, float(1 - known.sum() / max(whole.sum(), 1)))
 
 
 def numbers(frame: pd.DataFrame, name: str) -> np.ndarray:
@@ -519,7 +523,24 @@ def one_row_each(frame: pd.DataFrame, unit: str | None, t: np.ndarray, x: np.nda
         ids = next((g for _, g in groups if steady(x, g) is not None
                     and np.unique(g).size > 1.1 * values.size), None)
         ids = units(groups, t, [x]) if ids is None else ids
-    if ids is None:
-        return np.arange(t.size)
+    return np.arange(t.size) if ids is None else _draw(ids, rng)
+
+
+def _draw(ids: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """One row of every unit."""
     order = rng.permutation(np.flatnonzero(ids >= 0))
     return np.sort(order[np.unique(ids[order], return_index=True)[1]])
+
+
+def one_of_each(kept: int, n: int) -> str:
+    return ("Several rows belong together, like those of one person, so one of each was drawn at "
+            f"random: {kept:,} of {n:,} rows.")
+
+
+def one_row_per_unit(dataset: Dataset, rng: np.random.Generator) -> Dataset:
+    """:func:`one_row_each` for a scan along several columns, which counts every row on its own
+    and lets one half of the rows find the places for the other. Never reads the outcome."""
+    blind = dataset.df.drop(columns=[c for c in (dataset.spec.outcome,) if c is not None])
+    ids = units(groupings(ColumnTable(dataset.n, [], {}, []), blind, dataset.T), dataset.T,
+                list(dataset.Z.T))
+    return dataset if ids is None else Dataset(dataset.df.iloc[_draw(ids, rng)], dataset.spec)

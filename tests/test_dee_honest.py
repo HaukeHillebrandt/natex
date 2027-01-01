@@ -190,7 +190,8 @@ def _two_rules(rng, n=6000):
     """The grant is likelier from a score of 1 on, and also from an age of 0 on."""
     z, y = rng.normal(size=(n, 2)), rng.normal(size=n)
     t = (rng.random(n) < 0.1 + 0.4 * (z[:, 0] >= 1) + 0.4 * (z[:, 1] >= 0)).astype(float)
-    return Dataset(pd.DataFrame({"score": z[:, 0], "age": 10 * z[:, 1], "t": t, "y": y}), DatasetSpec(
+    frame = pd.DataFrame({"score": z[:, 0], "age": 10 * z[:, 1], "t": t, "y": y})
+    return Dataset(frame, DatasetSpec(
         treatment="t", outcome="y", forcing=["score", "age"], covariates=["score", "age"]))
 
 

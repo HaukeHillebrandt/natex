@@ -30,6 +30,8 @@ from natex.dee.cutoffs import (
     agreement,
     by_place,
     listed,
+    one_of_each,
+    one_row_per_unit,
     settled,
 )
 from natex.dee.cutoffs import pool as pool_cutoffs
@@ -1217,7 +1219,7 @@ def _places_at_cutoffs(
     at.params |= {"cutoffs": [d.where for d in p.designs], "not_used": p.not_used,
                   "alike_in": p.alike}
     at.said.append(f"Cutoffs of {treatment}: {'; '.join(at.params['cutoffs'])}.")
-    at.said += [f"{where} is not used: {why}." for where, why in p.not_used.items()]
+    at.said += [f"{where} is not used: {why}." for where, why in p.not_used.items()] + p.drawn
     if p.lost > 0.1:
         at.said.append(f"{p.lost:.0%} of the rows do not report {listed(p.axes[1:])} and are left "
                        "out.")
@@ -1238,34 +1240,41 @@ def _places_of_a_scan(
     """Places that the scan of the paper (LoRD3) finds in one half of the rows for the other.
     Its test costs ``q_null`` more scans; a fixed number of candidates goes without."""
     keep = {"covariates": list(dict.fromkeys([*forcing, *covariates]))} if covariates else {}
-    ds = _spread_ties(_dataset(csv, treatment=treatment, outcome=outcome,
-                               forcing=forcing or None, **keep), rng)
-    treatment = ds.spec.treatment
+    table = _dataset(csv, treatment=treatment, outcome=outcome, forcing=forcing or None, **keep)
+    treatment = table.spec.treatment
+    said = []
     if q_null is None:  # a number of candidates is what the test would choose
         q_null = 19 if m_prime is None else 0
+    elif q_null and m_prime:
+        said.append("--m-prime is not used, because the test of --q-null chooses the number of "
+                    "candidates.")
     m_prime = m_prime or 25
-    if not ds.treatment_is_binary:
-        return _Places(treatment, ds.spec.outcome, {"places": "scan"}, [],
+    if not table.treatment_is_binary:
+        return _Places(treatment, table.spec.outcome, {"places": "scan"}, [],
                        why_not=NOT_YES_NO.format(treatment))
+    ds = _spread_ties(one_row_per_unit(table, rng), rng)
+    if ds.n < table.n:
+        said.append(one_of_each(ds.n, table.n))
     found = honest_experiments(ds, k=k, degree=degree, m_prime=m_prime, q_null=q_null,
                                k_prime=k_prime, t_side=t_side, rng=rng)
     clear = strong_experiments(ds, found)
+    said.append(f"The scan found {found.n_places} place{'s' * (found.n_places != 1)}; {treatment} "
+                f"clearly jumps at {clear.n_places}.")
     at = _Places(treatment, ds.spec.outcome, {
         "places": "scan", "k": k, "degree": degree, "m_prime": m_prime, "q_null": q_null,
         "m_prime_used": int(found.accepted.size + found.rejected.size),  # both halves together
-        "k_prime": k_prime, "t_side": t_side, "spread": list(ds.spread)}, [
-        f"The scan found {found.n_places} place{'s' * (found.n_places != 1)}; {treatment} clearly "
-        f"jumps at {clear.n_places}."], ds, clear, axes=ds.spec.forcing,
-        tested=[c for c in ds.spec.covariates if c not in ds.excluded])  # names and ids tell nothing
+        "k_prime": k_prime, "t_side": t_side, "spread": list(ds.spread)}, said, ds, clear,
+        axes=ds.spec.forcing,  # names and ids tell nothing
+        tested=[c for c in ds.spec.covariates if c not in ds.excluded])
     if len(clear.experiments) > clear.n_places:
-        at.said.append("Each half of the rows finds places for the other, so most are listed twice.")
+        said.append("Each half of the rows finds places for the other, so most are listed twice.")
     where = ds.recorded.Z  # as in the table, not moved apart
     at.label = lambda e: ", ".join(  # what matters most for the side comes first
         f"{at.axes[j]} = {format_number(where[e.center_index, j])}"
         for j in np.argsort(-np.abs(e.normal), kind="stable")[:3])
     if q_null == 0:
-        at.said.append("The places were not tested: a steep smooth rise looks the same as a jump. "
-                       "Use --q-null 99, or none of the options of the scan.")
+        said.append("The places were not tested: a steep smooth rise looks the same as a jump. "
+                    "Use --q-null 99, or none of the options of the scan.")
     if (n := clear.n_places) < MIN_PLACES:
         at.why_not = f"{treatment} clearly jumps at {n} place{'s' * (n != 1)}; {NEEDED}"
     return at
@@ -1315,8 +1324,9 @@ def debias(
     the reason is given instead of an average effect.
 
     Any option marked "scan" takes the places from the scan of the paper (LoRD3) instead. It also
-    follows borders with bends and corners, but needs a much clearer jump and more time, and it
-    corrects both sides of a place by the same error.
+    follows borders with bends and corners, but needs a much clearer jump and more time, corrects
+    both sides of a place by the same error, and its small places draw the answer towards the
+    plain comparison.
 
     Writes ``out/dee_result.json``: the effect at every place, the average over the rows that
     have a counterpart, and what the plain comparison, both models and their mixture say at the
@@ -1385,21 +1395,23 @@ def debias(
         divided = p.along[0].name if p and p.along[0] else None
         result = [where_it_differs(by_cutoffs, p_same, divided, average["plain"], yes_no).strip()]
         if others := [c for c in at.axes if c not in mapped]:
-            result.append(f"The effect was mapped over {listed(mapped)} alone, assuming that it does "
-                          f"not depend on {listed(others)} among rows alike in {listed(mapped)}. If "
-                          "it does, the average is off and its interval too narrow.")
+            result.append(f"The effect was mapped over {listed(mapped)} alone, assuming that it "
+                          f"does not depend on {listed(others)} among rows alike in "
+                          f"{listed(mapped)}. If it does, the average is off and its interval too "
+                          "narrow.")
         elif p and (assumed := p.assumes(res)):
             result.append(assumed)
         if p and (also := [c for c in p.moved if c in p.recorded]):
-            result.append(f"Rows were not made alike in {listed(also)}, because that may be a result "
-                          f"of {at.treatment}.")
+            result.append(f"Rows were not made alike in {listed(also)}, because that may be a "
+                          f"result of {at.treatment}.")
         if p:
             result.append(p.said_by_rule(at.outcome))
         if p is None:
             result.append("A scan finds places, not whole cutoffs. So rows could only be counted "
                           "place by place, and both sides of a place were corrected by the same "
                           "error: if the plain comparison is wrong by different amounts on the "
-                          "two sides, the average is off.")
+                          "two sides, the average is off. Its places hold few rows, and luck in "
+                          "who is treated there draws the answer towards the plain comparison.")
         share = diagnostics["share_comparable"]
         partly = f" that have a counterpart ({share:.0%})" if share < 0.9 else ""
         plain, effect, low, high = (size_text(average[x], yes_no) for x in (

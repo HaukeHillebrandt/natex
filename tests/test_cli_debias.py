@@ -215,8 +215,8 @@ def test_an_amount_is_not_compared_with_nothing(options, tmp_path):
     df = rule(800)
     df["T"] *= np.random.default_rng(3).integers(1, 6, len(df))
     said, found = debias(df, tmp_path, *options)
-    assert ("no corrected effect: rows with and without treatment are compared, but T is not either "
-            "on or off") in said
+    assert ("no corrected effect: rows with and without treatment are compared, but T is not "
+            "either on or off") in said
     assert found["average"]["effect"] is None and found["experiments"] == []
 
 
@@ -253,6 +253,19 @@ def test_amounts_are_written_in_their_units(tmp_path):
     asked = sorted({q[0] for q in found["grid"]["query"]})
     assert asked == pytest.approx([low, np.sqrt(low * high), high])
     assert all(5_000 < e["center_z"][0] < 320_000 for e in found["experiments"])
+
+
+@pytest.mark.parametrize("options", [[], ["--m-prime", "5"]])
+def test_five_rows_of_one_person_are_one(options, tmp_path):
+    """The table of places said "240 rows" for a table of 4,500 and not why. The scan counted
+    every row on its own and let one half of a person's rows find places for the other."""
+    who = np.repeat(np.arange(600), 5)
+    df = rule(600).iloc[who].assign(person=[f"p{i}" for i in who])
+    df["y"] += 0.1 * np.random.default_rng(0).normal(size=len(df))
+    said, found = debias(df, tmp_path, *options)
+    assert ("Several rows belong together, like those of one person, so one of each was drawn at "
+            "random: 600 of 3,000 rows.") in said
+    assert len(found["grid"]["query"]) <= 600
 
 
 def test_the_scan_does_not_compare_names_of_rows(tmp_path):
