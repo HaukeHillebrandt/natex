@@ -172,6 +172,21 @@ age of 21, the outcome, or the column that was drawn by lot. Without a hint six 
 changes are found. Two more are seen, but graded weak. What was drawn by lot has no date and no
 threshold, so natex has to be told which column it is.
 
+Why are the other seven missed? Told the outcome and the place, natex does not call five of them
+clear either:
+
+| Effect | What natex says when it is told where to look |
+|---|---|
+| Transfers in Uruguay | Nothing jumps close to the limit: 0.00 [−0.11, 0.11] in the window that natex chooses. Only straight lines through the whole table give −0.10 [−0.16, −0.03] |
+| Organ donors | California is one of 27 states, and four of the others changed at least as much (p = 0.19) |
+| Enterprise zones | The change is not clear (p = 0.23) |
+| Garbage incinerator | The change is not clear (p = 0.51). natex compares the prices as they are; the paper also takes the size and the age of the houses into account |
+| Speed limit in California | A curve without a break describes the months as well |
+
+The gap between the cigarette sales of California and the other states opens step by step from
+about 1987 on, before the tax, and is graded weak. The banks closed over several weeks. Told the
+outcome, natex names the end of these weeks, January 1931, and grades it moderate.
+
 All 150 tables together take 290,083 questions. In 46 of them nothing is reported, and in 54 only
 weak breaks:
 
