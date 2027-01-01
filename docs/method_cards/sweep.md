@@ -435,6 +435,12 @@ one, planted at a place the search is not told.
 | new rule for one kind | one of three kinds jumps by 70% (1 SD) | 60 | 88 | 23% | 0% | 22% | 22% |
 | adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 152 | 93% | 78% | 93% | 92% |
 | threshold | 60% of the people just above 40,000 report just below | 60 | 108 | 68% | 0% | 63% | 63% |
+| wage floor | 40 counties over 24 years, from 2002 on pay rises by 1 SD more where 1 SD more people earn little | 60 | 292 | 72% | 47% | 70% | 67% |
+| dear space | 1,500 dated sales, from one day on twice the size costs twice as much | 60 | 218 | 78% | 42% | 72% | 72% |
+
+The last two rows were measured when amounts were added. By then the search asked most tables two to
+three times as many questions as when the other rows were measured. Of 64 fresh tables of each of
+the first five kinds 1 to 5 had a reported finding then, and none a strong one.
 
 What follows from these numbers:
 
