@@ -138,6 +138,7 @@ from natex.sweep.refusals import (
     no_answers,
     not_asked,
     nothing_to_test,
+    unasked_groups,
     unusable,
 )
 from natex.sweep.spell_events import (
@@ -1025,6 +1026,8 @@ def sweep(
         notes += not_followed(table, rel, dict.fromkeys(j.running for j in jobs))
     if not jobs and not known and not two:
         notes.append(nothing_to_test(table, designs))
+        notes += [n for n in unasked_groups(table, rel, jobs, groups, designs)
+                  if n.partition(": ")[2] not in notes[-1]]
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about)
 
     level = LEVEL if fdr >= 1 else fdr
@@ -1040,6 +1043,7 @@ def sweep(
     notes += [r.words for r in two]
     notes += fitted(table, [*asked, *jobs], designs)
     notes += not_asked(table, rel, asked, known, designs, targets, groups)
+    notes += unasked_groups(table, rel, jobs, groups, designs) if search and not known else []
     named = _with_q(_run(table, asked, rng, replicas, workers), lambda t: "known", level)
     named = [explained(table, t) for t in named]
     natural = [p for p in natural_points(table, rel) if (running is None or p[0] in running) and not

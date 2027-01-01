@@ -7,6 +7,7 @@ too close to the end of the table anyway? Here all conditions are looked at.
 
 from __future__ import annotations
 
+import shlex
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
@@ -21,6 +22,7 @@ from natex.sweep.cuts import Cut
 from natex.sweep.derived import raw
 from natex.sweep.designs import (
     AXIS,
+    MOST_PERIODS,
     ROWS,
     ROWS_NEEDED,
     TWIN,
@@ -159,10 +161,49 @@ def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
              for v in table.of_kind("time" if d in ("rd", "density", "within") else "numeric")
              if np.unique(v.values[np.isfinite(v.values)]).size >= AXIS]
     other = other[:1]
+    if "policy" in designs and table.of_kind("time"):
+        other += [f" {v.key}: {why}" for v in table.of_kind("binary")
+                  if (why := no_rule(table, v)) is not None][:3]
     if "dose" in designs and table.series is None and table.of_kind("time"):
         other += [f" {v.key}: {no_steps(table, v, named=False)}" for v in table.of_kind("numeric")[:3]]
     return f"{NOTHING} with {any_of(list(designs))}: {'; '.join(needs)}" + (
         f".{'.'.join(other)}" if other else "")
+
+
+def no_rule(table: ColumnTable, v: Variable, named: bool = False) -> str | None:
+    """Why a yes/no column that changes within units is not asked about as a policy; None if it
+    stays as it is in every unit, or if it is one. ``named``: somebody says that it is."""
+    times = table.of_kind("time")
+    if table.series is not None or not times or not table.grouping():
+        return None
+    unit = table.panel.unit if table.panel is not None else table.grouping()[0]
+    t = next((t for t in times if table.panel is not None and t.source == table.panel.time), times[0])
+    ok = (table.units[unit] >= 0) & np.isfinite(t.values) & np.isfinite(v.values)
+    d = pd.DataFrame({"u": table.units[unit], "t": t.values, "y": v.values})[ok]
+    if d.groupby("u")["y"].nunique().max() != 2 or _policy(table, t, v, named) is not None:
+        return None
+    cell = d.groupby(["u", "t"])["y"].mean()
+    if ((cell > 0) & (cell < 1)).mean() > 0.02:
+        return (f"in one {unit} and one {t.key} some {table.rows_are} have it and others do not, so "
+                f"it is no rule for a {unit}")
+    if (k := d["t"].nunique()) > MOST_PERIODS:
+        return (f"it changes within a {unit}, and that is only looked at for up to {MOST_PERIODS} "
+                f"different dates, not for {k:,}: weeks or months instead of days would do")
+    if ok.sum() < 40:
+        return f"only {ok.sum()} {table.rows_are} say when and where it applied (need 40)"
+    path = cell.unstack("t").ffill(axis=1).bfill(axis=1)
+    moved = path[path.nunique(axis=1) == 2]
+    if named or _policy(table, t, v, named=True) is None:
+        return (f"it changes at the same dates in every {unit}, so nobody is left to compare with"
+                if len(moved) == len(path) else f"it changes at the same dates in every {unit} but "
+                f"{len(path) - len(moved)}, and that is too few to compare with")
+    turns = (moved.diff(axis=1).fillna(0) != 0).sum(axis=1)
+    often = int((turns > 1).sum())
+    where = f"in one {unit} only" if len(moved) == 1 else (
+        f"at different dates in {len(moved)} units ({unit})"
+        + (f", and changes more than once in {often} of them" if often else ""))
+    return (f"it comes and goes {where}; if it is a rule or a treatment, name it with "
+            f"--group {shlex.quote(v.key)}")
 
 
 def no_steps(table: ColumnTable, v: Variable, named: bool = True) -> str:
@@ -212,6 +253,34 @@ def not_asked(
     return list(dict.fromkeys(out))
 
 
+def unasked_groups(
+    table: ColumnTable, rel: Relations, jobs: Sequence[Job], groups: Sequence[str] | None,
+    designs: Sequence[str] | None,
+) -> list[str]:
+    """One line per group, policy or amount that somebody named and no question is about. All
+    values of a column count as one."""
+    asked = {k.removeprefix(f"{ROWS}: ") for j in jobs for k in (
+        j.group, *j.groups, *(t for t in j.targets if t not in table)) if k is not None}
+    asked |= {v.source for v in (*table.combined, *table.variables) if v.key in asked}
+    axes = [v for v in table.of_kind("time", "numeric")
+            if np.unique(v.values[np.isfinite(v.values)]).size >= 3]
+    axes.sort(key=lambda v: (v.kind != "time", table.panel is None or v.source != table.panel.time))
+    out = []
+    for g in (table[k] for k in groups or ()):
+        if {g.key, g.source} & asked:
+            continue
+        asked.add(g.source)
+        many = g.level is not None and g.key == f"{g.source} = {g.level}" and len(
+            {k for k in groups if table[k].source == g.source}) > 1
+        why = [w for d in designs or [None] if (w := (
+            no_rule(table, g, named=True) if g.kind == "binary" and d in (None, "policy") else None)
+            or (_no_way(table, rel, axes[0], None, g, d or (
+                None if g.kind == "binary" else "exposure")) if axes else None)) is not None]
+        out.append(f"{NO_ANSWER} for {g.source if many else g.key}: " + (
+            "; ".join(dict.fromkeys(why)) or "the table has no date and no measured variable"))
+    return out
+
+
 def left_out(table: ColumnTable, rel: Relations, jobs: Sequence[Job]) -> list[str]:
     """The columns that an open search asks nothing about, with the reason. Without this line
     somebody would think that nothing was found in them."""
@@ -230,7 +299,9 @@ def left_out(table: ColumnTable, rel: Relations, jobs: Sequence[Job]) -> list[st
         used.add(v.source)
         r = next((a for a in axes if rel.linked(a.key, v.key)), None)
         few = np.unique(v.values[np.isfinite(v.values)]).size
-        why = _no_way(table, rel, r, v, None, None) if r is not None else (
+        rule = no_rule(table, v) if v.kind == "binary" and not v.outcome else None
+        why = rule if rule is not None else _no_way(table, rel, r, v, None, None) if (
+            r is not None) else (
             f"it has only {few} different dates, and a search along it needs {AXIS}"
             if v.kind == "time" and few < AXIS else
             f"it says which {table.rows_are} belong together" if not v.outcome else
@@ -523,5 +594,5 @@ def _arms(table: ColumnTable, t: Test) -> list[str]:
     return out
 
 
-__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "explained", "fitted", "no_answers", "no_steps",
-           "not_asked", "nothing_to_test", "unusable"]
+__all__ = ["INSTEAD", "NOTHING", "NO_ANSWER", "explained", "fitted", "no_answers", "no_rule",
+           "no_steps", "not_asked", "nothing_to_test", "unasked_groups", "unusable"]

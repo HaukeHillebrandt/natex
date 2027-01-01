@@ -2084,6 +2084,26 @@ def _until(r: Variable, times: np.ndarray, end: float) -> str:
     return r.show(min(end, last + float(np.median(np.diff(times)))) - 1 / 365)
 
 
+def _at_times(r: Variable, e: AdoptionEffect, most: int = 3) -> str:
+    """When a policy that comes and goes was in force: the stretches that most units share. One
+    with half of its time in common is the same: a missing row moves its ends."""
+    times, shared = e.trajectories["time"], {}
+    during = {(a, b): (times >= a) & (times < b) for a, b, _ in e.stretches}
+    for a, b, units in e.stretches[np.argsort(-e.stretches[:, 2], kind="stable")]:
+        same = next((q for q in shared if 2 * (during[q] & during[a, b]).sum()
+                     >= (during[q] | during[a, b]).sum()), (a, b))
+        shared[same] = shared.get(same, 0) + units
+    known = sorted(shared, key=shared.get, reverse=True)[:most]
+    if sum(shared[q] for q in known) < 0.8 * sum(shared.values()):
+        return "at different times"
+    said = []
+    for a, b in sorted(q for q in known if shared[q] > 0.1 * e.n_treated):
+        last = r.show(a) if np.isinf(b) else _until(r, times, float(b))
+        said.append(f"from {r.show(a)} on" if np.isinf(b) else f"until {last}" if a == times[0]
+                    else f"in {last}" if last == r.show(a) else f"from {r.show(a)} to {last}")
+    return " and ".join([", ".join(said[:-1]), said[-1]] if said[1:] else said)
+
+
 def _no_single_unit(e: AdoptionEffect | DoseEffect, ids: np.ndarray, names: np.ndarray,
                     mine: str = "adopting units") -> Check:
     """Does the effect of a policy remain without each unit, with the policy or without it?
@@ -2116,7 +2136,8 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     if e.reason is not None:
         raise ValueError(e.reason)
     end, n = e.trajectories["end"], e.n_treated + e.n_control
-    passing = end.size >= 0.8 * e.n_treated
+    often = len(e.stretches) > 0  # it comes and goes
+    passing = end.size >= (0.2 if often else 0.8) * e.n_treated
     larger = int((np.abs(e.placebo) >= abs(e.estimate) * (1 - 1e-9)).sum())
     lowest = f"; with {n} units p cannot be lower than {e.smallest_p:.2g}" \
         if e.smallest_p > CLEAR else ""
@@ -2124,10 +2145,10 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     before = path_gap[path_k < 0]
     adopters = "adopting units" if e.n_control else "early adopters"
     checks = [
-        _verdict("parallel before", e.pretrend_p, e.pretrend_p > 0.05,
-                 f"{adopters} were not already drifting away (p = {e.pretrend_p:.2g})",
-                 f"{adopters} were already drifting away before (p = {e.pretrend_p:.2g})",
-                 "too few earlier periods to check the trend"),
+        replace(_verdict("parallel before", e.pretrend_p, e.pretrend_p > 0.05,
+                         f"{adopters} were not already drifting away (p = {e.pretrend_p:.2g})",
+                         f"{adopters} were already drifting away before (p = {e.pretrend_p:.2g})",
+                         "too few earlier periods to check the trend"), needed=often),
         _placebo(e.p_value, e.placebo.size, "assignments", larger, lowest),
         _no_single_unit(e, ids, table.labels(t.unit)),
         _verdict("quiet before", float(np.abs(before).max()) if before.size else None,
@@ -2137,17 +2158,18 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                  "no earlier periods"),
         _size(e.ci),
     ]
-    if np.isfinite(e.remains):
-        left = _over(e.remains, e.estimate)
-        checks.append(Check(
-            "gone afterwards", left < 0.5,
-            f"after the end {max(100 * left, 0):.0f}% of the change is left" if left < 0.5 else
-            f"after the end {100 * left:.0f}% of the change is still there: something that stays "
-            "explains it as well"))
+    if often or np.isfinite(e.left):
+        ends = "after each end" if often else "after the end"
+        checks.append(replace(_verdict(
+            "back after each end" if often else "gone afterwards", e.left, e.left < 0.5,
+            f"{ends} {max(100 * e.left, 0):.0f}% of the change is left",
+            f"{ends} {100 * e.left:.0f}% of the change is still there: something that stays "
+            "explains it as well",
+            "no unit was seen before its first start and again after an end"), needed=often))
     after = e.trajectories["time"] >= e.trajectories["adoption"][0]
     if passing:
         after &= e.trajectories["time"] < end[-1]
-    actual = float(np.nanmean(e.trajectories["treated"][after]))
+    actual = e.level if often else float(np.nanmean(e.trajectories["treated"][after]))
     eff = Effect(e.estimate, e.se, e.ci, actual - e.estimate, actual)
     told, way = _told(v, eff), "rise" if e.estimate > 0 else "fall"
     first = r.show(float(e.trajectories["adoption"][0]))
@@ -2155,7 +2177,7 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     what, turns = policy_words(policy)
     others = "it" if t.within is None else (
         f"it {same_place(t.within, np.unique(place[place >= 0]).size)}")
-    when, then = f"once {what} {turns}", "Afterwards"
+    when, then, times_of_it = f"once {what} {turns}", "Afterwards", _at_times(r, e) if often else ""
     where = f"{turns} in {e.n_treated} of {n} units ({t.unit}), first in {first}"
     if passing:
         state = "suspended" if policy.transform == "ended" else "in force"
@@ -2163,8 +2185,11 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         to = _until(r, times, float(end[-1]))
         span = f"for a while, first in {first}" if not same or end[0] != end[-1] else (
             f"in {first}" if to == first else f"from {first} to {to}")
-        when, then = f"while {what} is {state}", "During that time"
-        where = f"is {state} in {e.n_treated} of {n} units ({t.unit}) {span}"
+        when = f"while {what} is {state}"
+        then = "During these times" if often else "During that time"
+        where = f"is {state} in {e.n_treated} of {n} units ({t.unit}) {times_of_it or span}"
+    if e.repeated and (e.repeated < e.n_treated or "different" in times_of_it):
+        where += f", and more than once in {e.repeated} of them"
     average, where = _average(v, rows), f"{capitalized(what)} {where}."
     headline = _title(t, f"A {way} in {_the(v, rows)} {when}", f"change in {_the(v, rows)} {when}")
     levels = f"{average} there is {told.right}, and the units without {others} imply {told.left}"
@@ -2182,7 +2207,8 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                          & np.isfinite(v.values)]).size
     sentence += _left_out(seen - n, seen, f"units ({t.unit})", "no before and after can be compared "
                           "there")
+    lasts = ", and if nothing of its effect is left once it has ended" if often else ""
     return Finding(t, eff, checks, grade_of(checks, comparison=True), headline, sentence,
                    f"{CAUSAL} the adopting units would otherwise have moved in parallel with the "
-                   "others.",
+                   f"others{lasts}.",
                    evidence={"placebo": e.placebo, "adoption": e})

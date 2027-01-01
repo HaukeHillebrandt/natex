@@ -161,13 +161,19 @@ def _summary(results: Sequence[SweepResult], found: int, weak: int) -> str:
 
 def _how(results: Sequence[SweepResult], failed: dict[str, str]) -> list[str]:
     """Plain statements about what was asked and what was left out."""
+    asked = {d for r in results for d in r.tests.get("design", ())}
+    also = [words for words, designs in (
+        ("policies that switch on or off for some units", {"policy"}),
+        ("dates from which an amount matters more or less", {"exposure"}),
+        ("jumps in the number of rows", {"density", "arrivals"})) if asked & designs]
     out = [
         "Every column was tested against every date and every measured variable: does it jump or "
         "bend at any point, in all rows, inside one group, among the rows below or above some value "
         "of another column, or in one group compared with the others? Along time it may also be "
-        "different for a while and then as before. Policies that switch on or off for some units, "
-        "dates from which an amount matters more or less, and jumps in the number of rows, were "
-        "searched too.",
+        "different for a while and then as before." + (
+            f" {capitalized(also[0])} were searched too." if len(also) == 1 else
+            f" {capitalized(', '.join(also[:-1]))} and {also[-1]} were searched too." if also else
+            ""),
         "Each p-value accounts for having tried every position. Within each table the share of "
         "false alarms among the reported breaks is held at the chosen rate (5% by default).",
         CAUSAL_NOTE,

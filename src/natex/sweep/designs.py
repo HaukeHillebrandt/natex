@@ -103,7 +103,7 @@ MOST_LEVELS, MOST_GROUPS = 12, 24  # groups of one column, and of all columns to
 # a large p-value. The first look overlooked 2 of 644 breaks with p <= 0.01, but none of the 301
 # with p <= 0.003
 LOOK_BINS, LOOK_GAIN, LOOKS = 60, 3.0, ((99, 0.03), (499, 0.006))
-SHORT = 3  # periods a policy panel needs
+SHORT, MOST_PERIODS = 3, 200  # periods a policy panel needs, and how many it may have
 MORE_CALENDARS = 1999  # a feast is moved so often if a few hundred times leave it clear
 NATURAL = ("zero", "one half")  # thresholds that no data had to show
 # yes/no variables that say what kinds of rows there are: how the table is made up, no response
@@ -502,12 +502,13 @@ def _policy(table: ColumnTable, t: Variable, column: Variable, named: bool = Fal
     the second one tells a policy from an attribute that comes and goes. A
     policy that ends is examined through the variable "end of ...".
 
-    A temporary policy switches twice. What tells it from an attribute is the calendar: it starts
-    in one period and ends in one period wherever it applies, or somebody has named it.
+    A temporary policy switches twice, and a lockdown may come back. What tells it from an
+    attribute is the calendar: it starts and ends in the same periods wherever it applies, or
+    somebody has named it.
     """
     ok = np.isfinite(t.values) & np.isfinite(column.values)
     when, period = np.unique(t.values[ok], return_inverse=True)
-    if when.size > 200:
+    if when.size > MOST_PERIODS:
         return None
     for name in table.grouping():
         ids = table.units[name]
@@ -531,22 +532,46 @@ def _policy(table: ColumnTable, t: Variable, column: Variable, named: bool = Fal
             return name, column.key
         if np.mean((downs == 1)[moved] & (ups == 0)[moved]) >= 0.8:
             return name, table.ended(column.key).key
-        begins = np.zeros(moved.size, dtype=int)
+        begins = np.full(moved.size, -1)
         begins[unit[::-1]] = on[::-1]  # the first period of each unit is written last
-        change, off = (np.zeros(moved.size, dtype=int) for _ in range(2))
-        for which, turn, back in ((0, up, down), (1, down, up)):  # comes and goes, or is suspended
-            once = (begins == which) & (ups == 1) & (downs <= 1) if which == 0 else (
-                (begins == which) & (downs == 1) & (ups <= 1))
-            if np.mean(once[moved]) < 0.8:
-                continue
-            change[unit[1:][turn]], off[unit[1:][back]] = (
-                (seen % when.size)[1:][x] for x in (turn, back))
+        suspended = np.mean(begins[moved] == 1) >= 0.8  # in force elsewhere, and not always here
+        never, always = ((begins[~moved] == k).sum() for k in (0, 1))
+        once = (begins == suspended) & ((downs if suspended else ups) == 1) & (
+            (ups if suspended else downs) <= 1)
+        if np.mean(once[moved]) >= 0.8:
             twice = once & (ups + downs == 2)
-            spells = change[twice] * when.size + off[twice]
-            _, alike = np.unique(spells, return_counts=True)
-            if named or alike.max() >= 0.8 * twice.sum():
-                return name, column.key if which == 0 else table.ended(column.key).key
+            known = named or _same_dates(seen, on != suspended, when.size, twice)
+        else:  # more than once, or it ends in some units and starts in others
+            suspended &= always > never
+            others = always if suspended else never
+            alike = _same_dates(seen, on != suspended, when.size, moved, least=2)
+            known = others >= 2 if alike else named
+        if known:
+            return name, table.ended(column.key).key if suspended else column.key
     return None
+
+
+def _same_dates(cell: np.ndarray, on: np.ndarray, periods: int, who: np.ndarray, least: int = 1
+                ) -> bool:
+    """Does a policy start and end in the same periods in at least four of five cases?
+
+    ``cell`` = unit * periods + period of every average, in order, and ``on`` whether the policy
+    was in force then. Where a unit has no row it may have started, or ended, in between. No unit
+    has more stretches than there are common ones, each of them in ``least`` units or more.
+    """
+    use = who[cell // periods]
+    unit, when, on = cell[use] // periods, cell[use] % periods, on[use]
+    edge = np.r_[True, unit[1:] != unit[:-1]]
+    first = np.flatnonzero(on & (edge | ~np.r_[False, on[:-1]]))
+    last = np.flatnonzero(on & (np.r_[edge[1:], True] | ~np.r_[on[1:], False]))
+    before = np.where(edge[first], -1, when[first - 1])  # the last period without it, if known
+    after = np.where(np.r_[edge[1:], True][last], periods, when[(last + 1) % when.size])
+    pairs, count = np.unique(np.c_[when[first], after], axis=0, return_counts=True)
+    most = np.argsort(-count, kind="stable")[:np.unique(unit[first], return_counts=True)[1].max()]
+    start, end = pairs[most[count[most] >= least]].T
+    fits = (before[:, None] < start) & (start <= when[first][:, None]) & (
+        when[last][:, None] < end) & (end <= after[:, None])
+    return bool(fits.any(axis=1).mean() >= 0.8)
 
 
 CALENDAR = {"year", "yr", "date", "month", "quarter", "week", "day", "wave", "period", "round"}
