@@ -123,6 +123,29 @@ def test_one_more_separator_at_the_end_of_each_line_moves_no_name(tmp_path):
     frame, read_as = typed_frame(read_table(path))
     assert list(frame["price"]) == [50.1, 51.2, 49.9] and list(frame["rooms"]) == [3, 4, 2]
     assert read_as == {"Unnamed: 0": "date"}
+    path.write_text("deaths,births\n1950,10,20\n1951,11,21\n1952,12,19\n")
+    assert list(read_table(path)["Unnamed: 0"]) == [1950, 1951, 1952]
+
+
+def test_blanks_separate_the_cells_if_nothing_else_does(tmp_path):
+    """R's write.table does so, and then there was one column and nothing to test."""
+    path = tmp_path / "t.txt"
+    for text, names in (('"mpg" "cyl"\n"Mazda RX4" 21 6\n"Fiat" 32.4 4\n', "Unnamed: 0,mpg,cyl"),
+                        ('"mpg" "town"\n21 "New York"\n32.4 "Ohio"\n', "mpg,town"),
+                        ("  year   deaths\n  1950   1000 \n  1951     NA\n", "year,deaths"),
+                        ("day price\n2018-01-07 50.1\n2018-01-14 51.2\n", "day,price")):
+        path.write_text(text)
+        df = read_table(path)
+        assert list(df.columns) == names.split(",") and len(df) == 2, text
+        assert "notes" not in df.attrs
+    for text in ("created at\n2020-01-01 10:00:00\n2020-01-02 11:00:00\n",
+                 "month\nMay 2020\nJune 2020\n", "first name\nJohn Smith\nMary Jones\n",
+                 "income\n100\n200\n", "year deaths births\n1950 100 200\n1951     210\n"):
+        path.write_text(text)
+        df = read_table(path)
+        name = text.split("\n")[0]
+        assert list(df.columns) == [name] and len(df) == 2, text
+        assert df.attrs["notes"][0].startswith(f"read as one column: {name}. If there are more")
 
 
 @pytest.mark.parametrize("above, names", [

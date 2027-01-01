@@ -24,7 +24,6 @@ from natex.data.parse import (
     no_value,
     parse_dates,
     parse_numbers,
-    read_value,
     unclear_point,
 )
 from natex.words import any_of
@@ -42,11 +41,7 @@ def _head(path: Path) -> bytes:
 
 def _reads(cell: str) -> bool:
     """Is this a number or a date?"""
-    try:
-        read_value(cell)
-    except ValueError:
-        return False
-    return True
+    return any(read(pd.Series([cell])) is not None for read in (parse_dates, parse_numbers))
 
 
 def _with_numbers(rows: list[list[str]], size: int) -> list[int]:
@@ -131,11 +126,27 @@ def _read_sheets(book: pd.ExcelFile) -> pd.DataFrame:
     return df
 
 
+def _blanks_between(lines: list[str]) -> bool:
+    """Whether blanks separate the cells, as R writes a table: the same number of them in each line,
+    a name for each or for all but the first, and numbers in the same places from line 2 on. A
+    column with the date and the hour is one column."""
+    lines = [line.strip() for line in lines if line.strip()]
+    names, *rows = csv.reader(lines, delimiter=" ", skipinitialspace=True) if lines else [[]]
+    size = len(rows[0]) if len(rows) > 1 else 0
+    unnamed = size - len(names)  # R leaves out the name of the names of the rows
+    if size < 2 or any(len(r) != size for r in rows) or unnamed not in (0, 1) or (
+            unnamed and len(names) == 1 and lines[0][0] != '"'):
+        return False
+    told = [rows[0][c] for c in _with_numbers(rows, size)]
+    return bool(told) and all(_reads(cell) or no_value(cell) for cell in told) and (
+        parse_dates(pd.Series(lines[1:41])) is None)
+
+
 def _layout(head: str) -> dict:
     """What separates the cells, and how many lines stand above the header (:func:`_header`).
 
     The separator gives the most lines the same number of cells; the comma comes last, because
-    names and numbers can contain one.
+    names and numbers can contain one. Blanks are only tried when nothing else separates anything.
     """
     lines = head.splitlines()
     lines = lines[:-1] if len(lines) > 1 and not head.endswith(("\n", "\r")) else lines
@@ -152,7 +163,7 @@ def _layout(head: str) -> dict:
             size = min(size, used)  # a line can end with separators that the header does not have
             header = _header(rows, size, spaced if rare else [False] * len(rows)) if size > 1 else 0
             best, layout = fit, {"sep": sep, "skiprows": header}
-    return layout
+    return layout if best[0] or not _blanks_between(lines) else {"sep": r"\s+", "skiprows": 0}
 
 
 def _tidy(name: object) -> object:
@@ -164,7 +175,7 @@ def _all_columns(path: Path, **how) -> pd.DataFrame:
     """Every cell below a name. pandas takes cells beyond the last name for the names of the rows,
     and the first column with them, also where each line only ends with one more separator."""
     df = pd.read_csv(path, **how)
-    if isinstance(df.index, pd.RangeIndex):
+    if df.index.equals(pd.RangeIndex(len(df))):
         return df
     if df.iloc[:, -1].isna().all():
         with warnings.catch_warnings():
@@ -231,8 +242,12 @@ def read_table(path: str | Path) -> pd.DataFrame:
         try:
             read = partial(_all_columns, path, encoding=encoding, low_memory=False,
                            skipinitialspace=True, **_layout(head.decode(encoding, errors="ignore")))
-            df = _points(read(), read)
-            return df.rename(columns=_tidy)
+            df = _points(read(), read).rename(columns=_tidy)
+            if df.shape[1] == 1:
+                df.attrs["notes"] = [*df.attrs.get("notes", []), (
+                    f"read as one column: {df.columns[0]}. If there are more, separate the cells "
+                    "by commas, semicolons, tabs or bars")]
+            return df
         except UnicodeDecodeError:
             continue
     raise ValueError(f"cannot decode {path.name}")
