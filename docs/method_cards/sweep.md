@@ -596,6 +596,16 @@ years that units with much of the amount feel more.
 `held_out_effect` in `findings.json` is the size in halves of the data that were not used to find
 it.
 
+**The numbers in the sentences.** A level "just before" is the end of a line through many rows.
+For a series the averages of the three values on each side stand beside it, and elsewhere those of
+the 20 nearest rows if they lie far from the lines. Where the interval of the size includes no
+change, the two levels are left out. A share comes with its counts ("0 of 38 rows before and 8 of
+11 in the 12 months after"). Where one side has none of them, or all, the finding says what begins
+or ends there, and no jump. If no row lies near the date, or if the date hangs on the rows of one
+day, both ends are named between which the change lies. No date cuts through a run of rows that
+belong together. If most of a jump is gone later on, or all of it, the sentence says by when. Breaks
+of one series next to each other are told once (`beside.py`, `nearest.py`, `lasts.py`, `story.py`).
+
 **In the files.** `findings.json` has every finding with its numbers. `effect.scale` names their
 scale; `effect.levels` and `effect.percent` give them as rows, dollars or percent. `test.counts`
 says what `n` counts, `test.rows` how many rows were used, and `test.named` which place was named.
