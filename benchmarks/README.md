@@ -60,10 +60,11 @@ uv run python benchmarks/run_dee_sim.py --q-null 99  # number of candidates from
 
 Outputs: `dee_sim1.csv` (one row per replication; columns =
 `RESULT_COLUMNS`) and, with matplotlib, the per-config MSE box plot
-`dee_sim1_mse.png`. In median grid MSE the mixture beats the raw observational
-T-learner in all four settings, the debiased and the direct surface in three
-each. In the paper every method that uses the jumps beats its causal forest in
-all four. The paper: 20,000 rows, 200 neighbours, 400 candidates, 50
+`dee_sim1_mse.png`. In the run of record (`docs/status/phase-4.md`) the mixture
+beats the raw observational T-learner in median grid MSE in all four settings,
+the debiased and the direct surface in three each. In the paper both surfaces
+and all mixtures beat the causal forest in all four (its Figure 3).
+The paper: 20,000 rows, 200 neighbours, 400 candidates, 50
 repetitions, variance 5, noise 1, cutoffs .25 and .65. Here: 4,000 rows, 100
 neighbours, 40 candidates, 20 seeds, variance 1, noise .5, cutoffs 1/3 and
 2/3. The complier shares `type_probs=(0.1, 0.4, 0.4, 0.1)` are the paper's. An

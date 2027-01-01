@@ -209,8 +209,8 @@ def dee_debias(
         its own side. Without them one smooth surface has to do for both sides.
     over : positions of the forcing columns on which the two surfaces depend; None for
         all of them. Leaving one out assumes that, among rows alike in the others, neither
-        the effect nor the error of the plain comparison depends on it (the paper's
-        Assumption 5). The intervals then no longer widen with the distance from the
+        the effect (the paper's Assumption 5) nor the error of the plain comparison
+        depends on it. The intervals then no longer widen with the distance from the
         places in that column, and are too narrow where this is wrong.
     m_prime : number of top-LLR candidates offered to the VKNN repair
         (``select_m_prime`` supplies it from the randomization-test null);

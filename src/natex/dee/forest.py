@@ -10,7 +10,8 @@ always imports on core deps; calling ``fit`` without econml raises an
 
 Conventions inherited from the observational layer (phase-4 plan, audit 9):
 
-- Features are ``Z_std``; the experiment-level cross-fitting in
+- Features are those of the TLearner: every covariate, or ``Z_std`` for given query
+  points, and the side of each known cutoff. The experiment-level cross-fitting in
   ``experiment_crossfit_cate`` accepts a zero-arg factory of these estimators
   exactly like the TLearner (derive seeds via ``int(rng.integers(2**32))``).
 - Determinism: ``seed`` pins econml's ``random_state`` and ``n_jobs``

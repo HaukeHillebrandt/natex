@@ -436,10 +436,11 @@ was near zero.
 
 **Estimand caveat** (documented deviation, calibrated in `tests/test_dee_optional.py`): the
 DML forest estimates an orthogonalized residual-on-residual functional, not the conditional
-contrast. On the synthetic constant-bias scenario its debiased error plateaus ≈ 1.25 (vs the
-T-learner's 0.49) because the DML functional varies with the region propensities and a smooth
-bias GP cannot fully absorb it; the optional-extra test gates on ≥ 40% error reduction rather
-than the T-learner's absolute band.
+contrast. On the synthetic constant-bias scenario its debiased error plateaus ≈ 1.25, because the
+DML functional varies with the region propensities and a smooth bias GP cannot fully absorb it.
+That was measured in July 2026, before the scan scored both orientations of a plane. The T-learner
+had 0.49 then and 1.18 right after (`tests/test_dee_debias.py`). Both tests ask for an error below
+1.5. The one for the forest also asks for an error at least 40% below that of the plain comparison.
 
 ## GP backends
 
@@ -460,9 +461,10 @@ as known, so its intervals are too narrow in the way described under "The interv
 1. **Scale**: the simulation-1 replication runs at n = 4000, k = 100, degree 1, 40 candidates,
    k′ = 400, t_side = 25 and 20 seeds, with surfaces of variance 1, noise .5 and cutoffs 1/3 and
    2/3. The paper has n = 20,000, k = 200, degree 4, 400 candidates, k′ = 1,000, t = 30 and 50
-   repetitions, with variance 5, noise 1 and cutoffs .25 and .65. Here the mixture beats the
-   plain comparison in all four settings, and each surface alone in three of them. In the paper,
-   whose plain comparison is a causal forest, every method that uses the jumps does so in all four.
+   repetitions, with variance 5, noise 1 and cutoffs .25 and .65. In the run of record the mixture
+   beats the plain comparison in all four settings, and each surface alone in three of them. In the
+   paper, whose plain comparison is a causal forest, both surfaces and all mixtures do so in all
+   four (its Figure 3).
 2. **Exact conditional-bias DGP**: the paper prints group shifts (Appendix D.1) that make the bias
    exactly `beta(x)` for its own group shares. `make_dee_synthetic` uses another formula, which
    holds for any shares: it constructs the confound `c` so that the

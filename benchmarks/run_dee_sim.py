@@ -6,10 +6,10 @@ fresh ``make_dee_synthetic`` draw (GP-sampled CATE and bias surfaces), a
 LoRD3 scan, the full ``dee_debias`` pipeline, and truth-grid MSEs of the four
 estimators -- raw observational T-learner, GP-debiased, direct
 CATE-extrapolation GP, and the stacked mixture. The full run is 20 seeds x
-lengthscales {0.2, 0.5}^2 at n=4000. In median grid MSE the mixture beats the raw
-observational estimator in all four settings, the debiased and the direct surface
-in three each. In the paper every method that uses the jumps beats its causal
-forest in all four.
+lengthscales {0.2, 0.5}^2 at n=4000. In the run of record (docs/status/phase-4.md)
+the mixture beats the raw observational estimator in median grid MSE in all four
+settings, the debiased and the direct surface in three each. In the paper both
+surfaces and all mixtures beat the causal forest in all four (its Figure 3).
 
 Documented deviations from the paper:
 

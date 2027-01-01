@@ -141,7 +141,7 @@ Before implementation, all 142 numbered equations and algorithms of the three so
 | One-sided 95th-percentile $`\hat\tau`$ placebo rule | Two-sided studentised statistic, matched placebo shapes, add-one $`p`$ |
 | Density test on an oblique projection with fixed critical values | Binned-Poisson test on the frozen discovered normal, falsification only |
 | Scan LLR taken to imply instrument relevance | First-stage jump, $`t`$, weak flag and AR set reported with every estimate |
-| DEE mixture draws a model label per prediction point | One label per posterior draw; analytic mixture covariance with the between-model term |
+| DEE’s released code draws a model label per prediction point | One label per posterior draw; analytic mixture covariance with the between-model term |
 | Observational estimator fit on the rows that produced the local effects | Experiment-level cross-fitting; chi-square measurement model on $`SE^2`$ |
 | SuDDDS Algorithm 6 keeps no global best; Algorithm 7 scores empty sides | Global incumbent across windows and restarts; three records per side required |
 | Algorithm 8 is deletion-only; Algorithm 9 maximises the control MSE | Relax-and-slice repair with exact enumeration up to 12 values; argmin with $`+\infty`$ start |

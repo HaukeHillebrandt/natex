@@ -61,8 +61,8 @@ deviations logged here and in [docs/method_cards/dee.md](../method_cards/dee.md)
 | 0.5 | 0.5 | 0.852 | 0.490 | 0.260 | **0.280** | 17/20 | 20/20 |
 
 "raw" is the default core-deps T-learner (spec §8's "raw causal forest" is the paper's grf;
-the natex[ml] adapter is the drop-in equivalent — see deviation 2). In the paper every method
-that uses the jumps beats the causal forest in all four settings. Here only the **mixture beats
+the natex[ml] adapter is the drop-in equivalent — see deviation 1). In the paper both surfaces
+and all mixtures beat the causal forest in all four settings. Here only the **mixture beats
 raw in every config's median**; the debiased and the direct model do so in 3 of 4.
 At (0.2, 0.2) — bias surface fast-varying relative to the ~11 repaired experiments per
 seed — the smooth bias GP under-resolves the surface and the median debiased MSE is 0.836 vs

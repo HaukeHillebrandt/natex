@@ -25,6 +25,7 @@ error was in attributing a typo to the thesis, not in the math itself.
 
 Everything else in `math_audit.md` section A stands, with Codex's PARTIALLY refinements noted
 in its §1 table (which softens ~14 items without overturning them — read both files together).
+The exception is DEE: four entries were wrong (see the end of §2).
 
 ## 2. Consolidated errata that natex must handle (post-reconciliation)
 
@@ -167,7 +168,7 @@ Rejected/downgraded:
 
 Codex's overall take (§6 of its file) matches ours: the audit's *diagnoses* are largely right
 (37 AGREE / ~14 PARTIALLY / 2 DISAGREE of 56), its proposed *repairs* needed refinement in ~10
-places, and its two false positives shared a single root cause (text extraction). The
+places, and the two false positives known then shared a single root cause (text extraction). The
 cross-model second opinion added 39 genuinely new issues, of which three are high-impact for
 implementation (#1 reverse-neighbor variance, #12 Algorithm 6 incumbent, #28 mixture intervals).
 Both documents remain authoritative for details; this file governs where they disagree.
