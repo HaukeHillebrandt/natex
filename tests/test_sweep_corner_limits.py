@@ -57,6 +57,16 @@ def test_two_rules_for_the_same_rows_are_two_findings_each_with_its_own_rule():
         assert f"{name} is yes exactly where score is {f.test.cutoff:.0f} or more" in f.sentence
 
 
+def test_the_second_step_of_an_amount_is_not_explained_with_the_first():
+    df = _north(seed=1)
+    df["helped"] = np.where(df.helped == "yes", 300, 0) + np.where(df.honours == "yes", 500, 0)
+    told = _told(_sweep(df.drop(columns="honours"), 1), "later")
+    first, second = sorted(told, key=lambda f: f.test.cutoff)
+    assert "helped is more than 0 exactly where score is 60 or more" in first.sentence
+    assert second.test.cutoff == 80 and "score is 60" not in second.sentence
+    assert "helped goes from 300 to 800" in second.sentence
+
+
 def test_one_limit_of_the_same_rows_stays_one_finding():
     told = _told(_sweep(_north(seed=2, second=0.0).drop(columns="honours"), 2), "later")
     assert [f.test.cutoff for f in told] == [60]
