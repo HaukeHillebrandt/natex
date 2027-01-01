@@ -4,7 +4,8 @@ Rows must not have chosen their side (their number jumps then), and nothing else
 record may jump there, as the paper asks of every neighbourhood before it measures. A place that
 fails is left out. When most places along a cutoff fail, or all its rows together show a jump,
 the others are no better: they are those at which the same fault was missed. A scan knows no
-whole cutoff; there the places that passed are taken together.
+whole cutoff; there the places that passed are taken together, and the rows of the whole table
+are counted along the column in which the treatment of a place changes.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from scipy import stats
 from natex.data.spec import Dataset
 from natex.dee.cutoffs import listed
 from natex.dee.vknn import QuasiExperiment, VKNNResult
-from natex.validate.density import row_jump
+from natex.validate.density import RowJump, row_jump
 from natex.validate.placebo import (
     _holm,
     across,
@@ -97,6 +98,30 @@ def _straight(
     return {name: straight_width(x, dataset.df[name], 0.0) for name in columns}
 
 
+def _rows_of_a_scan(
+    dataset: Dataset, e: QuasiExperiment, s: np.ndarray, cutoff: float, rng: np.random.Generator,
+) -> RowJump:
+    """Does the number of rows jump at a place of a scan? Its own rows are too few to tell. So
+    every row of the table is counted along one column, unless the treatment of the rows of the
+    place changes clearly less along it than across the border that the scan drew."""
+    column = dataset.recorded.Z[:, int(np.argmax(np.abs(e.normal)))]  # before ties were spread
+    at, change = _switch(column[e.members], dataset.T[e.members])
+    if change > 0.9 * _switch(e.group1, dataset.T[e.members])[1]:
+        s, cutoff = column, at
+    return row_jump(s, cutoff, rng)
+
+
+def _switch(x: np.ndarray, t: np.ndarray) -> tuple[float, float]:
+    """The value of ``x`` from which on ``t`` differs most from before, and by how much."""
+    order = np.argsort(x, kind="stable")
+    x, t = x[order], t[order]
+    below = np.flatnonzero(x[1:] > x[:-1]) + 1
+    if not below.size:
+        return np.nan, np.nan
+    change = (np.cumsum(t)[below - 1] - below * t.mean()) ** 2 / (below * (t.size - below))
+    return float(x[below[np.argmax(change)]]), float(change.max())
+
+
 def _missed(dataset: Dataset, passed: list[tuple[tuple, dict]], columns: list[str]) -> list[str]:
     """The columns that jump at the places of a scan that passed, taken together."""
     p = {name: common_jump([at for at, test in passed if np.isfinite(test[name])],
@@ -117,14 +142,15 @@ def check_places(
     all rows along it are taken together; without it these are the places of a scan. Never reads
     the outcome."""
     columns = dataset.spec.covariates if columns is None else list(columns)
+    scan = not whole
     faults, tests, moved, chosen, few, bare = [], [], Counter(), 0, 0, 0
     straight = [_straight(dataset, [e for e in found.experiments if e.cutoff == i], columns)
                 for i in range(len(whole))]
     for place in found.experiments:
         s, cutoff = across(dataset, place)
-        rows = row_jump(s, cutoff, rng)
+        rows = _rows_of_a_scan(dataset, place, s, cutoff, rng) if scan else row_jump(s, cutoff, rng)
         reach = 1.001 * float(np.nanmax(np.abs(s[place.members] - cutoff)))
-        width = straight[place.cutoff] if whole else {}
+        width = {} if scan else straight[place.cutoff]
         tests.append(((s, cutoff, reach), {
             name: covariate_jump(s, dataset.df[name], cutoff, window=float(np.fmin(
                 reach, width.get(name, reach))))[0] for name in columns}))
@@ -136,7 +162,6 @@ def check_places(
         moved.update(jumps)
         faults.append("rows may have chosen their side" if rows.passed is False else
                       f"{', '.join(jumps)} jumps there, too" if jumps else None)
-    scan = not whole
     if scan:  # its places belong to no cutoff and are one group
         whole = [("", _missed(
             dataset, [t for t, f in zip(tests, faults, strict=True) if f is None], columns))]

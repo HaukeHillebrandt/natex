@@ -54,7 +54,7 @@ def _given(df, cutoffs=(0.2,), also=(), running=None, p_values=None, outcome="in
                   for o, p in (p_values or {}).items()],
         boundary=SimpleNamespace(
             position=np.where((x >= low) & (x < high), x, np.nan), cutoff=c, interval=(c, c),
-            running=(Variable("score", "score", "numeric", x),)),
+            running=(Variable("score", "score", "numeric", x),), p_corrected=0.0),
     ) for low, c, high in zip(
         (-np.inf, *cutoffs[:-1]), cutoffs, (*cutoffs[1:], np.inf), strict=True)]
     return {"rdd": {"designs": designs, "ds": Dataset(df, DatasetSpec(
@@ -370,6 +370,25 @@ def test_the_discontinuity_family_hands_over_what_is_needed():
     assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"] < r.key_numbers["plain"]
 
 
+def test_the_distance_of_a_person_is_no_copy_of_the_score():
+    """Five rows for each person: every score goes with one distance. The search took the distance
+    for the score in other units and left it out, so nothing told the places apart."""
+    rng = np.random.default_rng(1)
+    df = _table(rng, n=1200)
+    df.insert(0, "person", [f"p{i}" for i in rng.permutation(1200)])
+    df = df.loc[np.repeat(np.arange(1200), 5)].reset_index(drop=True)
+    df["income"] += rng.normal(size=len(df))
+    df, _ = typed_frame(df)
+    declared = DeclaredInputs(treatment="grant", outcomes=("income",))
+    intake, found = study(df, rng=np.random.default_rng(0)), {}
+    RUNNERS["rdd"](df, intake, declared, None, None, np.random.default_rng(1), None, found)
+    r = run_dee(df, intake, declared, None, None, np.random.default_rng(2), None,
+                {"rdd": found["dee"]})
+    assert r.status == "design", r.reason
+    assert r.diagnostics["alike_in"] == ["score", "distance", "mood"]
+    assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"] < r.key_numbers["plain"]
+
+
 def test_places_where_nobody_follows_the_rule_do_not_count():
     """The rule holds for those who live far away; the others choose for themselves. Eight places
     lie along the cutoff, and only the four far ones can tell the effect of the grant."""
@@ -437,7 +456,7 @@ def test_a_rule_in_two_columns_is_followed_along_its_whole_line():
     design.boundary = SimpleNamespace(
         position=np.where(away <= np.sort(away)[500], across, np.nan), cutoff=0.0, interval=(0, 0),
         running=[Variable(c, c, "numeric", df[c].to_numpy()) for c in ("score", "distance")],
-        normal=np.full(2, 0.5**0.5), center=point, scale=np.ones(2))
+        normal=np.full(2, 0.5**0.5), center=point, scale=np.ones(2), p_corrected=0.0)
     r, _ = _run(df, given, treatment="grant", outcomes=["income"])
     k = r.key_numbers
     assert r.status == "design" and "places along score + distance = 0.3" in r.reason, r.reason
@@ -513,6 +532,19 @@ def test_different_errors_are_named_only_when_they_are_no_noise():
         assert ("wrong by different amounts" in said) is named
 
 
+def test_of_six_cutoffs_one_looks_odd_by_chance():
+    """With six cutoffs and one error everywhere, the page called it different on the two sides of
+    one of them in a tenth of the tables."""
+    def said(odd):
+        return where_it_differs([
+            {"cutoff": f"score = {i}", "effect": 1.0, "plain_error_just_below": 1.4,
+             "plain_error_just_above": 2.1 + 0.1 * i, "p_same_error": odd if i == 3 else 0.4}
+            for i in range(6)], 0.5, None, 2.4, False)
+
+    assert "wrong by different amounts" not in said(0.03)
+    assert "wrong by different amounts on the two sides of score = 3" in said(0.005)
+
+
 def test_an_error_of_the_plain_comparison_may_jump_at_the_cutoff():
     """Below the cutoff the driven get the grant, above it chance decides. The plain comparison is
     wrong by 3.1 below and right above; corrected by one smooth surface, the answer was 1.27 on
@@ -538,7 +570,7 @@ def _at(design, df, column, cutoff):
     """The same design for a cutoff in another column."""
     x = df[column].to_numpy(dtype=float)
     boundary = SimpleNamespace(position=x, cutoff=cutoff, interval=(cutoff, cutoff),
-                               running=(Variable(column, column, "numeric", x),))
+                               running=(Variable(column, column, "numeric", x),), p_corrected=0.0)
     return SimpleNamespace(**{**vars(design), "running": [column], "boundary": boundary,
                               "where": f"{column} = {cutoff:g}"})
 

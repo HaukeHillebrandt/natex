@@ -1503,7 +1503,8 @@ def debias(
     if at.data is not None:
         tested = check_places(at.data, at.found, rng, at.tested, at.label, p.also if p else ())
         said += tested.sentences(at.treatment, " (--covariates names the columns to keep)")
-        if tested.few and p and all(d.sorting.passed for d in p.designs):
+        # at a line in several columns the search counts the rows near one point only
+        if tested.few and p and all(d.sorting.passed and len(d.running) == 1 for d in p.designs):
             said.append(f"Along {'the' if len(p.designs) == 1 else 'each'} whole cutoff their "
                         "number does not jump.")
         if why is None and (n := tested.kept.n_places) < MIN_PLACES:
@@ -1555,11 +1556,11 @@ def debias(
         if p:
             result.append(p.said_by_rule(at.outcome))
         if p is None:
-            result.append("A scan finds places, not whole cutoffs. So rows could only be counted "
-                          "place by place, and both sides of a place were corrected by the same "
-                          "error: if the plain comparison is wrong by different amounts on the "
-                          "two sides, the average is off. Its places hold few rows, and luck in "
-                          "who is treated there draws the answer towards the plain comparison.")
+            result.append("A scan finds places, not whole cutoffs, so both sides of a place were "
+                          "corrected by the same error: if the plain comparison is wrong by "
+                          "different amounts on the two sides, the average is off. Its places hold "
+                          "few rows, and luck in who is treated there draws the answer towards the "
+                          "plain comparison.")
         share = diagnostics["share_comparable"]
         partly = f" that have a counterpart ({share:.0%})" if share < 0.9 else ""
         plain, effect, low, high = (size_text(average[x], yes_no) for x in (

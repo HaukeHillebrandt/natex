@@ -150,6 +150,48 @@ def test_a_fault_of_all_places_of_a_scan_shows_when_they_are_taken_together():
         assert "is a result of T, leave it out; if not, it may be what moves" in said
 
 
+def test_rows_are_counted_in_the_whole_table_where_a_border_runs_across_one_column():
+    """A place of a scan has some 70 rows, too few to notice that most of those just below got
+    themselves above. ``natex debias --m-prime 25`` then answered 26 of 45 tables, 1.5 too high."""
+    def checked(moved):
+        ds, _, rng = table(moved=moved)
+        ds.df["y"] = ds.df["T"]  # any outcome will do
+        return check_places(ds, strong_experiments(ds, honest_experiments(
+            ds, k=50, m_prime=25, k_prime=250, t_side=15, max_centers=300, rng=rng)), rng)
+
+    sound, spoilt = checked(0.0), checked(0.8)
+    assert sound.chosen <= 1 and sound.kept.n_places >= 3 and sound.few < sound.n / 2
+    assert spoilt.chosen > spoilt.n / 2 and spoilt.kept.experiments == []
+
+
+def drawn(ds, center, normal):
+    """A place of a scan: 70 rows around a point, and a border through it."""
+    at = int(np.argmin(np.linalg.norm(ds.Z - center, axis=1)))
+    away, normal = ds.Z_std - ds.Z_std[at], np.array(normal)
+    near = np.argsort(np.linalg.norm(away, axis=1))[:70]
+    place = replace(places_along(ds, 0.0, np.arange(ds.n))[0], center_index=at, members=near,
+                    normal=normal, group1=away[near] @ normal >= 0)
+    return VKNNResult([place], np.arange(1), np.empty(0, int), 0, 0)
+
+
+@pytest.mark.parametrize("moved", [0.0, 0.6])
+def test_a_border_drawn_roughly_still_shows_where_to_count(moved):
+    """With so few rows its direction is up to 40 degrees off, and its center lies beside it."""
+    ds, _, rng = table(moved=moved)
+    for normal in ([0.8, -0.6], [-0.8, 0.6]):
+        checked = check_places(ds, drawn(ds, (0.05, 0.0), normal), rng)
+        assert (checked.chosen, checked.few) == ((1, 0) if moved else (0, 0))
+
+
+def test_a_rule_in_two_columns_is_not_counted_along_one():
+    """How many rows lie along x0 does not show who chose a side of x0 + x1 = 0."""
+    ds, _, rng = table()
+    ds.df["T"] = (rng.random(ds.n) < np.where(ds.Z.sum(axis=1) >= 0, 0.9, 0.1)) * 1.0
+    for normal in ([0.6, 0.8], [0.8, 0.6]):
+        checked = check_places(ds, drawn(ds, (0.0, 0.0), normal), rng)
+        assert (checked.chosen, checked.few) == (0, 1)
+
+
 def test_columns_that_cannot_be_tested_are_counted():
     ds, found, rng = table()
     checked = check_places(ds, found, rng, columns=["x0"])  # it says itself where a row lies

@@ -22,6 +22,7 @@ from natex.survey.families.common import (
     ALPHA,
     NO_OUTCOME_REASON,
     FamilyResult,
+    holm,
     outcome_columns,
     size_text,
     with_codes,
@@ -84,8 +85,9 @@ def where_it_differs(cutoffs: list[dict], p_same: float, divided: str | None, pl
     elif p_same <= ALPHA:
         out += (f" The effect is not the same at all places (p = {p_same:.2g}), so it may depend "
                 f"on {divided or 'where a row lies'}.")
+    p_error = holm({i: c["p_same_error"] for i, c in enumerate(cutoffs)})[0]
     below, above, at = max(((c["plain_error_just_below"], c["plain_error_just_above"], c["cutoff"])
-                            for c in cutoffs if c["p_same_error"] <= ALPHA),
+                            for i, c in enumerate(cutoffs) if p_error[i] <= ALPHA),
                            key=lambda c: abs(c[1] - c[0]), default=(0, 0, ""))
     if abs(above - below) > abs(plain) / 4:  # clear, and large enough to matter
         out += (f" The plain comparison is wrong by different amounts on the two sides of {at} "

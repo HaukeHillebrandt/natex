@@ -10,7 +10,10 @@ from scipy import stats
 from natex.data.spec import Dataset, DatasetSpec
 from natex.dee.cutoffs import agreement, pool, same_error
 from natex.dee.vknn import Cutoff, places_along
+from natex.rdd.evidence import Design
+from natex.rdd.search import Boundary
 from natex.sweep.columns import Variable
+from natex.validate.density import RowJump
 
 
 def test_agreement_is_the_chance_of_such_a_spread_around_one_effect():
@@ -65,19 +68,40 @@ def table(n=2000):
                          "income": grant + u + rng.normal(size=n)})
 
 
-def found(frame, column="score", cutoff=0.2, interval=None, also=()):
+def found(frame, column="score", cutoff=0.2, interval=None, also=(), p=0.0):
     """A usable cutoff, as the search hands it over."""
     x = frame[column].to_numpy(dtype=float)
     return SimpleNamespace(
         treatment="grant", running=[column], where=f"{column} = {cutoff:g}", status="credible",
         yes_no=True, also_changes=[{"column": c} for c in also], outcomes=[],
         boundary=SimpleNamespace(position=x, cutoff=cutoff, interval=interval or (cutoff, cutoff),
-                                 running=(Variable(column, column, "numeric", x),)))
+                                 running=(Variable(column, column, "numeric", x),),
+                                 p_corrected=p))
 
 
 def pooled(frame, *designs, others=("score", "distance")):
     return pool(frame, list(designs) or [found(frame)], others=others, outcomes=["income"],
                 rng=np.random.default_rng(0))
+
+
+def test_a_cutoff_that_may_be_chance_is_not_pooled_with_a_clear_one():
+    """One in twenty of the places that the search names may be chance. In 2 of 16 tables with ten
+    columns there was such a cutoff. The effect there was 2.3 and 2.7 instead of 1, like the plain
+    difference, and the page said that the two cutoffs do not agree."""
+    frame = table()
+    clear, doubtful = found(frame, p=1e-9), found(frame, "distance", 0.18, p=0.007)
+    for designs in ([clear, doubtful], [doubtful, clear]):
+        p = pooled(frame, *designs)
+        assert [d.where for d in p.designs] == ["score = 0.2"]
+        assert p.not_used == {"distance = 0.18": (
+            "it is only just clear (p = 0.007), and at a cutoff that is there by chance the plain "
+            "difference would pass for the effect")}
+    both = pooled(frame, clear, found(frame, "distance", 0.18, p=0.001))
+    assert [d.where for d in both.designs] == ["score = 0.2", "distance = 0.18"]
+    steps = pooled(frame, clear, found(frame, cutoff=1.0, p=0.02))  # of one rule
+    assert [d.where for d in steps.designs] == ["score = 0.2", "score = 1"]
+    alone = pooled(frame, doubtful, found(frame, p=0.01))  # the best is checked in any case
+    assert [d.where for d in alone.designs] == ["distance = 0.18"]
 
 
 def test_a_column_may_have_the_name_of_the_position():
@@ -148,6 +172,56 @@ def test_a_cutoff_between_schools_does_not_cost_the_pupils(best):
                                         f"only {left} of 6,000 would count"}
     both = pooled(frame, *designs[1:], others=["score", "size"])
     assert both.data.n == left  # alone it is used, with what it has
+
+
+def between(low=-0.6, high=0.8, n=4000):
+    """A grant is likelier at scores from ``low`` to ``high``."""
+    frame, rng = table(n), np.random.default_rng(8)
+    inside = (frame.score >= low) & (frame.score < high)
+    return frame.assign(grant=(np.where(inside, 1.2, -1.2) + rng.normal(size=n) > 0).astype(int))
+
+
+def line(frame, at, normal=(1.0, 0.0), near=0.3):
+    """A cutoff that the search saw only among the rows near one point, along a line."""
+    vs = tuple(Variable(c, c, "numeric", frame[c].to_numpy()) for c in ("score", "distance"))
+    away = np.stack([v.values for v in vs], axis=1) - [at, near]
+    way, nan = np.array(normal) / np.linalg.norm(normal), float("nan")
+    position = np.where(np.linalg.norm(away, axis=1) < 0.6, away @ way, nan)
+    b = Boundary(position, 0.0, (-0.02, 0.02), (-0.01, 0.0), 30.0, 0.001, 0.001, False, 0.2, 0.8,
+                 9.0, vs, way, np.ones(2), np.array([at, near]), p_corrected=0.0)
+    return Design("grant", b, f"score = {at:g}, near distance = {near:g}", nan, (nan, nan), True,
+                  len(frame), 0, RowJump(0.5, 1.0, 0.8, 1.25), None, {}, status="credible")
+
+
+@pytest.mark.parametrize("line_first", [False, True])
+def test_a_line_across_one_column_is_a_cutoff_in_that_column(line_first):
+    """Two cutoffs in a column hide each other, and then the search sees one of them only beside a
+    second column. Before, it was left out: "it goes along with score = 0.8 so closely that rows
+    cannot be shared out between the two"."""
+    frame = between()
+    designs = [found(frame, cutoff=0.8), line(frame, -0.57, (1.0, 0.05))]
+    p = pooled(frame, *designs[::-1 if line_first else 1])
+    assert {d.where for d in p.designs} == {"score = 0.8", "score = −0.6"} and p.not_used == {}
+    assert p.axes == ["score", "distance"]
+    assert {e.cutoff for e in p.places("grant").experiments} == {0, 1}
+    # the search has counted the rows near one point of the line, which says nothing of the others
+    assert next(d for d in p.designs if d.where == "score = −0.6").sorting.passed is None
+
+
+@pytest.mark.parametrize("line_first", [False, True])
+def test_a_line_beside_a_known_cutoff_is_that_one_once_more(line_first):
+    """As two cutoffs they would take each other's rows."""
+    frame = between()
+    designs = [found(frame, cutoff=0.8), line(frame, 0.72)]
+    p = pooled(frame, *designs[::-1 if line_first else 1])
+    assert [d.where for d in p.designs] == ["score = 0.8"]
+    assert p.not_used == {"score = 0.72, near distance = 0.3": "it is score = 0.8 once more"}
+
+
+def test_a_slanted_line_stays_one():
+    frame = between()
+    p = pooled(frame, line(frame, -0.6, (1.0, 0.3)))
+    assert p.designs[0].running == ["score", "distance"] and p.n_axes == 1
 
 
 def test_it_is_said_when_not_all_rows_are_used(monkeypatch):
