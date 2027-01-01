@@ -145,12 +145,14 @@ together it says that these data cannot tell the two apart.
 In 1,000 made-up panels of each of 17 kinds without an effect p ≤ .05 comes up in 3.5% to 5.5% and
 p ≤ .01 in 1.4% at most: years that carry on, a trend of its own for every state, eight states,
 steps that all come at one date, gaps, states that come late, a wage that rises a little every year
-once it has moved. The 95% interval holds the truth in 94% to 97% of them. One kind does worse: if
-the states that take steps are also the restless ones, the more so the larger their steps, it is
-8.4% and 1.8%, and the interval holds in 91%. An effect of half a standard deviation for every
-dollar has p ≤ .05 in 55% of 500 panels of 24 states over 15 years, ten of which take steps of 0.25
-to 2 dollars; in 37% where years carry on, in 26% where all steps come at one date, in 14% with
-eight states and in 11% where every state has a trend of its own.
+once it has moved. The 95% interval holds the truth in 94% to 97% of them. Five of the kinds are in
+`benchmarks/run_test_calibration.py`, where it was 3.4% to 6.0% and 0.6% to 1.6% in 500 to 1,000
+other panels each. One kind does worse: if the states that take steps are also the restless ones,
+the more so the larger their steps, it is 8.4% and 1.8%, and the interval holds in 91%. An effect
+of half a standard deviation for every dollar has p ≤ .05 in 55% of 500 panels of 24 states over 15
+years, ten of which take steps of 0.25 to 2 dollars; in 37% where years carry on, in 26% where all
+steps come at one date, in 14% with eight states and in 11% where every state has a trend of its
+own.
 
 **Rows that are cells.** Dashboards and statistical offices publish tables with one row for every
 week, firm and city, and a number in it. That there are more rows from June on then means that
@@ -244,6 +246,13 @@ And the number is right only if the rule works through nothing but this column. 
 that, so it stands in the assumption of the finding, together with what else switches there. In
 `findings.json` it is `effect.per_unit`, with `estimate`, `interval`, `of` (which column), `unit`
 and `holds_if`.
+
+In 200 made-up tables of each of ten kinds with a named cutoff the interval of the size per unit
+holds the truth in 93% to 99%: a grant for all or in unequal parts, a benefit with a cap, an
+insurance that half of the people take up at the cutoff, all with straight and with curved
+outcomes. If only one row in eight switches, it holds in 98% of the tables, and in two of three it
+has no end. But there the jump of the outcome is seen in one table in 25 only, when chance makes it
+larger, and then the interval holds in 13 of 16.
 
 Three things the search cannot see. A cutoff that holds only for a combination of groups (the
 young in the North), or for fewer than 100 rows, is found only if it is still visible in a larger
