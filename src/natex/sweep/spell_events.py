@@ -152,12 +152,14 @@ def together(
 
     Two lockdowns are alike. Each of them is noise to the other one, so neither is clear. Where a
     temporary change describes a series best and is not clear, the series is asked without it, and
-    then without both, as long as another one describes best what is left. Then each of them is
-    asked for without the others. All have to be clear, so the largest p-value counts for all of
-    them. Every series among the ``tests`` is one question, whether it came so far or not."""
+    then without both, as long as another one describes best what is left. Once the last one is
+    clear, each of them is asked for without the others. All have to be clear, so the largest
+    p-value counts for all of them. Every series among the ``tests`` is one question, whether it
+    came so far or not."""
     first = {series_of(t): t for t in tests
              if t.kind == SPELL and t.label is None and np.isfinite(t.p_value)}
     chains = {k: [t] for k, t in first.items() if not t.clear and t.p_value < 1}
+    found: dict[tuple, list[Test]] = {}  # each of them without the others
 
     def without(k: tuple, some: Iterable[Test]) -> Job:
         return _asked(k, [*(first[k].without or ()), *((t.cutoff, t.end) for t in some)],
@@ -165,27 +167,25 @@ def together(
 
     grows = list(chains)
     for _ in range(MOST_STRETCHES - 1):
-        answers, grows = ask([without(k, chains[k]) for k in grows]), []
+        answers, grows, whole = ask([without(k, chains[k]) for k in grows]), [], []
         for k, t in ((series_of(t), t) for t in answers if t.p_value < 1):
             near = _too_near(t, t.without)
             if not near:
                 chains[k].append(t)
-                grows.append(k)
+                (whole if t.p_value <= LEVEL else grows).append(k)
             elif t.p_value <= LEVEL and len(chains[k]) == 1 and _spanned(t, near, opposite):
-                chains[k] = [t]  # what stood out was the usual level between two changes
-    for chain in chains.values():
-        while len(chain) > 1 and not chain[-1].p_value <= LEVEL:
-            chain.pop()
-    chains = {k: chain for k, chain in chains.items() if len(chain) > 1 or chain[0] != first[k]}
-    # the last one was found without the others, and now they are asked for in the same way
-    others = [(k, i) for k, chain in chains.items() for i in range(len(chain) - 1)]
-    for (k, i), t in zip(others, ask([without(k, [*chains[k][:i], *chains[k][i + 1:]])
-                                      for k, i in others])):
-        chains[k][i] = t if same_spell(t, chains[k][i]) else replace(chains[k][i], p_value=1.0)
-    p = [max([t.p_value for t in chains.get(k, ())], default=1.0) for k in first]
+                found[k] = [t]  # what stood out was the usual level between two changes
+        others = [(k, i) for k in whole for i in range(len(chains[k]) - 1)]
+        found |= {k: list(chains[k]) for k in whole}
+        for (k, i), t in zip(others, ask([without(k, [*chains[k][:i], *chains[k][i + 1:]])
+                                          for k, i in others])):
+            found[k][i] = t if same_spell(t, chains[k][i]) else replace(chains[k][i], p_value=1.0)
+        # one more may still hide the others
+        grows += [k for k in whole if not max(t.p_value for t in found[k]) <= LEVEL]
+    p = [max([t.p_value for t in found.get(k, ())], default=1.0) for k in first]
     q = benjamini_hochberg(np.array(p), np.array([k[0] for k in first]))
     return [replace(t, p_value=float(at), q_value=float(v), level=level)
-            for k, at, v in zip(first, p, q) for t in chains.get(k, ())]
+            for k, at, v in zip(first, p, q) for t in found.get(k, ())]
 
 
 def asked_again(

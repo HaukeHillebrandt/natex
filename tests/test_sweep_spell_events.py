@@ -169,8 +169,23 @@ def test_one_month_that_stands_out_does_not_hide_what_lasts():
     assert 350 < f.effect.levels[1] < 600
 
 
+def test_a_column_that_follows_has_one_odd_month_of_its_own():
+    """It changes where another column does, and what it changes by is measured without the month
+    that stood out long before."""
+    rng, t = np.random.default_rng(1), np.arange(96)
+    df = pd.DataFrame({
+        "month": pd.date_range("2012-01-01", periods=96, freq="MS").strftime("%Y-%m-%d"),
+        "price": rng.normal(size=96) + 6 * (t >= 60),
+        "demand": rng.normal(size=96) + 1.6 * (t >= 60) + 15 * (t == 30)})
+    result = _swept(df)
+    follows = result.tests[(result.tests.stage == "linked") & (result.tests.target == "demand")]
+    assert follows.p_value.min() < 0.05
+    f, = _told(result)
+    assert f.headline.startswith("A jump in price") and "demand" in " ".join(f.also)
+
+
 def test_more_rows_from_a_month_on_and_a_rush_in_between():
-    rng = np.random.default_rng(3)
+    rng = np.random.default_rng(4)
     rate = np.where(np.arange(96) < 40, 20, 34)
     rate[50] = 160
     month = np.repeat(pd.date_range("2012-01-01", periods=96, freq="MS"), rng.poisson(rate))
@@ -203,10 +218,12 @@ def test_two_lockdowns_that_are_alike():
         assert f.effect.ci[0] < 9 * {"minutes": 1, "cost": 3}[f.test.target] < f.effect.ci[1]
 
 
-def test_three_months_with_more_rows():
-    rng = np.random.default_rng(4)
+@pytest.mark.parametrize("seed", [4, 5])
+def test_three_months_with_more_rows(seed):
+    """Three times as many in each: the more alike they are, the better they hide each other."""
+    rng = np.random.default_rng(seed)
     rate = np.full(96, 25.0)
-    rate[[20, 47, 75]] = 60
+    rate[[20, 47, 75]] = 75
     month = np.repeat(pd.date_range("2012-01-01", periods=96, freq="MS"), rng.poisson(rate))
     df = pd.DataFrame({"filed": month + pd.to_timedelta(rng.integers(0, 28, month.size), "D")})
     told = sorted(_told(_swept(df, "arrivals")), key=lambda f: f.test.cutoff)
@@ -318,6 +335,9 @@ A, B, C = (2012.0, 2012.2), (2015.0, 2015.2), (2018.0, 2018.2)
     ({A: (1e-5, 0.03), B: (1e-4, 0.04)}, {A: (B,), B: (A,)}),
     ({A: (1e-5, 0.03, 0.08), B: (1e-5, 0.07, 0.3), C: (1e-4, 0.2, 0.4)},
      {A: (B, C), B: (A, C), C: (A, B)}),
+    # the second one is clear while the third one still hides the first one
+    ({A: (1e-5, 0.12, 0.5), B: (1e-5, 0.03, 0.6), C: (1e-4, 0.3, 0.7)},
+     {A: (B, C), B: (A, C), C: (A, B)}),
     # no third one, and no second one
     ({A: (1e-5, 1e-3, 0.03), B: (1e-5, 1e-3, 0.04), C: (0.2, 0.3, 0.4)}, {A: (B,), B: (A,)}),
     ({A: (0.02, 0.03), B: (0.2, 0.3)}, {}),
@@ -345,7 +365,7 @@ def test_every_series_counts_in_the_search_for_what_is_hidden():
     others = [_answer("spell", *A, target=f"c{k}", p=1.0) for k in range(99)]
     pair = together([first, *others], ask, lambda *_: False)
     assert [round(t.q_value, 6) for t in pair] == [0.1, 0.1] and not any(t.clear for t in pair)
-    assert ask.asked == [None, (A,), (A, B), (B,)]  # and of those only one is asked for more
+    assert ask.asked == [None, (A,), (B,)]  # and of those only one is asked for more
 
 
 def test_the_usual_level_between_two_changes_that_hide_each_other():

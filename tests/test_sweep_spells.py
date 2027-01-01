@@ -98,6 +98,28 @@ def test_other_shapes_are_no_spell(shape):
     assert wrong <= 3
 
 
+@pytest.mark.parametrize(("first", "new"), [(60, 30), (40, 40), (34, 40)])
+def test_a_rush_and_a_new_level(first, new):
+    """Six periods from ``first`` on are different, and from ``new`` on another level holds: far
+    from each other, from the same day on, and as soon as the rush is over."""
+    rng, t, scan = np.random.default_rng(9), np.arange(96), _scanner(96)
+    y = rng.normal(size=96) + 4 * _during(96, first, 6) + (-3 if new > first else 3) * (t >= new)
+    found = scan.scan(y, rng)
+    assert found.p_value <= 0.01 and abs(found.cutoff - first) <= 1 and (
+        abs(found.end - first - 6) <= 1)
+
+
+@pytest.mark.parametrize("second", [44, 60, 82])
+def test_two_changes_that_stay_are_no_spell(second):
+    """The level between them is another one only for a while, but it never comes back."""
+    scan, wrong, t = _scanner(96), 0, np.arange(96)
+    for seed in range(20):
+        rng = np.random.default_rng([seed, second])
+        y = rng.normal(size=96) + 4.0 * (t >= 36) + 4.0 * (t >= second)
+        wrong += scan.scan(y, rng, replicas=199).p_value <= 0.05
+    assert wrong <= 3
+
+
 @pytest.mark.parametrize("noise", ["normal", "heavy", "skewed", "sticky", "walk"])
 def test_noise_is_seldom_a_spell(noise):
     scan, wrong = _scanner(60), 0
@@ -239,6 +261,14 @@ def test_what_stays_afterwards():
     rng, inside = np.random.default_rng(10), _during(60, 30, 6)
     y = rng.normal(0, 0.3, 60) + 4 * inside + 3 * (np.arange(60) >= 36)
     assert spell_size(_course(y, inside)).remains == pytest.approx(0.75, abs=0.2)
+
+
+def test_a_level_that_climbs_during_the_spell_and_never_comes_back():
+    """An allowance before, during and after a war. The last step down is as large as the first one
+    up, but that does not bring it back."""
+    y = np.r_[50, 43, 32, 37, 53, 102, 138, 141, 244, 238, 193, 169, 150, 147, 163]
+    s = spell_size(_course(y.astype(float), _during(15, 5, 5)))
+    assert s.estimate > 0 and s.remains > 1
 
 
 @pytest.mark.parametrize("length", [1, 4])
@@ -592,4 +622,6 @@ def test_what_comes_back_every_year_is_no_event():
 def test_a_change_that_stays_is_not_back_afterwards():
     df = _visits(wait=9, during=("2020-03-16", "2021-12-31"))
     f = _finding(df, "its", "minutes", at=_year("2020-03-16"), end=_year("2020-06-01"), label="x")
-    assert _check(f, "back afterwards").passed is False
+    c = _check(f, "back afterwards")
+    assert c.passed is False and c.detail == (
+        "afterwards the level has not come back at all: it may last")

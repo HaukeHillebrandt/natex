@@ -121,7 +121,7 @@ def _seen(c: Course, r: Variable, t: Test, x: np.ndarray | None = None) -> _Seen
 
 
 def _back(s: SpellSize) -> Check:
-    """Is it over? The line before the spell goes on behind it, with a step of its own there."""
+    """Is it over?"""
     share = f"{abs(s.remains):.0%} of the change"
     return _verdict(
         "back afterwards", s.remains, abs(s.remains) < 0.5,
@@ -130,6 +130,7 @@ def _back(s: SpellSize) -> Check:
         f"afterwards most of the change is gone ({abs(s.remains):.0%} of it remains)"
         if s.remains > 0 else
         f"afterwards the level is a little off in the other direction, by {share}",
+        "afterwards the level has not come back at all: it may last" if s.remains >= 1 else
         f"afterwards {share} is still there: it may last" if s.remains > 0 else
         f"afterwards the level is off by {share} in the other direction",
         "too few periods before or after it to see whether the level returns")
