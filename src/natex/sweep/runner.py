@@ -1402,13 +1402,14 @@ def sweep(
                      f"{any_of(left, 12)}: so many groups would take long (name one with groups=, such "
                      f"as {f'{left[0]} < 10'!r})")
     if (running, targets, groups, designs) == (None,) * 4:
-        notes += left_out(table, rel, jobs)
+        ruled = {table[r.column].source for r in two}  # their rule is told, and it says more
+        notes += [n for n in left_out(table, rel, jobs) if n.partition(" was not ")[0] not in ruled]
     if search and groups is None and (designs is None or "exposure" in designs):
         notes += not_followed(table, rel, dict.fromkeys(j.running for j in jobs))
     if not jobs and not known and not two:
-        notes.append(nothing_to_test(table, designs))
-        notes += [n for n in unasked_groups(table, rel, jobs, groups, designs)
-                  if n.partition(": ")[2] not in notes[-1]]
+        mine = unasked_groups(table, rel, jobs, groups, designs)
+        notes.append(nothing_to_test(table, designs, mine))
+        notes += [n for n in mine if n.partition(": ")[2] not in notes[-1]]
         return SweepResult(table, pd.DataFrame(), [], [], rel.rules, notes, name, about, only=only)
 
     level = LEVEL if fdr >= 1 else fdr

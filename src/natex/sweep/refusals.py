@@ -153,14 +153,19 @@ def no_answers(
     return out
 
 
-def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None) -> str:
-    """Why a search has no question at all."""
+def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None,
+                    named: Sequence[str] = ()) -> str:
+    """Why a search has no question at all. ``named``: what is said about the groups that were
+    named. Then it is their fault and that of no other column."""
     if not designs:
         unused = [f"{c} was not used: {why}" for c, why in table.skipped.items()
                   if "ignored" not in why]
         return "; ".join((f"{NOTHING}: a sweep needs a date or a measured variable with at least "
                           f"{AXIS} distinct values, and a second column", *_few_dates(table),
                           *unused[:3]))
+    if named:
+        return f"{NOTHING} with {any_of(list(designs))}: " + "; ".join(
+            n.partition(": ")[2] for n in named)
     needs = [f"{'it' if len(designs) == 1 else d} needs {NEEDS[d]}" if d in NEEDS else
              no_design(d) for d in designs]
     other = [f" For a jump along {v.key} ask for {TWIN[d]}" for d in designs if d in TWIN
@@ -282,6 +287,23 @@ def not_asked(
     return list(dict.fromkeys(out))
 
 
+def _other_design(table: ColumnTable, g: Variable, d: str | None) -> str | None:
+    """Why ``d`` asks nothing about a column that somebody named, and which design does."""
+    if table.series is not None or d not in ("policy", "dose") or not table.grouping():
+        return None
+    if not table.of_kind("time"):
+        return "the table has no date"
+    unit = table.panel.unit if table.panel is not None else table.grouping()[0]
+    if g.kind != "binary":
+        amount = any(g.source == a.source for a in table.amounts)
+        return no_steps(table, g) if d == "dose" else f"{g.key} is an amount; ask for dose" if (
+            amount) else f"{g.key} is no yes/no column"
+    if d == "policy":  # had it changed, there would be a question or another reason
+        return f"no {unit} changes from one side of {g.key} to the other; ask for did"
+    stays = table.panel is not None and table.fixed(g)
+    return f"{g.key} is a yes/no column; ask for {'did' if stays else 'policy'}"
+
+
 def unasked_groups(
     table: ColumnTable, rel: Relations, jobs: Sequence[Job], groups: Sequence[str] | None,
     designs: Sequence[str] | None,
@@ -307,7 +329,7 @@ def unasked_groups(
             {k for k in groups if table[k].source == g.source}) > 1
         why = [w for d in designs or [None] if (w := (
             no_rule(table, g, named=True) if g.kind == "binary" and d in (None, "policy") else None)
-            or (_no_way(table, rel, axes[0], None, g, d or (
+            or _other_design(table, g, d) or (_no_way(table, rel, axes[0], None, g, d or (
                 None if g.kind == "binary" else "exposure")) if axes else None)) is not None]
         out.append(f"{NO_ANSWER} for {g.source if many else g.key}: " + (
             "; ".join(dict.fromkeys(why)) or "the table has no date and no measured variable"))
