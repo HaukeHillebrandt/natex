@@ -263,15 +263,17 @@ def test_no_levels_where_the_interval_includes_no_change():
 
 def test_rows_beside_a_cutoff_are_told_where_they_lie_far_from_the_lines():
     """Prices fell "from 5.7 to 3.4" at a place where the nearest rows rise from 5.2 to 7.4."""
+    from natex.sweep.beside import in_the_table
+
     rng = np.random.default_rng(2)
     score = np.sort(rng.uniform(0, 100, 400))
-    level = np.where(score < 50, 20, 26) - 5 * ((score > 46) & (score < 50))
-    df = pd.DataFrame({"score": score.round(2), "pay": (level + rng.normal(0, 1, 400)).round(2)})
+    pay = np.where(score < 50, 20, 26) + rng.normal(0, 1, 400)
+    df = pd.DataFrame({"score": score.round(2), "pay": pay.round(2)})
     f = _found(df, "rd", "pay", running="score")
+    assert "In the table" not in f.sentence  # the lines end where the rows are
+    f.effect = replace(f.effect, left=f.effect.left + 4)  # a line that misses the last rows
+    in_the_table(build_table(df), f)
     said = re.search(r"In the table the average of the 20 rows just below is (\S+) and of the 20 "
                      r"just above (\S+)\.", f.sentence)
     near = [df.pay[df.score < f.test.cutoff].tail(20), df.pay[df.score >= f.test.cutoff].head(20)]
-    off = max(abs(near[0].mean() - f.effect.left), abs(near[1].mean() - f.effect.right))
-    assert (said is not None) == (off > 0.25 * abs(f.effect.estimate))
-    if said:
-        assert [float(q) for q in said.groups()] == pytest.approx([q.mean() for q in near], abs=0.06)
+    assert [float(q) for q in said.groups()] == pytest.approx([q.mean() for q in near], abs=0.06)
