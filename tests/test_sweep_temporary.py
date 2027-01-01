@@ -164,6 +164,12 @@ def test_a_rule_that_applies_twice_is_examined():
     assert back.passed and not any("no before and after" in s for s in (f.sentence, *r.notes))
 
 
+def test_several_things_are_in_force():
+    f = _policy(_few(_lockdowns().rename(columns={"lockdown": "sanctions"})))
+    assert f.headline == "A fall in trade while sanctions are in force"
+    assert f.sentence.startswith("“sanctions” are in force in 6 of 14 units (region) from ")
+
+
 def test_what_stays_after_each_end_is_held_against_a_rule_that_applies_twice():
     f = _policy(_few(_lockdowns(sizes=(-4.0, -4.0), stays=-4.0)))
     back = next(c for c in f.checks if c.name == "back after each end")

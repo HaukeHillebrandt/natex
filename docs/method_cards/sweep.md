@@ -306,6 +306,10 @@ date of a row as the effect of anything. Units and codes are compared with each 
 never an outcome: every state has one row per year, whatever happens. Two yes/no columns that are
 never both yes, though chance would make it happen often, are alternatives (a primary and a
 secondary seat belt law, one column per brand): where one begins the other ends by definition. A
+yes/no column that is called after another one and says where that is 0 (`papers0` and `papers`)
+goes with it by definition, too. In a poll in print (a row per answer, a column per group of people,
+all in percent, and nearly the same order of answers in all groups) no answer can be compared with
+another one; its columns are set aside. A
 single series (one row per month, or per year of age) has one axis, the series itself: prices that
 rise together "jump" along each other wherever one of them jumps in time. A column that no
 question is about for another reason is listed in the report together with that reason.

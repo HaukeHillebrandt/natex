@@ -1333,8 +1333,10 @@ def build_table(
         if not table.cells and table.series is None and table.of_kind("time"):
             _join_categories(table)
     _set_copies_aside(table, keep)
+    _set_answers_aside(table, keep)
     if table.series is None:
         _read_amounts(table, numbers, keep)
+        _set_zero_flags_aside(table, keep)
         if table.panel is not None:
             if totals:
                 _read_totals_of_units(df, table)
@@ -1415,6 +1417,48 @@ def _set_copies_aside(table: ColumnTable, keep) -> None:
     for name, why in found.reasons.items():
         table.skipped[name] = why
     table.variables = [v for v in table.variables if v.key not in gone]
+
+
+def _set_answers_aside(table: ColumnTable, keep, groups: int = 6) -> None:
+    """A poll in print: a row for every answer, a column for every group of people, all in percent.
+
+    All groups prefer about the same answers, so each column rises with each other one. An answer
+    that 6.5% of the young give is no place at which that of the old could jump."""
+    numbers = table.of_kind("numeric")
+    shares = [v for v in numbers if v.top is not None and v.key not in keep]
+    if table.panel is not None or table.of_kind("time") or len(shares) < max(
+            groups, 0.5 * len(numbers)):
+        return
+    some = shares[::max(1, len(shares) // 12)]  # a dozen show it as well as a hundred
+    alike = pd.DataFrame(np.column_stack([v.values for v in some])).corr(
+        "spearman", min_periods=12).to_numpy()[np.triu_indices(len(some), 1)]
+    if not np.isfinite(alike).any() or np.nanmedian(alike) < 0.9:
+        return
+    gone = dict.fromkeys(v.source for v in shares)
+    for name in gone:
+        table.skipped[name] = (f"one of {len(shares)} columns in percent that all rise and fall "
+                               "together: the rows look like the answers of a poll, and answers "
+                               "cannot be compared like cases")
+    table.variables = [v for v in table.variables if v.source not in gone]
+
+
+def _set_zero_flags_aside(table: ColumnTable, keep) -> None:
+    """A yes/no column that only says where another one is 0, and is called after it, changes with
+    it, and by nobody's decision: who publishes something is no longer one without publications. An
+    amount that somebody sets is another matter, and so is a shop that is closed: it has no visitors,
+    but somebody closed it."""
+    given = {v.key for v in table.amounts}
+    numbers = [v for v in table.of_kind("numeric") if not v.law and v.key not in given]
+    for f in [v for v in table.of_kind("binary") if v.transform == "flag" and v.key not in keep]:
+        known = np.isfinite(f.values)
+        x = next((v for v in numbers if v.key.lower() in f.key.lower()
+                  and (np.isfinite(v.values) >= known).all()
+                  and np.array_equal(f.values[known] == 1, raw(v)[known] == 0)), None)
+        if x is not None:
+            table.skipped[f.key] = f"says where {x.key} is 0, so it goes with {x.key} by definition"
+            table.notes.append(f"{f.key} says where {x.key} is 0. It is no cause and no group of its "
+                               f"own: whatever changes with it goes with {x.key}")
+            table.variables.remove(f)
 
 
 def _drop_unit_numbers(table: ColumnTable, keep) -> None:
