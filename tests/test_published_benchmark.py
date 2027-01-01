@@ -76,6 +76,18 @@ def test_an_effect_is_found_blind_and_with_a_hint(bench, tmp_path, monkeypatch):
     )
 
 
+def test_an_effect_that_is_only_seen_as_weak_is_not_found_but_named(bench, monkeypatch):
+    """Banks failed in December 1930: the search reports it, and its own checks do not trust it."""
+    monkeypatch.setattr(bench, "PUBLISHED", (bench.Published("banks", "panic", "nobody", None),))
+    row = {"package": "p", "table": "banks", "named": "", "questions": 1, "grade": "weak",
+           "headline": "The trend in bio8 bends downward in Dec 1930", "seen": "lead",
+           "target": "bio8", "effect": -732.0, "low": -1347.0, "high": 26.0, "unit": ""}
+    seen, other = (pd.DataFrame([row | {"published": i}]) for i in (0, None))
+    said = "| not found, only as weak: The trend in bio8 bends downward in Dec 1930 |"
+    assert said in bench.summary(seen)
+    assert "| not found |" in bench.summary(other)
+
+
 def test_a_size_that_is_not_the_published_one_is_said(bench, monkeypatch):
     """20.8 hours of training with an interval from 15.8 to 25.9 are not the 34 of the paper."""
     for size, said in ((34, ", but 34 was published"), (21, "")):

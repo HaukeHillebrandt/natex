@@ -116,9 +116,9 @@ PUBLISHED = (
     Published("traffic2", "California: more accidents, but fewer deaths per accident, after the "
               "seat belt law (month 61)", "McCarthy 1994",
               _is("its", "totacc|ntotacc|prcfat|fatacc", near=(60, 62))),
-    Published("traffic2", "California: more accidents after the speed limit rose (month 65)",
-              "McCarthy 1994",
-              _is("its", "totacc|ntotacc|injacc|prcfat|fatacc", near=(64, 66), sign=1)),
+    Published("traffic2", "California: more of the accidents are deadly after the speed limit rose "
+              "(month 77)", "McCarthy 1994",
+              _is("its", "prcfat|prcrfat|prcnfat", near=(76, 78), sign=1)),
     Published("banks", "Banks of the 8th Federal Reserve district fail in a panic, December 1930",
               "Richardson and Troost 2009",
               _is("its|did", "bio8", near=(1930.8, 1931.1), sign=-1)),
@@ -230,10 +230,12 @@ def summary(out: pd.DataFrame) -> str:
         cells = []
         for hinted in (False, True):
             asked = mine[mine["named"].ne("") == hinted]
-            hit = asked[asked["published"].eq(i) & asked["grade"].ne("weak")]
+            hit = asked[asked["published"].eq(i)]
+            weak, hit = (hit[hit["grade"].eq("weak") == q] for q in (True, False))
             hit = hit.sort_values("seen", ascending=False)  # the leading outcome first
-            if asked.empty or hit.empty:
-                cells.append("" if asked.empty else "not found")
+            if hit.empty:
+                cells.append("" if asked.empty else "not found" + (
+                    "" if weak.empty else f", only as weak: {weak.iloc[0]['headline']}"))
                 continue
             best = hit.iloc[0]
             size, low, high = (
