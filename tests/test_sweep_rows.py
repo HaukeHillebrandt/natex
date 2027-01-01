@@ -6,7 +6,7 @@ import pytest
 
 from natex.data.parse import dates_to_decimal_years, day_numbers
 from natex.sweep.columns import build_table
-from natex.sweep.designs import ROWS, Job, count_edges, count_grid, run_job
+from natex.sweep.designs import ROWS, Job, count_edges, count_grid, counts, run_job
 from natex.sweep.runner import sweep
 
 DAYS = pd.date_range("2019-01-01", "2022-12-31", freq="D")
@@ -207,3 +207,30 @@ def test_weekends_make_no_pattern_in_the_number_of_rows():
     rows, week = np.histogram(x, edges)[0][:-1], np.diff(day_numbers(edges))[:-1] == 7
     assert set(rows[week]) == {60} and (~week).sum() == 1  # the last one of the 71 days has 8
     assert np.abs(edges - at).min() < 1e-8 and np.abs(edges - end).min() < 1e-8
+
+
+@pytest.mark.parametrize("a_day, days", [(1, 900), (2, 900), (3, 1500), (24, 1500)])
+def test_as_many_rows_on_every_day_are_no_event(a_day, days):
+    """A month of a leap year is no shorter than that of another year, and where a calendar makes
+    the rows there is no chance that could say how small a change is still one."""
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"date": pd.date_range("2019-01-01", periods=days).repeat(a_day),
+                       "amount": rng.normal(size=days * a_day)})
+    table = build_table(df)
+    found = {t.kind: t for t in run_job(table, Job("arrivals", "date", (ROWS,)), rng,
+                                        replicas=199)}
+    assert {k for k, t in found.items() if t.p_value <= 0.05} == set()
+    x = table["date"].values
+    z = counts(x, count_edges(x, True), dated=True)
+    assert np.ptp(z) < 1e-9
+
+
+@pytest.mark.parametrize("until, headline", [
+    ("2023-01-01", "The number of rows jumps in Mar 2021"),
+    ("2021-08-01", "A temporary rise in the number of rows from Mar 2021 to Jul 2021")])
+def test_a_second_row_on_every_day_is_an_event(until, headline):
+    days = pd.date_range("2019-01-01", "2022-12-31")
+    two = (days >= "2021-03-01") & (days < until)
+    df = pd.DataFrame({"date": days.repeat(1 + two)})
+    df["amount"] = np.random.default_rng(1).normal(size=len(df))
+    assert [f.headline for f in _sweep(df, designs=["arrivals"]).found] == [headline]

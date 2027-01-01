@@ -694,6 +694,9 @@ day. Whole weeks hold the same days, so weekends make no pattern; seasons are fo
 Where one day of the month has a tenth of all rows, often the first because nobody knew the day,
 months are counted. What lasts for good is looked for in months: in weeks, a few busy ones in a row
 look like a new level too often. The sentence names the step: "15.8 admissions per 2 weeks".
+Where rows come by the calendar (one price for every day), their number varies less than chance
+would have it. There half of what chance does counts as noise at least. So a leap year is no event.
+Two rows a day instead of one are one, eleven instead of ten are not.
 
 **More than one break.** A crisis has a beginning and an end, and two laws have two dates. Such
 breaks hide each other from a search that can only imagine one: next to the first, no curve with a

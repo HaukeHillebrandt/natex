@@ -1187,15 +1187,16 @@ def count_edges(x: np.ndarray, timed: bool, at: float | None = None,
 
 
 def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None,
-           unit: np.ndarray | None = None) -> np.ndarray:
+           unit: np.ndarray | None = None, dated: bool = False) -> np.ndarray:
     """Rows per bin on a variance-stabilised scale (roughly normal with variance one). February is
     short: it counts as many rows as it would have in a month of usual length. Weeks are alike, but
-    for one that has days left over (``count_edges``).
+    for one that has days left over (``count_edges``). Periods that are ``dated`` have days: as a
+    part of its year, March is shorter in a leap year, and would have more rows a day.
 
     With ``unit``, how many different units a bin has seen."""
     x, unit = (x, unit) if keep is None else (x[keep], None if unit is None else unit[keep])
     if unit is None:
-        c, width = np.histogram(x, edges)[0], np.diff(edges)
+        c, width = np.histogram(x, edges)[0], np.diff(day_numbers(edges) if dated else edges)
         usual = np.median(width) if _in_weeks(edges) else width.mean()
         c = c * usual / width if np.ptp(width) > 0.01 * usual else c
     else:
@@ -1214,7 +1215,7 @@ def arriving(r: Variable, edges: np.ndarray, keep: np.ndarray | None = None,
     if unit is not None or r.kind != "time":
         return counts(x, edges, keep, unit), Arrivals(mine)
     what = arrivals(r, mine, edges)
-    return counts(what.x, edges), what
+    return counts(what.x, edges, dated=r.transform == "date"), what
 
 
 def count_of(z):
@@ -1637,7 +1638,8 @@ def count_tests(
     # rows that hang together lie together: neighbouring bins are not independent then
     clumped = timed or table.panel is not None or table.series is not None
     grid = BreakScanner((begin + end) / 2, begin, np.ones(begin.size), end=end, serial=clumped,
-                        kinds=kinds, min_side=5, min_bins=5, counted=True,
+                        kinds=kinds, min_side=5, min_bins=5,
+                        counted=not clumped or table.repeated(job.running) is None,
                         per_df=6 if timed else 3, at=at if last is None else None, most=2)
     made = Scanners(None if last is None else (at, last))
     own = rng.spawn(1)[0] if SPELL in asked else None
@@ -1752,7 +1754,8 @@ def _subset_test(table, job, key, rng, replicas) -> Test:
         edges = count_grid(x[np.isfinite(x)], True)
         edges = edges[:-1] if edges.size > 12 else edges  # the newest period is still filling up
         use = np.flatnonzero(np.bincount(ids) >= FEWEST_ROWS)
-        y = np.concatenate([counts(x, edges, unit == i) for i in use] or [np.zeros(0)])
+        y = np.concatenate([counts(x, edges, unit == i, dated=table[
+            job.running].transform == "date") for i in use] or [np.zeros(0)])
         s = subset_break(np.tile(edges[:-1], use.size), y, np.repeat(use, edges.size - 1), rng,
                          replicas=replicas, alone=alone)
         ok = np.isfinite(x) & (unit >= 0)

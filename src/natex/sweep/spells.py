@@ -47,6 +47,7 @@ from scipy import stats
 
 from natex.data.parse import decimal_year_to_date, tells_age
 from natex.sweep.breaks import (
+    LEAST_NOISE,
     LR_CRIT_95,
     Bins,
     BreakScanner,
@@ -96,7 +97,6 @@ SIDE = 3  # fewer than that on one side are too few, unless there are twice as m
 LEAST = 4  # dates, or rows per date, that a spell needs in each half of the data
 PRIOR = 4.0  # rows that the scatter of all periods counts for in that of a single one
 ALIKE = 0.1  # correlation of rows of the same moment from which on they may be one event
-LEAST_NOISE = 0.5  # of what chance does to the values at least. Below that a calendar made them
 SMOOTH = ("smooth", "jump", "kink", "hump")  # what a series can be without a spell
 # parameters beyond those of the curve. Where a change begins is free for all of them alike
 EXTRA = {"smooth": 0, "jump": 1, "kink": 1, "odd": 1, "hump": 2, "spell": 2, "single": 2,

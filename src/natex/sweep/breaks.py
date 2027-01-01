@@ -83,6 +83,7 @@ INSIDE = MAX_BINS  # most weight of the scatter inside the positions, in positio
 RULED_OUT = 0.01
 LR_CRIT_95 = 7.35  # Hansen (2000), 95% critical value of the threshold LR statistic
 SECOND = 2  # parameters that a second break counts for: its size and its place
+LEAST_NOISE = 0.5  # of what chance does to numbers at least. Below that a calendar made them
 TURNS = 3  # how often one of two breaks is placed anew while the other one stays
 # where two breaks are allowed, one and two are held against their own kind each. Both had their
 # chance, so their p-values are divided by the parts of the allowed false alarms that they get
@@ -338,7 +339,8 @@ class BreakScanner:
 
         ``index`` is the bin of every row, for independent rows: ``scan`` then learns from
         the raw rows how uncertain every average is. ``counted`` says that the values are
-        2 sqrt(count + 3/8), whose noise is known.
+        2 sqrt(count + 3/8), whose noise is known. In a ``serial`` one good and bad months add to
+        it, so there it is only the least that can be.
 
         ``at`` freezes the cutoff (chosen without looking at this outcome): the
         same test without a search over positions.
@@ -356,7 +358,8 @@ class BreakScanner:
         self.serial = serial
         self.cluster = cluster
         self.index = index if cluster is None and not serial else None
-        self.counted = counted and not serial
+        self.counted = counted
+        self._quiet = 0.0  # variance that chance adds to the noise of a series without any
         self._inside: _Inside | None = None
         m = self.m = self.center.size
         n = self.n = float(self.count.sum())
@@ -574,6 +577,8 @@ class BreakScanner:
         noise[0] = shocks[0] / np.sqrt(1.0 - rho**2)
         for t in range(1, self.m):
             noise[t] = rho * noise[t - 1] + shocks[t]
+        if self._quiet:
+            noise = noise + np.sqrt(self._quiet) * rng.normal(size=noise.shape)
         return mean + noise, 0.0
 
     def _noisy(self, mean: np.ndarray, left: np.ndarray, rng, b: int):
@@ -610,7 +615,7 @@ class BreakScanner:
         if noise is not None:
             sums = noise[0] * (self.root_w / spread) ** 2
             z = _Inside("known", sums, float(sums.mean()), noise[1], center, spread)
-        elif self.counted:
+        elif self.counted and not self.serial:
             z = _Inside("counts", np.zeros(self.m), 1.0 / spread**2, np.inf, center, spread)
         elif self.index is None or rows is None or self.n - self.m < 30:
             return None
@@ -728,8 +733,26 @@ class BreakScanner:
         self._rows = (np.asarray(rows, dtype=float) - center) / spread if use_rows else None
         self._inside = None
         y = ((y - center) / spread * self.root_w)[:, None]
-        self._inside = z = self._look_inside(y, rows, center, spread, noise)
-        return y, 0.0 if z is None else z.weight * z.variance, center, spread
+        self._inside = self._look_inside(y, rows, center, spread, noise)
+        self._quiet = self._calm(y, spread) if self.counted and self.serial else 0.0
+        return y, self._more, center, spread
+
+    @property
+    def _more(self) -> float:
+        """What the noise that is known from elsewhere adds to the squares of every model."""
+        z = self._inside
+        return self.m * self._quiet if z is None else z.weight * z.variance
+
+    def _calm(self, y: np.ndarray, spread: float) -> float:
+        """How much less noise numbers of rows have than chance makes at least. Two rows on every
+        day never vary, and next to nothing at all any trifle would be the clearest event."""
+        smooth, broken, _, total = self._ssr(y)
+        fits = [(smooth, 0), *((v, 1 + SECOND * i) for some in broken.values()
+                               for i, v in enumerate(some))]
+        ic = np.concatenate([self._ic(v, total, extra, "bic")[:, 0] for v, extra in fits])
+        noise = np.concatenate([v[:, 0] / np.maximum(self.m - self._k - extra, 1)
+                                for v, extra in fits])
+        return max(0.0, LEAST_NOISE / spread**2 - float(noise[ic.argmin()]))
 
     # -- the test --------------------------------------------------------------------
     def scan(
@@ -920,9 +943,7 @@ class BreakScanner:
             res = res - other * along[beside]
             along, left = along - k * along[beside], 1.0 - k**2
         profile = (res**2).sum() - np.where(left > 1e-6, along**2 / np.maximum(left, 1e-6), 0.0)
-        z = self._inside
-        more = 0.0 if z is None else z.weight * z.variance
-        s2 = max((float(profile[j]) + more) / max(self._size - used, 1), 1e-300)
+        s2 = max((float(profile[j]) + self._more) / max(self._size - used, 1), 1e-300)
         inside = np.flatnonzero((profile - profile[j]) / s2 <= LR_CRIT_95)
         at = self.position[j]
         # the rows on both sides, but none from beyond the other break
