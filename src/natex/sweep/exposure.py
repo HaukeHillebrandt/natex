@@ -275,7 +275,8 @@ class RowAmounts(_Amounts):
         rows = self.count.sum(axis=1)
         spread = self.second[..., 0, 0].sum(axis=1) - self.first[..., 0].sum(axis=1) ** 2 / rows
         self.spread = spread * self.unit**2
-        self._timed(t, b, a > middle(a), spread > 0.02 * np.median(spread / rows) * rows)
+        least = max(0.02 * np.median(spread / rows), 1e-9)  # less is a remainder of rounding
+        self._timed(t, b, a > middle(a), spread > least * rows)
         if self.keep.sum() < FEWEST_PERIODS:
             self.reason = (f"only {int(self.keep.sum())} periods with different amounts (need "
                            f"{FEWEST_PERIODS})")
@@ -518,7 +519,8 @@ class UnitAmounts(_Amounts):
             near, n = np.clip(amount, low, high)[:, None], np.maximum(here.sum(axis=0), 1)
             spread = (here * (near - (here * near).sum(axis=0) / n) ** 2).sum(axis=0)
             typical = float(np.median((spread / n)[periods & here.any(axis=0)]))
-            keep = periods & (here.sum(axis=0) >= FEWEST_UNITS / 2) & (spread > 0.02 * typical * n)
+            least = max(0.02 * typical, 1e-9 * np.var(near[units]))
+            keep = periods & (here.sum(axis=0) >= FEWEST_UNITS / 2) & (spread > least * n)
             if keep.sum() < FEWEST_PERIODS:
                 self.reason = (f"only {int(keep.sum())} periods with units of different amounts "
                                f"(need {FEWEST_PERIODS})")

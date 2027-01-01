@@ -109,6 +109,19 @@ def test_a_yes_no_amount_gives_the_gap_between_the_two_groups(rng):
     np.testing.assert_allclose(slope, gap, atol=1e-10)
 
 
+def test_a_period_in_which_everybody_has_the_same_amount_has_no_slope(rng):
+    """Its squares around the average leave a remainder of 1e-17, and that is no variation: where
+    most periods were like that, every remainder counted and the slope was noise over noise."""
+    t = np.repeat(np.arange(30.0), 20)
+    a = np.where(t < 12, rng.normal(size=t.size), 0.1)
+    shared = RowAmounts(t, a)
+    assert list(np.flatnonzero(shared.keep)) == list(range(12))
+    slope = shared.slopes(a + rng.normal(size=t.size)).slope
+    assert slope.size == 12 and np.abs(slope).max() < 5
+    shared = RowAmounts(t, np.where(t < 9, a, 0.1))
+    assert shared.reason == "only 9 periods with different amounts (need 10)"
+
+
 def test_a_giant_does_not_decide_alone(rng):
     t, y, a = people(rng)
     a = np.exp(a)
