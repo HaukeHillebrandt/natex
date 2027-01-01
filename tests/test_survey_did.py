@@ -1357,7 +1357,7 @@ def test_a_search_that_finds_nothing_says_so_and_shows_the_closest_case():
     kept = {}
     r = run_family(panel(effect=0.0)[["state", "year", "wage"]], "did", q=None, artifacts=kept)
     assert r.status == "null" and "no group's outcome left the path" in r.reason
-    assert r.key_numbers["n_pairs"] == 48  # 24 states, a jump or a change of slope
+    assert r.key_numbers["n_pairs"] == 72  # 24 states, a jump, a change of slope or a spell
     assert np.isfinite(r.key_numbers["effect"]) and len(kept["leads"]) == 1
 
 
@@ -1377,7 +1377,7 @@ def test_what_became_of_a_declared_treatment_is_said(moved, words):
     assert ("moved there before" in r.reason) == moved
 
 
-@pytest.mark.parametrize("seed", [234, 151, 55, 94])
+@pytest.mark.parametrize("seed", [234, 141, 55, 94])
 def test_a_state_that_moves_no_more_than_the_others_is_no_evidence(seed):
     """Capital stocks wander smoothly and apart. One state's turn can be sharp for its own
     history and still be of a size that many states show."""
