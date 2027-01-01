@@ -311,6 +311,20 @@ def _cannot_measure(monkeypatch, group):
     return runner
 
 
+@pytest.mark.parametrize("error, told", [
+    ("TooLittle", "nothing is left"),
+    ("ValueError", "computation failed: ValueError: nothing is left")])
+def test_too_few_rows_are_no_failed_computation(monkeypatch, error, told):
+    runner = importlib.import_module("natex.sweep.runner")
+    kind = getattr(importlib.import_module("natex.sweep.findings"), error, ValueError)
+
+    def broken(*args, **kwargs):
+        raise kind("nothing is left")
+
+    monkeypatch.setattr(runner, "examine", broken)
+    assert runner._work(("examine", None, None, (None, None))) == told
+
+
 def test_no_note_speaks_of_a_finding_that_is_not_there(monkeypatch):
     """Next to a town that jumps the others seem to fall. That is the same break from another side,
     but only if the report has it."""

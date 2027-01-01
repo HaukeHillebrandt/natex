@@ -162,6 +162,10 @@ ELSEWHERE, TURNING = 1 / 2, 1 / 5
 FLAT = 0.15  # a slope this small next to the change of slope is none
 
 
+class TooLittle(ValueError):
+    """What is left of the rows is not enough to tell what a test has found. No fault of ours."""
+
+
 @dataclass(frozen=True)
 class Check:
     name: str
@@ -1831,7 +1835,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     x, y, flag, c, panel = r.values, v.values, g.values, t.cutoff, table.periods(r.key)
     s = group_series(x, y, flag, split=borders(t, c), panel=panel, shared=2 * BESIDE)
     if s is None:
-        raise ValueError("too few rows of the group or of the others next to the break")
+        raise TooLittle("too few rows of the group or of the others next to the break")
     drift = t.df > 0
     gap = gap_effect(s, c, t.kind, rho=t.rho, drift=drift, own=True)
     reach = float(max(c - s.center[0], s.center[-1] - c))
@@ -2646,7 +2650,7 @@ def _policy(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         e = adoption_effect(*(x[known] for x in (ids, r.values, policy.values, v.values)), rng,
                             place=None if place is None else place[known], spells=True)
     if e.reason is not None:
-        raise ValueError(e.reason)
+        raise TooLittle(e.reason)
     end, n = e.trajectories["end"], e.n_treated + e.n_control
     often = len(e.stretches) > 0  # it comes and goes
     passing = end.size >= 0.2 * e.n_treated and (often or end.size >= 0.8 * (

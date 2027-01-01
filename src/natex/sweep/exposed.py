@@ -55,6 +55,7 @@ from natex.sweep.findings import (
     Effect,
     Finding,
     Told,
+    TooLittle,
     _answer,
     _average,
     _bends_most,
@@ -931,7 +932,7 @@ def examine_exposure(
     s = slopes_of(case.t, case.y, case.a, ids, split=c, places=[
         who for name, who in table.units.items() if name != v.source])
     if isinstance(s, str):
-        raise ValueError(s)
+        raise TooLittle(s)
     gap = _as_units_tell(case, s, case.effect(s, rho=t.rho, own=True))
     own, reach = gap.estimate, float(max(c - s.center[0], s.center[-1] - c))
     dose, th = dose_of(amount, a), thirds_of(case, s, amount, t.rho)

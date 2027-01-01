@@ -48,6 +48,7 @@ from natex.sweep.findings import (
     Check,
     Effect,
     Finding,
+    TooLittle,
     _against,
     _answer,
     _average,
@@ -128,7 +129,7 @@ def _seen(c: Course, r: Variable, t: Test, x: np.ndarray | None = None) -> _Seen
     """``x``: the times of the rows behind the course, where a period without any has no value."""
     s = spell_size(c, rho=0.0 if np.isnan(t.rho) else t.rho, cautious=True)
     if not np.isfinite(s.estimate):
-        raise ValueError("too few periods next to the spell")
+        raise TooLittle("too few periods next to the spell")
     widths = {m: spell_size(c, width=m * s.width).estimate for m in (0.5, 0.7, 1.4, 2.0)}
     ratio = np.array([_over(e, s.estimate) for e in widths.values()])
     ratio = ratio[np.isfinite(ratio)]
@@ -388,14 +389,14 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
     alone = ids is None
     s = group_series(x, y, flag, split=borders(t, first, end), panel=panel)
     if s is None:
-        raise ValueError("too few rows of the group or of the others next to the spell")
+        raise TooLittle("too few rows of the group or of the others next to the spell")
 
     def course(q: GroupSeries, a: float = first, z: float = end) -> Course:
         return Course(q.center, q.difference, q.weights, (q.start >= a) & (q.start < z),
                       q.noise[0] if alone and q.noise is not None else None)
 
     if not course(s).inside.any():
-        raise ValueError("no rows of the group, or none of the others, at that time")
+        raise TooLittle("no rows of the group, or none of the others, at that time")
     seen = _seen(course(s), r, t, x[flag == 1])
     n, inside = seen.size, (x >= first) & (x < end)
     gap = gap_effect(s, first, SPELL, rho=t.rho, end=end)
@@ -531,7 +532,7 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     seen = _seen(c, r, t)
     s = seen.size
     if not np.isfinite(s.estimate):
-        raise ValueError("too few periods next to the spell")
+        raise TooLittle("too few periods next to the spell")
     wide = np.diff(edges)
     wide = wide / wide[0] if edges[1] - edges[0] < 20 / 365 else np.ones(wide.size)  # of weeks
     z, what = arriving(r, edges, mine)

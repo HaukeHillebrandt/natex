@@ -33,6 +33,7 @@ from natex.sweep.findings import (
     Effect,
     Finding,
     PerUnit,
+    TooLittle,
     _answer,
     _average,
     _left_out,
@@ -319,7 +320,7 @@ def about_an_amount(table: ColumnTable, t: Test, r: Variable, rng: np.random.Gen
     if e is None:
         e = dose_effect(*(x[known] for x in (ids, r.values, amount.values, v.values)), rng)
     if e.reason is not None:
-        raise ValueError(e.reason)
+        raise TooLittle(e.reason)
     change, n = e.steps["last"], e.n_treated + e.n_control
     step = told_step(amount, change)
     larger = int((np.abs(e.placebo) >= abs(e.estimate) * (1 - 1e-9)).sum())

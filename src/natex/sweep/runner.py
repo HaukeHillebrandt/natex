@@ -139,6 +139,7 @@ from natex.sweep.findings import (
     SAME_NUMBER,
     SETTLED,
     Finding,
+    TooLittle,
     _where,
     after_search,
     called,
@@ -379,7 +380,8 @@ def _work(args):
                 return examine(_TABLE, item, rng, rule=more[0], treatment=more[1])
             return run_job(_TABLE, item, rng, replicas=more)
         except (ArithmeticError, ValueError, np.linalg.LinAlgError) as e:
-            why = f"computation failed: {type(e).__name__}: {e}"
+            why = str(e) if isinstance(e, TooLittle) else (
+                f"computation failed: {type(e).__name__}: {e}")
             return why if what == "examine" else failed_tests(item, why)
 
 

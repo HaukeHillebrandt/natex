@@ -14,6 +14,7 @@ from natex.sweep.findings import (
     Check,
     Effect,
     Finding,
+    TooLittle,
     _against,
     _answer,
     _average,
@@ -75,7 +76,7 @@ def tell_since(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     v, g, unit = table[t.target], table[t.group], table.panel.unit
     e = since_then(table, t, rng) if t.adoption is None else t.adoption
     if e.reason is not None:
-        raise ValueError(e.reason)
+        raise TooLittle(e.reason)
     n, rows = e.n_treated + e.n_control, table.rows_are
     larger = int((np.abs(e.placebo) >= abs(e.estimate) * (1 - 1e-9)).sum())
     before = e.path["gap"][e.path["event_time"] < 0]
