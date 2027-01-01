@@ -1,10 +1,9 @@
 # Method card: the exhaustive search (`natex sweep`)
 
-**Modules:** `natex.sweep` (`columns`, `derived`, `designs`, `breaks`, `again`, `season`, `did`,
-`subset`, `spells`, `spell_events`, `exposure`, `exposed`, `dose`, `amounts`, `corners`, `cuts`,
-`edges`, `lots`, `feasts`, `trial`, `local`, `per_unit`, `findings`, `spell_findings`, `refusals`,
-`runner`), figures in `natex.sweep.figures`, `corner_figures` and `spell_figures`, pages in
-`natex.sweep.report`.
+**Modules:** the package `natex.sweep`. `columns` reads a table, `designs` plans and runs the tests,
+`findings` checks and words what they find, `runner` puts it together, and `figures` and `report`
+show it. Every other file holds one design (`subset`, `exposure`, `dose`, `corners`, `spells`,
+`feasts`, `trial`, ...) or one question to a finding (`sides`, `labels`, `news`, `lots`, ...).
 **CLI:** `natex sweep TABLES... [--about TEXT] [--rows NAME] [--units NAME] [--ignore COL]
 [--outcome COL] [--group COL | "COL < VALUE"] [--at COL=VALUE=LABEL | COL=FIRST..LAST=LABEL]
 [--assigned COL]`.
@@ -45,8 +44,11 @@ is turned into one row per year, month, week or day first, and a note says so; w
 so is a table with one column per state. Where one column holds the numbers and another says what
 they are (`indicator`, `value`, as the World Bank, Eurostat and the WHO hand them out), every
 indicator gets a column of its own, which a note says too; one number for each region or product
-stays one outcome. Columns that cannot be used (free text, constants, row numbers) are listed with
-the reason. `designs.plan` then writes down every question:
+stays one outcome. Where several columns hold numbers and another one their units of measurement (a
+low, a middle and a high estimate in dollars, in tons or as a share), each is taken apart by unit:
+`estimate (tons)` is examined by itself, and no unit is a group that is compared with the others.
+The units of a hospital, whose numbers are alike, stay groups. Columns that cannot be used (free
+text, constants, row numbers) are listed with the reason. `designs.plan` then writes down every question:
 
 | Design | Question | Compared with |
 |---|---|---|
@@ -59,7 +61,7 @@ the reason. `designs.plan` then writes down every question:
 | `exposure` | Does y depend more, or less, on an amount from some date on: pay on the share of low wages in a county, the price of a flat on its size? | rows or units with less of the amount |
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while, once or more often? Three periods are enough. | units that never switch or switch later; if it comes and goes, also the same units without it |
 | `dose` | By how much does y move for every unit of an amount that units change in steps, each at its own date and by its own size: a minimum wage, a tax rate, a price, a speed limit? | units that had kept theirs until then |
-| `waves` | Did one group change more than the others between two periods? For tables with two periods, or with a column `treated × after`. | the change among the others |
+| `waves` | Did one group change more than the others between two periods? For tables with two periods (two years, two dates, before and after), or with a column `treated × after`. Of two groups, such as public and private, only the one that changed more is told. | the change among the others |
 | `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
 | `arrivals` | Does the number of new rows per period jump or bend, or is it different for a while, in total or for a group? | the time before |
 | `feast` | Does y, or the number of rows, change at Easter, in Ramadan, at Diwali or at the Chinese New Year? For dates that know the day, over three years or more. | the days before and after, and the same days of years in which the feast falls elsewhere |
@@ -249,8 +251,11 @@ by a coincidence that is missing: in a list of 1,000 events some share the same 
 city by chance, as people share birthdays. If ten pairs or more should and hardly any do, the rows
 are cells (at most five names, and more pairs where they were chosen from many columns). Their
 names are no outcomes then, and nobody counts the rows. Each firm in each city becomes a unit of a
-panel, and rows that are the total of the others ("All firms") are left out: a name says so, or the
-sum does in nine of ten cells. Where units join late, each is followed from then on: its own level
+panel. Here and in every other panel rows that are the total or the average of the others ("All
+firms") are left out, with a note: such a row moves whenever one of its parts does. The numbers
+decide. Two or three parts have to add up to the last digit in three of four cells, more parts
+within 1% in nine of ten. Where the name says it ("World", "All"), it is enough that the row is
+hardly ever smaller than a part, or that it lies between them. Where units join late, each is followed from then on: its own level
 is taken out by a two-way fit, so a small new city does not lower the average. In any panel, what
 never changes within a unit (the continent of a country) is no outcome over time.
 
@@ -260,7 +265,8 @@ orders of magnitude). At each the rows are compared with a smooth curve through 
 to it, and the p-value counts all values tried. A hump of the distribution looks like a wide
 pile, so without a named limit only piles of up to a fifth of a standard deviation count. Where
 one value holds most of the extra rows it is compared with the other values that are as round:
-people round their pay to thousands everywhere. In nine kinds of columns without a pile, 0 to 8
+people round their pay to thousands everywhere. Where more than half of all rows lie at a value,
+that is where the table is, and no pile. And nobody counts rows along a rank. In nine kinds of columns without a pile, 0 to 8
 of 100 had p ≤ .05 and 0 to 3 had p ≤ .01. When 30% of those who would earn up to 12% more
 than a limit of 40,000 stay just below it, p ≤ .05 in 99 of 100 columns with 3,000 rows and in
 32 of 100 with 800 rows; when they report exactly 40,000, in 100 and in 66. The test itself is
@@ -374,7 +380,12 @@ has to be paid for the search. They are tested as a family of their own:
   are the variable itself, not a rule. A name is no rule either: forty copies of one machine have
   one efficiency, and "machine = X" only says which rows lie there. Classes follow a rule all
   together (micro, small and large firms by size) or not at all. And along a measured variable a
-  rule goes up and down again at most: what comes, goes and comes again follows something else;
+  rule goes up and down again at most: what comes, goes and comes again follows something else.
+  Outside of a single series a rule is one limit, or two or three, with some 20 rows for each. If
+  there are more, no value may come back except on the way down of a benefit that rises and falls
+  once, or every stretch has 20 rows, as between two lockdowns. A new model comes out in all sizes
+  at once, so "maker = X" begins and ends at many dates, and none of them is a rule. And what rows in
+  any order would show in 1 of 1,000 tries is none either;
 - *rules of two columns*: a yes/no column that follows two others exactly. Every school may admit
   from a score of its own, or the limit is a column itself (`score` reaches `needed`). Two
   conditions may have to hold at once (65 or more and an income up to 20,000), or one of the two is
@@ -647,6 +658,7 @@ discoveries they would make the other designs less careful.
 | back when it goes back | where the amount went the other way the outcome did not. Open where hardly any unit went the other way | `dose` |
 | gone afterwards | half of the change or more is still there after the rule has ended, or once the amount is back where it was. For an amount it stays open where the units that went back cannot tell | `policy`, rules that end, `dose` |
 | back after each end | the same for a rule that applies more than once: after its ends, half of the change or more is still there, compared with the time before its first start. Open if no unit was seen at both times | `policy`, rules that come and go |
+| other tables | where several tables are searched at once, every strong or moderate finding is asked again at its place in the others that have the same columns and the same group. It fails if it is missing, or goes the other way, in as many tables as show it. Missing means: no answer of yes among at least as many rows, and the size found here outside of the interval. Decides on its own. A table that shares most of its rows with this one cannot confirm anything, but a longer copy in which the change is gone counts. In Python: `natex.sweep.sisters.ask_again(results, rng)` | all but `subset`, `corner`, `trial`, `feast` |
 
 *Strong*: at least four checks ran, all passed, at least one of them repeated the result (a
 placebo or held-out rows), none of the first two is open, and there is a comparison.
@@ -675,7 +687,9 @@ nor two periods: they are moderate at best. Some checks decide on their own. Alo
 variable a jump must be sharp, unless the cutoff was known from another column, because steep
 curves are far more common than jumps. A bend must be far larger than the change of the trend at
 other points on both sides, and its interval must exclude zero. A break along another variable
-must remain when the date is held fixed: above a price of 98,000 often only means "sold later".
+must remain when the date is held fixed, as a curve and as a step on the day that parts the rows on
+both sides of the value best: above a price of 98,000 often only means "sold later". A price index
+that passes 720 only once, in April 1978, tells nothing but that date, and the check says so.
 And a break in one group must be larger than the breaks of the other groups at the same date. More rows than before must not come with other notes or sources: who keeps a table in another way
 changes its rows first. A change along an amount must be larger than when the same amounts are shuffled among the rows or
 units, must be no wave, and must be more than one percentage (or one change of the odds) for all.

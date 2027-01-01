@@ -43,6 +43,7 @@ from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
 import pandas as pd
+from scipy.special import gammaln
 
 from natex.data.parse import dates_to_decimal_years, day_numbers, even_dates, name_words
 from natex.data.records import nobody_knows
@@ -96,6 +97,8 @@ REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 SMOOTH = 0.02  # p-value of "the gap to the others is a smooth curve" up to which it broke
 FEWEST_ROWS = 20  # of a unit whose rows are counted
 MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
+ROWS_A_STEP = 20  # that a rule has for each of its limits
+BY_LUCK = 0.001  # how often rows in any order may look like a rule
 AXIS = 10  # distinct values a variable needs before a break along it can be searched
 # complete rows, when not 20: two curves through a cloud, not a series
 ROWS_NEEDED = {"rd": 40, "within": 100}
@@ -261,6 +264,28 @@ def _steps(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
     return None if tied.any() or change.size > most else xs[change]
 
 
+def _by_luck(x: np.ndarray, y: np.ndarray) -> bool:
+    """Is y a step function of x as columns are that only go along with it, or not even that?
+
+    A rule is one limit, or two or three, with many rows for each. Answers that get better with the
+    number of examples also stand in some order: sorted by them the examples were 0, 1, 0, 5, 1 and
+    5. So where there are more limits no value comes back, except on the way down of a benefit that
+    rises and falls once; or every stretch is long, as between two lockdowns. And rows in any order
+    must hardly ever have as few steps: with R runs of L values there are at most
+    L (L - 1)^(R - 1) n^(R - L) of the n! / (n1! n2! ...) orders.
+    """
+    y = y[np.lexsort((y, x))]
+    first = np.r_[0, np.flatnonzero(y[1:] != y[:-1]) + 1]
+    way, steps = np.diff(np.sign(np.diff(y[first]))), first.size - 1
+    if y.size < ROWS_A_STEP * steps or steps > 3 and np.count_nonzero(way) > 1 and (
+            np.diff(np.r_[first, y.size]).min() < ROWS_A_STEP):
+        return True
+    size = np.unique(y, return_counts=True)[1]
+    log = np.log(size.size) + steps * np.log(max(size.size - 1, 1)) + (
+        first.size - size.size) * np.log(y.size) - gammaln(y.size + 1) + gammaln(size + 1).sum()
+    return bool(log > np.log(BY_LUCK))
+
+
 def _names_a_value(x: np.ndarray, y: np.ndarray, distinct: int) -> bool:
     """Is y 1 (or 0) in rows that share one value of x, or two, and hardly anywhere else?
 
@@ -416,6 +441,8 @@ def relations(table: ColumnTable) -> Relations:
                     continue  # where the schools of district 82010 lie is no rule
                 if a.kind == "numeric" and steps.size > 2 * (levels - 1):
                     continue  # a rule goes up and down again at most, and not back and forth
+                if a.key != table.series and _by_luck(x, y):
+                    continue
                 if a.kind == "numeric" and b.kind == "binary" and (
                         _names_a_value(x, y, _distinct(a))):
                     rel.same.add((a.key, b.key))
@@ -670,8 +697,17 @@ def _waves(table: ColumnTable, rel: Relations) -> list[tuple[Variable, Variable]
     return list({(a.key, g.key): (a, g) for a, g in out}.values())
 
 
+def _the_other(table: ColumnTable, g: Variable) -> Variable | None:
+    """The second of two values of a column, as "private" next to "public"."""
+    rest = [v for v in table.of_kind("binary")
+            if v.source == g.source and v.key != g.key and v.transform == g.transform == "level"]
+    return rest[0] if len(rest) == 1 and np.array_equal(
+        rest[0].values, 1 - g.values, equal_nan=True) else None
+
+
 # the same question along a measured variable and along time
 ON_A_MAP = {"lat", "latitude", "lon", "lng", "longitude", "easting", "northing"}  # towns pile up
+A_RANK = {"rank", "ranks", "ranking"}  # everybody has a place: who is missing says how rows were chosen
 TWIN = {"rd": "its", "its": "rd", "density": "arrivals", "arrivals": "density", "within": "did",
         "did": "within"}
 
@@ -800,14 +836,19 @@ def plan(
                          and (targets is not None or v.outcome and not _tells_time(v)))
             if keys and (wanted is None or "trial" in wanted):
                 jobs.append(Job("trial", arms.on.key, keys, unit=arms.whole))
+        halves: set[str] = set()  # public against private is private against public
         for late, g in _waves(table, rel):
+            if groups is None and g.key in halves:
+                continue
+            if (other := _the_other(table, g)) is not None:
+                halves.add(other.key)
             if groups is None or g in flags:
                 keys = tuple(v.key for v in goal if v.key not in declared
                              and (targets is not None or v.outcome and not _tells_time(v))
                              and v.source not in (late.source, g.source)
                              and not rel.linked(v.key, g.key))
                 if keys and (wanted is None or "waves" in wanted):
-                    jobs.append(Job("waves", late.key, keys, group=g.key))
+                    jobs.append(Job("waves", late.key, keys, group=g.key, named=groups is not None))
     for r in (*axes, *short):
         timed = r.kind == "time"
         named = set() if groups is None else {v.key for v in flags}
@@ -841,7 +882,7 @@ def plan(
             if one_series or table.cells or targets is not None and wanted is None:
                 pass
             elif not timed:
-                if wanted is not None or not name_words(r.source) & ON_A_MAP:
+                if wanted is not None or not name_words(r.source) & (ON_A_MAP | A_RANK):
                     add("density", r, [ROWS])
             else:
                 add("arrivals", r, [ROWS, *(f"{ROWS}: {g.key}" for g in _apart_from(rel, r, [
@@ -1607,8 +1648,10 @@ def _pile_test(table, job, rng, replicas) -> Test:
     x = values_once(table, r.key)
     e = find_pile(x, rng, replicas=min(replicas, 199)) if job.at is None else excess_mass(
         x, natural(r, job.at), rng, replicas=replicas)
-    if e.reason is not None:
-        return _record(job, ROWS, untestable("pile", e.reason, x.size))
+    why = "more than half of the rows lie there: that is where the table is, and no pile" if (
+        e.rows > 0.5 * e.n) else e.reason
+    if why is not None:
+        return _record(job, ROWS, untestable("pile", why, x.size))
     below, above = x[x < e.threshold], x[x >= e.threshold]
     place = e.place[0], max(e.place[1], e.threshold)
     if r.transform == "log10":
@@ -1628,8 +1671,11 @@ def _waves_test(table, job, key) -> Test:
         return failed_tests(replace(job, targets=(key,)), "there is nobody to compare with")[0]
     e = two_periods(table[key].values, late.values, group.values, table.pairs,
                     table.made_of(group, late))
-    nan = float("nan")
-    return Test("waves", job.running, key, "jump", job.group, None, 1.0, (0.0, 1.0), (0.0, 1.0),
+    nan, other = float("nan"), None if job.named else _the_other(table, group)
+    rest, own = np.abs(e.means[:, 1] - e.means[:, 0])
+    if other is not None and rest > own:  # the answer is the same, and is told for who changed
+        group = other
+    return Test("waves", job.running, key, "jump", group.key, None, 1.0, (0.0, 1.0), (0.0, 1.0),
                 nan, e.p_value, e.p_value, nan, 0, int(e.counts.sum()), int(e.counts[:, 0].sum()),
                 int(e.counts[:, 1].sum()), job.label, e.reason, rows=int(e.counts.sum()))
 

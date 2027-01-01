@@ -36,6 +36,7 @@ import numpy as np
 from natex.data.parse import decimal_year_to_date, name_parts, name_words, tells_age
 from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
 from natex.sweep.breaks import SHARP, bin_series
+from natex.sweep.by_date import dates_of, turning_day
 from natex.sweep.columns import ColumnTable, Variable, steps_at
 from natex.sweep.comparable import nobody_else
 from natex.sweep.corners import Made
@@ -113,7 +114,7 @@ NONE = "none"  # what is printed in place of a grade when the answer is no
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
 SEARCHED, RULE, SIZE = "clear after the search", "known rule", "clear size"
 KEPT, FILLED = "table kept alike", "the world, not the table"
-SAME_NUMBER = "same number of rows"
+SAME_NUMBER, SISTERS = "same number of rows", "other tables"
 CALM, ONE_GROUP, MIX, POSSIBLE = ("others stay calm", "no single group", "mix of rows",
                                   "possible levels")
 LISTED = "who is listed"  # see :mod:`natex.sweep.listed`
@@ -946,8 +947,9 @@ CURVED = ("nothing in this table says why the trend should change at this value,
 
 
 def refuted(f: Finding) -> bool:
-    """Did a check that decides on its own speak against it?"""
-    return any(c.decisive and c.passed is False for c in f.checks)
+    """Did a check that decides on its own speak against it? What is missing in another table is no
+    such case: the page says where."""
+    return any(c.decisive and c.passed is False and c.name != SISTERS for c in f.checks)
 
 
 def _by_definition(v: Variable, x: np.ndarray, c: float, h: float) -> list[Check]:
@@ -1384,10 +1386,20 @@ def _along(
         for a in table.of_kind("binary"):  # surveys of two years: the year is a yes/no column
             if a.source not in own and name_words(a.source) & {"year", "yr", "wave", "month"}:
                 kept[a.key] = _over(with_categories(x, y, c, t.kind, h, a.values), raw)
+        once = ""
+        for a in dates_of(axes):  # the calendar takes a step as well where x passes c
+            seen = near & np.isfinite(a.values)
+            day, alike = turning_day(a.values[seen], x[seen] >= c)
+            if alike:
+                once = once or (f"{r.key} passes {cut_words(r, t)} only once, in {a.show(day)}: "
+                                "this is a date in other words")
+            step = with_categories(np.where(seen, x, np.nan), y, c, t.kind, h, a.values >= day)
+            kept[a.key] = np.fmin(kept.get(a.key, np.nan), _over(step, raw))
         check, worst = _others("other variables", kept, "other variables")
         # nothing that happens at a cutoff changes the date. And two series that both drift are
         # related at any value: only what remains when the calendar is held fixed is more
-        dated = worst is not None and table[worst].kind in ("time", "binary")
+        dated = bool(once) or worst is not None and table[worst].kind in ("time", "binary")
+        check = replace(check, passed=False, detail=once) if once else check
         checks.append(replace(check, decisive=dated or table.series is not None))
     checks.append(replace(_size(fit.ci), decisive=t.kind == "kink"))
     if t.kind == "jump" and not alone:
@@ -2121,10 +2133,15 @@ def _is_time(table: ColumnTable, late: Variable) -> bool:
         late.key != late.source or bool(named) or table.pairs is None)
 
 
+_DAY = re.compile(r"(\d\d? )?[A-Z][a-z]{2} \d{4}")  # Nov 1992, 15 Nov 1992
+
+
 def _later(late: Variable, timed: bool = True) -> str:
-    """The second of two periods in words: "in 1981", "in wave 2", "afterwards". Of two settings:
+    """The second of two periods in words: "in 1981", "in Nov 1992", "afterwards". Of two settings:
     "where examples = yes". Of what may be either: "afterwards (after = yes)"."""
     level = late.key.partition(" = ")[2]
+    if timed and _DAY.fullmatch(level):
+        return f"{'on' if level[0].isdigit() else 'in'} {level}"
     if timed and level[:1].isdigit():
         year = name_words(late.source) & {"year", "yr"}
         return f"in {level}" if year else f"in {late.source} {level}"
@@ -2154,6 +2171,18 @@ def _held_fixed(y, a, on, known, alike: list[Variable]) -> Check:
     return _verdict("other variables", ratio, ratio > 0.4,
                     f"remains when {k} other variables are held fixed",
                     f"mostly gone when {k} other variables are held fixed", "")
+
+
+def _who_moved(means: np.ndarray, jump: str, there: str) -> str:
+    """The headline for two groups, before and after. A group that stays as it was, or moves the
+    other way, has no drop because the others rise."""
+    rest, own = means[:, 1] - means[:, 0]
+    if not np.isfinite(own - rest) or own * (own - rest) >= 0.25 * (own - rest) ** 2:
+        return f"A {jump} {there}, compared with the others"
+    others = "rise" if rest > 0 else "drop"
+    if own * rest >= 0.25 * (own - rest) ** 2:
+        return f"A smaller {others} {there} than for the others"
+    return f"No {others} {there}, unlike for the others"
 
 
 def _waves(table: ColumnTable, t: Test) -> Finding:
@@ -2198,10 +2227,10 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
     eff = Effect(e.estimate, e.se, e.ci, float(m[1, 1] - e.estimate), float(m[1, 1]))
     told, when = _told(v, eff), _later(late, timed)
     seen = f"{capitalized(when)}, {_average(v, rows_are)} for {g.key} is {told.right}"
-    there = f"in {_the(v, rows_are)} for {who(g)} {when}, compared with the others"
+    there = f"in {_the(v, rows_are)} for {who(g)} {when}"
     return Finding(
         t, eff, checks, grade_of(checks, comparison=False),
-        _title(t, f"A {_jump(eff, told)} {there}", f"jump {there}"),
+        _title(t, _who_moved(m, _jump(eff, told), there), f"jump {there}, compared with the others"),
         _answer(t, eff, told, f"{seen} instead of {told.the_left} that the change among the "
                 f"others implies{told.both}.",
                 f"{seen}, and the change among the others implies {told.left}", "jump"),

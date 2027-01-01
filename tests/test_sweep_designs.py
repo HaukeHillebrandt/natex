@@ -435,6 +435,70 @@ def test_a_rare_event_is_no_rule(events):
     assert set(relations(build_table(df)).rules) == {("income", "died")}
 
 
+def _leaderboard(seed: int, days: int = 40) -> pd.DataFrame:
+    """Results of models. A new model comes out in several sizes on one day; that of Ash did so on
+    three days, with six sizes each."""
+    g = np.random.default_rng(seed)
+    sizes = g.integers(1, 4, days)
+    ours = g.choice(np.arange(4, days - 4), 3, replace=False)
+    sizes[ours] = 6
+    when = pd.Timestamp("2022-01-01") + pd.to_timedelta(np.sort(g.choice(900, days, False)), "D")
+    maker = np.array([f"maker {k}" for k in range(days)], dtype=object)
+    maker[ours] = "Ash"
+    n = int(sizes.sum())
+    return pd.DataFrame({"release_date": np.repeat(when, sizes), "maker": np.repeat(maker, sizes),
+                         "accuracy": g.normal(0.5, 0.1, n).round(3), "speed": g.normal(30, 5, n).round(1)})
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_what_only_goes_along_with_time_is_no_rule(seed):
+    """"Organization = Meta AI" switched at five release dates, since a model comes out with all of
+    its sizes at once. Everything else was then tested at each of them, as at a known date."""
+    assert relations(build_table(_leaderboard(seed))).rules == {}
+
+
+def test_two_lockdowns_are_a_rule_of_the_calendar():
+    """Four limits, with many rows on every step."""
+    g = np.random.default_rng(0)
+    day = np.sort(g.integers(0, 1400, 3000))
+    closed = ((day >= 400) & (day < 480)) | ((day >= 700) & (day < 820))
+    df = pd.DataFrame({"admitted": pd.Timestamp("2019-01-01") + pd.to_timedelta(day, "D"),
+                       "lockdown": closed.astype(int), "stay": g.normal(5, 1, 3000).round(1)})
+    rules = relations(build_table(df)).rules
+    assert [len(rules[k]) for k in rules if k[1] == "lockdown"] == [4]
+
+
+@pytest.mark.parametrize("rows, top, rule", [(60, 6, True), (60, 1, False), (30, 2, False),
+                                             (1000, 2, True)])
+def test_a_limit_that_any_order_of_the_rows_may_show_is_none(rows, top, rule):
+    """The one person with the highest income is ill. One in sixty would be by luck."""
+    g = np.random.default_rng(1)
+    income = np.sort(g.lognormal(10, 0.6, rows)).round(0)
+    df = pd.DataFrame({"income": income, "grant": (np.arange(rows) >= rows - top).astype(int),
+                       "age": g.integers(20, 60, rows)})
+    table = build_table(df, min_level_rows=1)
+    assert (("income", "grant") in relations(table).rules) == rule
+
+
+def test_nobody_counts_rows_along_a_rank():
+    """"The number of rows jumps at Rank = 233": it says which ranks somebody wrote down."""
+    g = np.random.default_rng(3)
+    df = pd.DataFrame({"Rank": np.sort(g.choice(np.arange(1, 600), 300, replace=False)),
+                       "score": g.normal(50, 9, 300).round(1)})
+    assert {j.running for j in plan(build_table(df)) if j.design == "density"} == {"score"}
+
+
+@pytest.mark.parametrize("bulk, pile", [(170, False), (60, True)])
+def test_half_of_a_table_is_no_pile(bulk, pile):
+    """Most answers are right about as often, and a rule begins there. That is where the table is."""
+    g = np.random.default_rng(3)
+    df = pd.DataFrame({"score": np.round(np.r_[g.normal(50, 1, bulk), g.uniform(20, 80, 130)], 1)})
+    job = Job("density", "score", ("number of rows",), at=50.0, label="a grant")
+    t = run_job(build_table(df), job, np.random.default_rng(0), replicas=99)[-1]
+    assert t.kind == "pile" and t.clear == pile
+    assert pile or "more than half of the rows" in t.reason
+
+
 @pytest.mark.parametrize("pieces, rule", [
     ((0, 1), True), ((0, 1, 0), True), ((0, 1, 0, 1), False), ((0, 1, 0, 1, 0), False),
     ((0, 10, 20, 10, 0), True), ((0, 1, 0, 1, 0, 10), False)])
