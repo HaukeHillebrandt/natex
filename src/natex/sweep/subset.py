@@ -19,11 +19,16 @@ of z within the set and within the rest where that is larger than usual.
 Null distribution: the shocks of this panel (what is left of a period's values once the last ones
 are known) in random order, every period as a whole and exactly once. Units that share good and bad
 years still do, and shocks fade as fast as they do in the data; the shock that may be the break is
-left out. A unit with a large step looks as if every shock stayed with it. How long they do is
-measured without the step where a step describes the unit better (``_levelled``), or the largest
-steps would be the hardest to see. Where nothing carries over from one period to the next this is a
-permutation test. A second look lets every unit keep its whole course from a random date on: units
-that change now and then, each at its own date, are no group either.
+left out. Where nothing carries over from one period to the next this is a permutation test. A
+second look lets every unit keep its whole course from a random date on: units that change now and
+then, each at its own date, are no group either.
+
+A unit with a large step looks as if every shock stayed with it, and then its step would be
+nothing unusual: the largest ones would be the hardest to see. So the first look, which only says
+where something may have changed, measures how long shocks stay without the steps of all units
+(``_levelled``). A unit that wanders has such steps as well. The p-value therefore leaves out only
+those of the units in question, at the date in question, and only where a step describes the unit
+better than wandering does.
 """
 
 from __future__ import annotations
@@ -45,7 +50,7 @@ MOST_CELLS = 4_000_000  # numbers in memory at once
 WIDTHS = (3, 6, 12, 24)
 MARGIN = 4.0  # what one period leaves for the next is rounded up by this / number of periods
 UPPER = 1.0  # standard errors added to it for a single unit, which stands out by chance if it wanders
-STEP = 3.0  # a step counts as so many numbers (its size, its date) in comparison with wandering
+STEP = 4.0  # a step counts as so many numbers (its size, its date) next to a unit that wanders
 FIRST_LOOK = 99  # replicas before it is clear that nothing is there
 SAME_DATE = 0.1  # p-value of "each unit changed at its own date" up to which it is a group
 
@@ -185,10 +190,11 @@ def _looks(value: np.ndarray, weight: np.ndarray, typical: list[np.ndarray] | No
 
 
 def _capped(z: np.ndarray) -> np.ndarray:
-    """What is far beyond the usual hardly counts for more, but it still does: were all large
-    changes the same, the first of many dates near a break would be as good as its own."""
+    """What is far beyond the usual counts for hardly more, or units that wander would decide. But
+    the order stays: were all large changes the same, the first of many dates near a break would
+    be as good as its own."""
     beyond = np.maximum(np.abs(z) - CAP, 0.0)
-    return np.where(beyond > 0, np.sign(z) * (CAP + np.log1p(beyond)), z)
+    return np.where(beyond > 0, np.sign(z) * (CAP + np.log1p(beyond) / 10), z)
 
 
 def _sets(z: np.ndarray) -> np.ndarray:
@@ -244,35 +250,42 @@ def _carried_over(y: np.ndarray, both: np.ndarray, upper: float = 0.0) -> np.nda
     return np.minimum(r * (1 + MARGIN / (n + 1)), 0.999)[:, None]
 
 
-def _shocks(value: np.ndarray, upper: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+def _shocks(value: np.ndarray, upper: float = 0.0, r: np.ndarray | None = None
+            ) -> tuple[np.ndarray, np.ndarray]:
     """(what is left of every value once the last one is known, how much of a value is left in the
-    next one)"""
+    next one: ``r``, measured here if it is not given)"""
     y = _cells(value)
     y = y - _mean(y)
     size = np.sqrt(_mean(y**2))
     both = np.isfinite(y[:, 1:]) & np.isfinite(y[:, :-1])
-    r = _carried_over(y / np.where(size > 0, size, 1.0), both, upper)
+    r = _carried_over(y / np.where(size > 0, size, 1.0), both, upper) if r is None else r
     first = np.sqrt(1 - r**2) * y[:, :1]
     return np.c_[first, np.where(both, y[:, 1:] - r * y[:, :-1], np.nan)], r
 
 
-def _levelled(value: np.ndarray, who: np.ndarray, c: int) -> np.ndarray:
-    """The panel without the steps of these units at period c, each where a step describes the unit
-    better than that it wanders (BIC)."""
-    y = _cells(value[who]) if who.size == value.shape[0] else _cells(value)[who]
+def _levelled(value: np.ndarray, who: np.ndarray, dates: np.ndarray) -> np.ndarray:
+    """The panel without the clearest step of each of these units at one of the ``dates``, where a
+    step describes the unit better than that it wanders (BIC)."""
+    y = _cells(value)[who]
     both = np.isfinite(y[:, 1:]) & np.isfinite(y[:, :-1])
     n = np.maximum(both.sum(axis=1), 1)
 
     def misfit(e: np.ndarray) -> np.ndarray:
         now, last = (np.where(both, v, 0.0) for v in (e[:, 1:], e[:, :-1]))
         r = np.clip(_over((now * last).sum(axis=1), (last**2).sum(axis=1)), 0.0, 1.0)[:, None]
-        return n * np.log(np.maximum(((now - np.nan_to_num(r) * last) ** 2).sum(axis=1) / n, 1e-300))
+        rest = ((now - np.nan_to_num(r) * last) ** 2).sum(axis=1) / n
+        return n * np.log(np.maximum(rest, 1e-300))
 
-    before, after = _mean(y[:, :c]), _mean(y[:, c:])
-    step = np.concatenate([y[:, :c] - before, y[:, c:] - after], axis=1)
-    better = misfit(y - _mean(y)) - misfit(step) > STEP * np.log(n)
+    most, place, size = STEP * np.log(n), np.zeros(who.size, dtype=int), np.zeros(who.size)
+    flat = misfit(y - _mean(y))
+    for c in dates:
+        before, after = _mean(y[:, :c]), _mean(y[:, c:])
+        gain = flat - misfit(np.c_[y[:, :c] - before, y[:, c:] - after])
+        better = gain > most
+        most, place = np.where(better, gain, most), np.where(better, c, place)
+        size = np.where(better, (after - before)[:, 0], size)
     out = value.copy()
-    out[who[better], c:] -= (after - before)[better]
+    out[who] -= size[:, None] * (np.arange(y.shape[1]) >= place[:, None])
     return out
 
 
@@ -389,7 +402,9 @@ def subset_break(
             np.nanmax(np.abs(np.diff(_cells(value), axis=1)), axis=1)) == 0:
         return _nothing("most units never change", n)
 
-    widths = _widths(start.size)
+    widths, dates, even = _widths(start.size), _dates(start.size, EDGE), value
+    for _ in range(2):  # up, and down again
+        even = _levelled(even, np.arange(use.size), dates)
 
     def clearest(tops: Callable, upper: float = 0.0) -> tuple:
         """(p-value, units, date, score, changes, usual tops) of the clearest set or unit"""
@@ -404,12 +419,20 @@ def subset_break(
                 who, score = _best_set(z[:, at], sign[at]), score[at]
             return who, int(_dates(start.size, widths[best])[at]), float(score)
 
-        # what may have changed, by a first guess of what is usual; then without those shocks
-        shocks, r = _shocks(value, upper)
-        _, best, looks, _ = _by_chance(value, weight, shocks, r, tops, rng, FIRST_LOOK)
-        who, c, _ = place(looks, best)
-        shocks, r = _shocks(_levelled(value, who, c), upper)
-        shocks[who, c] = np.nan
+        # what may have changed, and what is usual without those shocks
+        plain = _shocks(value, upper)[1]
+        left, odd = value, []
+        for r in (plain, _shocks(even, upper)[1]):
+            _, best, looks, _ = _by_chance(
+                value, weight, _shocks(value, r=r)[0], r, tops, rng, FIRST_LOOK)
+            who, c, _ = place(looks, best)
+            odd.append((who, c))
+            left = _levelled(left, who, dates[np.abs(dates - c) <= 2])
+        # without its step a unit is still no steadier than most of the others are
+        r = np.maximum(_shocks(left, upper)[1], np.minimum(plain, np.median(plain)))
+        shocks = _shocks(left, r=r)[0]
+        for who, c in odd:
+            shocks[who, c] = np.nan
         p, best, looks, level = _by_chance(value, weight, shocks, r, tops, rng, replicas)
         return p, *place(looks, best), looks, level
 

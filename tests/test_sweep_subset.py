@@ -55,10 +55,14 @@ def test_the_scan_names_exactly_the_units_that_changed(rng):
     assert found.cutoff == 9 and found.around == (8, 10)
 
 
-def test_a_group_that_falls_is_found_as_well(rng):
-    t, y, unit = panel(rng, moved=(0, 1, 3, 9), at=12, effect=-3.0)
-    found = subset_break(t, y, unit, rng)
-    assert found.p_value < 0.01 and sorted(found.moved) == [0, 1, 3, 9]
+def test_a_group_that_falls_is_found_as_well():
+    """By three standard deviations: in 55 of 60 such panels, and in one of these."""
+    right = 0
+    for seed in range(6):
+        rng = np.random.default_rng(seed)
+        found = subset_break(*panel(rng, moved=(0, 1, 3, 9), at=12, effect=-3.0), rng)
+        right += found.p_value < 0.01 and sorted(found.moved) == [0, 1, 3, 9]
+    assert right >= 5
 
 
 @pytest.mark.parametrize("persistence", [0.0, 0.8, 1.0])

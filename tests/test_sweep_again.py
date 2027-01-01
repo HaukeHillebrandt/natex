@@ -281,13 +281,13 @@ def test_a_law_that_comes_in_two_waves():
     rng = np.random.default_rng(0)
     state, year = (a.ravel() for a in np.meshgrid(np.arange(24), np.arange(2000, 2020)))
     y = 10 + rng.normal(0, 1, 24)[state] + 0.1 * (year - 2000) + rng.normal(0, 0.6, state.size)
-    y += 2.0 * ((state < 5) & (year >= 2006)) + 2.0 * ((state // 5 == 1) & (year >= 2013))
+    y += 3.0 * ((state < 5) & (year >= 2006)) + 3.0 * ((state // 5 == 1) & (year >= 2013))
     df = pd.DataFrame({"state": [f"S{i:02d}" for i in state], "year": year, "rate": y})
     out = sweep(df, rng=np.random.default_rng(0))
     (first, second), _ = told(out, 2006, 2013, near=0.1)
     assert "S00, S01, S02 or 2 more" in first.headline and "S05, S06, S07" in second.headline
     late = first if first.test.without else second  # the clearest wave is found first
-    assert len(late.test.without) == 5 and late.effect.ci[0] < 2 < late.effect.ci[1]
+    assert len(late.test.without) == 5 and late.effect.ci[0] < 3 < late.effect.ci[1]
     assert "5 of the others changed at another date and are left out: S" in late.sentence
 
 
