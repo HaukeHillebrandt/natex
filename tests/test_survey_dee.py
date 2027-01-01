@@ -54,7 +54,7 @@ def _given(df, cutoffs=(0.2,), also=(), running=None, p_values=None, outcome="in
                   for o, p in (p_values or {}).items()],
         boundary=SimpleNamespace(
             position=np.where((x >= low) & (x < high), x, np.nan), cutoff=c, interval=(c, c),
-            running=(Variable("score", "score", "numeric", x),)),
+            running=(Variable("score", "score", "numeric", x),), p_corrected=0.0),
     ) for low, c, high in zip(
         (-np.inf, *cutoffs[:-1]), cutoffs, (*cutoffs[1:], np.inf), strict=True)]
     return {"rdd": {"designs": designs, "ds": Dataset(df, DatasetSpec(
@@ -456,7 +456,7 @@ def test_a_rule_in_two_columns_is_followed_along_its_whole_line():
     design.boundary = SimpleNamespace(
         position=np.where(away <= np.sort(away)[500], across, np.nan), cutoff=0.0, interval=(0, 0),
         running=[Variable(c, c, "numeric", df[c].to_numpy()) for c in ("score", "distance")],
-        normal=np.full(2, 0.5**0.5), center=point, scale=np.ones(2))
+        normal=np.full(2, 0.5**0.5), center=point, scale=np.ones(2), p_corrected=0.0)
     r, _ = _run(df, given, treatment="grant", outcomes=["income"])
     k = r.key_numbers
     assert r.status == "design" and "places along score + distance = 0.3" in r.reason, r.reason
@@ -570,7 +570,7 @@ def _at(design, df, column, cutoff):
     """The same design for a cutoff in another column."""
     x = df[column].to_numpy(dtype=float)
     boundary = SimpleNamespace(position=x, cutoff=cutoff, interval=(cutoff, cutoff),
-                               running=(Variable(column, column, "numeric", x),))
+                               running=(Variable(column, column, "numeric", x),), p_corrected=0.0)
     return SimpleNamespace(**{**vars(design), "running": [column], "boundary": boundary,
                               "where": f"{column} = {cutoff:g}"})
 

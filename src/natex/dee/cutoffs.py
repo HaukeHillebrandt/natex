@@ -48,6 +48,7 @@ from natex.validate.placebo import hc1_ols, perfect_split
 from natex.words import format_number
 
 USABLE = ("credible", "design")  # what the search calls a cutoff without an objection
+CERTAIN = 0.001  # p-value, corrected for the whole search, up to which a cutoff is hardly chance
 MOST_ROWS = 20_000  # the places use the 3,200 rows nearest to a cutoff
 MOST_GAPS = 0.1  # share of the rows that a further cutoff may cost
 MOST_ALIKE = 0.9  # correlation of two axes; from 0.97 on, the effects at both went wrong by 0.4
@@ -296,7 +297,7 @@ def pool(
     frame: pd.DataFrame, designs: list[Design], *, others: Iterable[str], outcomes: list[str],
     ignored: Iterable[str] = (), unit: str | None = None, rng: np.random.Generator,
 ) -> Pool:
-    """Every usable cutoff of the best design's treatment, the best first, with its rows.
+    """Every clear cutoff of the best design's treatment, the best first, with its rows.
 
     ``others`` are running variables that the treatment leaves alone. With a single axis the
     places are told apart by the one of them that says most about who is treated; cutoffs in
@@ -307,8 +308,9 @@ def pool(
     t = numbers(frame, treatment)
     usable = [d for d in designs if d.treatment == treatment and d.status in USABLE]
     usable, repeats = _by_column(usable or designs[:1], t)
+    usable, doubtful = _certain(usable)
     cuts, not_used = _together(usable, t)
-    not_used |= repeats
+    not_used |= doubtful | repeats
     blind = frame.drop(columns=outcomes)
     if len({_key(d) for d in cuts}) > 1:
         cuts, coarse = _at_one_level(cuts, blind, unit, t, rng)
@@ -442,6 +444,22 @@ def _axis(d: Design) -> _Axis:
     if len(b.running) == 1:
         return _Axis(d.running[0], b.running[0].values, b.running[0].show)
     return _Axis(_short(d), _across(d)[0])
+
+
+def _certain(designs: list[Design]) -> tuple[list[Design], dict[str, str]]:
+    """The cutoffs that are hardly chance, with those in the same columns, and why not the others.
+
+    The search lets one in twenty of the places that it names be chance. The treatment seems to
+    jump there because those who get it anyway happen to lie on one side. So the effect looks like
+    the plain comparison, and the average is pulled back to what it should correct. But a rule
+    often has several steps along one column. If all may be chance, the best is taken.
+    """
+    clear = {_key(d) for d in [
+        d for d in designs if d.boundary.p_corrected <= CERTAIN] or designs[:1]}
+    return [d for d in designs if _key(d) in clear], {d.where: (
+        f"it is only just clear (p = {d.boundary.p_corrected:.2g}), and at a cutoff that is there "
+        "by chance the plain difference would pass for the effect")
+        for d in designs if _key(d) not in clear}
 
 
 def _by_column(designs: list[Design], t: np.ndarray) -> tuple[list[Design], dict[str, str]]:
