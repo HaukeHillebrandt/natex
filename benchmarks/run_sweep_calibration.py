@@ -4,8 +4,8 @@
 Every world below makes a small table of the kind people have: a survey, dated
 records, a panel, monthly series, a field that grows exponentially. Five worlds
 contain curves, trends, groups, autocorrelation and missing values, but no break:
-every finding there is a false alarm. Eight more contain one planted break that the
-sweep has to find without being told anything.
+every finding there is a false alarm. Ten more contain one planted break that the
+sweep has to find without being told anything; two of them end again.
 
 The unit is the TABLE, because that is what a user runs: the share of break-free
 tables with at least one reported finding, and the share of tables in which the
@@ -201,6 +201,22 @@ def _holiday(rng):
     return df[~(week & (df["kind"] == "B") & (rng.random(len(df)) < 0.85))].reset_index(drop=True)
 
 
+def _larger_for_a_while(rng):
+    df = _records(rng)
+    df.loc[df["day"].between("2017-04-01", "2017-06-30"), "size"] *= 1.6
+    return df
+
+
+def _rush(rng):
+    """Before a deadline twice as many sales as usual come on top of the others, in one month."""
+    df, more = _records(rng), _records(rng, 3000)
+    more = more[more["day"].dt.year == 2017]
+    more = more.iloc[rng.permutation(len(more))[:rng.poisson(2 * len(df) / 108)]]
+    april = pd.Timestamp("2017-04-01") + pd.to_timedelta(rng.integers(0, 30, len(more)), unit="D")
+    return pd.concat([df, more.assign(day=april)]).sort_values(
+        "day", kind="stable", ignore_index=True)
+
+
 def _tax_notch(rng):
     df = _survey(rng, 2500)
     x = df["income"].to_numpy(float)
@@ -214,6 +230,12 @@ def _at_date(target: str, design: str):
         return (f.test.design in design and target in f.test.target
                 and abs(cutoff - 2017.247) <= 2 / 12)  # dates are decimal years
     return hit
+
+
+def _until(target: str, design: str, end: float):
+    """The same for a change that ended again, by its shape and both of its ends."""
+    began = _at_date(target, design)
+    return lambda f, c: f.test.kind == "spell" and began(f, c) and abs(f.test.end - end) <= 2 / 12
 
 
 WORLDS = {
@@ -245,11 +267,15 @@ WORLDS = {
     "moving holiday": World(
         _holiday, "4,000 dated sales, one of three kinds stops at the Chinese New Year",
         lambda f, c: f.test.label == "Chinese New Year" and f.test.target.endswith("kind = B")),
+    "for a while": World(_larger_for_a_while, "sizes are 60% larger (0.9 SD) for three months",
+                         _until("size", "its did", 2017.496)),
+    "rush": World(_rush, "three times as many sales as usual in one month",
+                  _until("number of rows", "arrivals", 2017.329)),
 }
 
 
 # the tables of a world depend on its place here: new worlds go last and leave the others alone
-LATER = ("rule for one region", "allies", "moving holiday")
+LATER = ("rule for one region", "allies", "moving holiday", "for a while", "rush")
 PLACES = [*sorted(WORLDS.keys() - set(LATER)), *LATER]
 
 

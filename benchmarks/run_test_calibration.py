@@ -3,16 +3,21 @@
 Experiments (`natex sweep --assigned`), in six kinds of tables that are hard for a plain t-test:
 very few pairs, whole villages with one setting, rare events, very skewed amounts, and sites with
 unequal shares of treated rows. Rules that are in force for a while, in three kinds of panels. The
-search for units that change together, in five (a quarter of the tables: it is slower). And feasts
-whose date moves, in three kinds of dated rows.
-Usage: uv run python benchmarks/run_test_calibration.py [tables per kind, default 2000]
+search for units that change together, in five (a quarter of the tables: it is slower). Feasts
+whose date moves, in three kinds of dated rows. And changes that last only for a while, in fourteen
+kinds of series over ten years (half of the tables).
+Usage: uv run python benchmarks/run_test_calibration.py [tables per kind, default 2000] [kind ...]
+A kind is chosen by the beginning of its name: "a while" for all of the last fourteen.
 """
 
 import sys
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
+import pandas as pd
 
+from natex.sweep.columns import build_table
+from natex.sweep.designs import plan, run_job
 from natex.sweep.did import adoption_effect
 from natex.sweep.feasts import FEASTS, around, calendars
 from natex.sweep.subset import subset_break
@@ -24,8 +29,14 @@ TOGETHER = ("units, independent years", "units, years that carry on", "units, ra
             "units, three noisy years", "units, each with a jump at its own date")
 MOONS = ("a feast, one row in two days", "a feast, rows that come in lots",
          "a feast, ever more rows")
+WHILE = tuple(f"a while, {k}" for k in (
+    "heavy tails", "very skewed", "months that carry on", "a random walk", "a season",
+    "one jump that stays", "two jumps that stay", "one bend", "a slow hump",
+    "20 rows a month, heavy tails", "one group, good and bad months", "ever more rows",
+    "rows that come in lots", "rows that jump and stay"))
 CASES = ("6 pairs", "15 pairs", "12 villages of 30", "rare events (1%)",
-         "very skewed, 15 of 60", "3 sites, unequal shares", *RULES, *TOGETHER, *MOONS)
+         "very skewed, 15 of 60", "3 sites, unequal shares", *RULES, *TOGETHER, *MOONS,
+         *WHILE)
 
 
 def for_a_while(case: str, rng: np.random.Generator) -> float:
@@ -79,8 +90,49 @@ def feast(case: str, rng: np.random.Generator) -> float:
     return around(rows, when).p_value
 
 
+def ends_again(case: str, rng: np.random.Generator) -> float:
+    """Ten years. Is a value, the gap between one group and the others, or the number of rows
+    different for a while? Asked as the search asks it, with the season taken out first."""
+    kind, t = case.removeprefix("a while, "), np.arange(120)
+    month, place = pd.date_range("2012-01-01", periods=t.size, freq="MS"), rng.integers(20, 100)
+    y, carries = rng.normal(size=t.size), rng.uniform(0.5, 0.9)
+    if kind in ("months that carry on", "a random walk"):
+        for i in range(1, t.size):
+            y[i] += (1.0 if kind == "a random walk" else carries) * y[i - 1]
+    values = {
+        "heavy tails": lambda: rng.standard_t(3, t.size), "very skewed": lambda: np.exp(y),
+        "months that carry on": lambda: y, "a random walk": lambda: y,
+        "a season": lambda: y + 2 * np.sin(np.pi * t / 6) + 2 * (t % 12 == 11),
+        "one jump that stays": lambda: y + 4 * (t >= place),
+        "two jumps that stay": lambda: y + 3 * (t >= place / 2) + 3 * (t >= place),
+        "one bend": lambda: y + 0.15 * np.clip(t - place, 0, None),
+        "a slow hump": lambda: y + 4 * np.exp(-0.5 * ((t - place) / rng.uniform(10, 20)) ** 2)}
+    if kind in values:
+        df, design = pd.DataFrame({"month": month, "value": values[kind]()}), "its"
+    else:
+        rate = {"ever more rows": np.geomspace(5, 60, t.size),
+                "rows that come in lots": rng.gamma(4, 5, t.size),
+                "rows that jump and stay": np.where(t < place, 12, 30)}.get(
+                    kind, np.full(t.size, 20.0))
+        at = np.repeat(t, rng.poisson(rate))
+        df, design = pd.DataFrame({"day": month[at] + pd.to_timedelta(
+            rng.integers(0, 28, at.size), unit="D")}), "arrivals"
+        if kind == "20 rows a month, heavy tails":
+            df, design = df.assign(value=rng.standard_t(3, at.size)), "its"
+        elif kind == "one group, good and bad months":
+            group = rng.integers(0, 4, at.size)
+            moves = 0.5 * rng.normal(size=(t.size, 4)) + 0.5 * y[:, None]
+            df["value"], df["group"] = moves[at, group] + rng.normal(size=at.size), group
+            df["group"] = df["group"].map(dict(enumerate("ABCD")))
+            design = "did"
+    table = build_table(df)
+    job = plan(table, designs=[design], groups=["group = A"] if design == "did" else None)[0]
+    return next(q.p_value for q in run_job(table, job, rng) if q.kind == "spell")
+
+
 def p_value(case: str, rng: np.random.Generator) -> float:
-    for cases, test in ((RULES, for_a_while), (TOGETHER, together), (MOONS, feast)):
+    for cases, test in ((RULES, for_a_while), (TOGETHER, together), (MOONS, feast),
+                        (WHILE, ends_again)):
         if case in cases:
             return test(case, rng)
     block = cluster = None
@@ -113,10 +165,11 @@ def run(args: tuple[str, int, int]) -> tuple[str, list[float]]:
 
 if __name__ == "__main__":
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 2000
+    chosen = [c for c in CASES if not sys.argv[2:] or c.startswith(tuple(sys.argv[2:]))]
+    parts = {c: 16 if c in TOGETHER else 8 if c in WHILE else 4 for c in chosen}
     got: dict[str, list[float]] = {}
     with ProcessPoolExecutor(2) as pool:
-        for case, p in pool.map(run, [(c, s, n // (16 if c in TOGETHER else 4)) for c in CASES
-                                      for s in range(4)]):
+        for case, p in pool.map(run, [(c, s, n // parts[c]) for c in chosen for s in range(4)]):
             got.setdefault(case, []).extend(p)
     print("| Tables without an effect | tables | p ≤ .05 | p ≤ .01 |\n|---|---|---|---|")
     for case, p in got.items():  # a question without an answer is no false alarm

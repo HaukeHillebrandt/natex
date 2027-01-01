@@ -7,7 +7,8 @@ description: Search any table, or a whole folder of tables, for causal evidence 
 
 `natex sweep` compares every column with every date and every measured column, for all rows
 and for each group. It reports where something changes abruptly although everything around it
-changes smoothly, and what happens at feasts whose date moves every year. You add what the data cannot say about themselves: what a row is, which
+changes smoothly, for good or for a while, and what happens at feasts whose date moves every
+year. You add what the data cannot say about themselves: what a row is, which
 columns are computed from others, what happened when, and whether a finding makes sense.
 
 ## 1. Look before you search
@@ -20,7 +21,8 @@ Open every table and answer these questions.
   computed from others. They go into `ignore`.
 - **Which dates or cutoffs are known in advance?** Laws, launches, eligibility limits. They go
   into `at` and need much less evidence than a searched one. Name only what you would have
-  named without seeing the outcomes.
+  named without seeing the outcomes. What began and ended (a lockdown, a strike, a sale) gets
+  both days: `["date", ["2020-03-16", "2020-05-31"], "first lockdown"]`.
 - **Was anything assigned?** A lottery, a trial arm, a setting at which the same model was run.
   It goes into `assigned` (`["arm"]`, `["effort within model"]`) and is then measured as an
   experiment. What people chose for themselves was not assigned.
