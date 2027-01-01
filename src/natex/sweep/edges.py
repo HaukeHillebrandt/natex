@@ -22,7 +22,16 @@ from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.corners import Made, TwoColumns, own_words
 from natex.sweep.cuts import Cut, as_written, halves, meets
 from natex.sweep.designs import Test
-from natex.sweep.findings import Check, Effect, Finding, _change, _held_out, _verdict, _where
+from natex.sweep.findings import (
+    Check,
+    Effect,
+    Finding,
+    _change,
+    _held_out,
+    _verdict,
+    _where,
+    called,
+)
 from natex.sweep.local import LocalFit, held_out_check, measure
 from natex.words import value_text
 
@@ -49,7 +58,7 @@ def rule_words(two: Sequence[TwoColumns], columns: Sequence[str], t: Test) -> st
 
 def whom(g: Variable, rows: str) -> str:
     """The rows of a group: "among patients with income up to 20,000", "in region = north"."""
-    return f"among {rows} with {g.among}" if isinstance(g, Cut) else f"in {g.key}"
+    return f"among {rows} with {g.among}" if isinstance(g, Cut) else f"in {called(g)}"
 
 
 def nothing_like_it(rest: Effect | LocalFit, own: Effect | LocalFit) -> bool:

@@ -109,6 +109,9 @@ class Variable:
     base: float | None = None  # what the table holds are logarithms to this base
     pairs: dict[str, tuple[float, float]] = field(default_factory=dict)  # columns of two numbers
     # that this yes/no column stands for: their value where it is 0, and where it is 1
+    short: str | None = None  # what sentences call a group whose key names every member
+    members: tuple[str, ...] = ()  # the units or categories that were put together to this group
+    without: tuple[str, ...] = ()  # those that are neither in it nor compared with it
 
     @property
     def n(self) -> int:
@@ -356,25 +359,51 @@ class ColumnTable:
         return out
 
     def group(self, column: str, inside: list[str], outside: list[str]) -> Variable:
-        """The rows of some categories against those of others; everything else is missing."""
-        one = f"{column} = {inside[0]}"
-        if len(inside) == 1 and any(v.key == one for v in (*self.variables, *self.unit_flags)):
-            return self[one]
-        named = f"{column} = {any_of(inside)}"
+        """The rows of some categories against those of others; everything else is missing.
+
+        Its key names every member and all who are left out: two groups of six towns may begin with
+        the same three, and what sentences call them (``short``) does not tell them apart."""
         labels = self.labels(column)
+        names = {str(v) for v in set(labels.tolist()) if v is not None}
+        out = tuple(sorted(names - {*inside, *outside})) if outside else ()
+        one = f"{column} = {inside[0]}"
+        if len(inside) == 1 and not out and any(
+                v.key == one for v in (*self.variables, *self.unit_flags)):
+            return self[one]
         known = np.isin(labels.astype(str), [*inside, *outside])
         flag = np.where(known, np.isin(labels.astype(str), inside).astype(float), np.nan)
+        new = Variable(f"{column} = {any_of(inside, len(inside))}", column, "binary", flag, "level",
+                       level=str(inside[0]) if len(inside) == 1 else None,
+                       short=f"{column} = {any_of(inside)}", members=tuple(inside), without=out)
         # all cells that name Industry are the column "= Industry", and two towns may be the East
         for v in sorted(self.variables, key=lambda v: v.source != column):
             if (v.transform == "level" or len(inside) > 1 and v.transform == "flag") and (
                     v.source not in self.about) and np.array_equal(v.values[known], flag[known]):
-                return v
-        return self._made(Variable(named, column, "binary", flag, "level"))
+                if not out:
+                    v.members = v.members or new.members
+                    return v
+                new = replace(v, values=flag, aliases=[], short=v.key, members=new.members,
+                              without=out)
+                break
+        if out:
+            new.key += f", without {any_of(out, len(out))}"
+        return self._made(new)
 
     def _made(self, new: Variable) -> Variable:
-        """``new``, or the variable that was made for the same group before."""
+        """``new``, or the variable that was made for the same group before. No other rows go by
+        its key: whoever asks for them by that key would get those of the first."""
+        def taken(key: str) -> bool:
+            try:
+                return not np.array_equal(self[key].values, new.values, equal_nan=True)
+            except KeyError:
+                return False
+
+        name, k = new.key, 1
+        while taken(new.key):
+            k += 1
+            new = replace(new, key=f"{name} ({k})", short=new.short or name)
         for v in self.combined:
-            if v.key == new.key and np.array_equal(v.values, new.values, equal_nan=True):
+            if v.key == new.key:
                 return v
         self.combined.append(new)
         return new

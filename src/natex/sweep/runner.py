@@ -111,6 +111,7 @@ from natex.sweep.findings import (
     Finding,
     _where,
     after_search,
+    called,
     cut_words,
     examine,
     in_step,
@@ -1232,8 +1233,9 @@ def sweep(
         table, rel, events, [*ruled, *named, *signs, *linked],
         [t for t in (*searched, *further) if t.clear and _nobody_knows(table, t)], rng, workers,
         max_findings, notes, targets)
+    members = {v.key: v.members for v in (*table.variables, *table.combined) if v.members}
     tests = pd.DataFrame([{**t.row(), "stage": stage, "moved": () if t.design == "corner" else
-                           t.moved} for stage, group in
+                           t.moved or members.get(_group_of(t), ())} for stage, group in
                           (("rule", ruled), ("known", named), ("natural", signs),
                            ("search", searched), ("further", further),
                            ("linked", linked))
@@ -1362,7 +1364,8 @@ def _examine_events(
         if asked is not None:
             some = [t for t in some if wanted(t)][:3] + [
                 t for t in some if not wanted(t) and table[t.target].kind == "binary"][:2]
-        picks += [(e, t) for t in _on_firm_ground(some[: 3 if asked is None else 5])]
+        picks += [(e, _with_members(table, t))
+                  for t in _on_firm_ground(some[: 3 if asked is None else 5])]
     own = rng.spawn(len(picks))
     tasks = [("examine", t, g, (bool(_schedules(rel, e)), treatments(table, e.rule, e.given)))
              for (e, t), g in zip(picks, own)]
@@ -1373,7 +1376,7 @@ def _examine_events(
     turns = rng.spawn(len(picks))  # not ``own``: other processes may have used those
     for (e, t), g, result in zip(picks, turns, _map(table, tasks, workers)):
         if isinstance(result, str):
-            notes.append(f"could not check {t.target} along {t.running}: {result}")
+            notes.append(f"could not check {_listed(table, t.target)} along {t.running}: {result}")
         else:
             why, lucky = _why_there(table, rel, e, t.kind == "pile"), after_search(t)
             rule = known_rule(why)
@@ -1514,7 +1517,7 @@ def _bending(table: ColumnTable, rel: Relations, e: Event) -> list[str]:
 def _rule_note(table: ColumnTable, rel: Relations, e: Event) -> str:
     follow = "follows" if len(e.rule) == 1 else "follow"
     turn = "changes its slope" if _bending(table, rel, e) else "switches"
-    return (f"{' and '.join(e.rule)} {follow} a rule in {e.lead.group}: it {turn} at "
+    return (f"{' and '.join(e.rule)} {follow} a rule in {called(table[e.lead.group])}: it {turn} at "
             f"{e.lead.running} = {cut_words(table[e.lead.running], e.lead)}")
 
 
@@ -1549,6 +1552,25 @@ def _on_firm_ground(tests: list[Test]) -> list[Test]:
             for t in tests]
 
 
+def _group_of(t: Test) -> str:
+    """The group that a test is about, also if it counts the rows of one."""
+    return t.group or t.target.removeprefix(f"{ROWS}: ")
+
+
+def _with_members(table: ColumnTable, t: Test) -> Test:
+    """``t`` with everybody in its group, if the search has put the group together."""
+    key = _group_of(t)
+    members = next((v.members for v in (*table.combined, *table.variables) if v.key == key), ())
+    return replace(t, moved=members) if members and not t.moved else t
+
+
+def _listed(table: ColumnTable, target: str) -> str:
+    """What changes, in a list: a column, or the number of rows, perhaps of those in a group."""
+    group = target.removeprefix(f"{ROWS}: ")
+    return name_of(table[target], table.rows_are) if target in table else (
+        target if group == target else f"{ROWS}: {called(table[group])}")
+
+
 def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
           switch: Finding | None) -> list[str]:
     out = [f.headline for f in rest]
@@ -1556,15 +1578,14 @@ def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
         out.append("the same along " + " and ".join(dict.fromkeys(e.calendars)))
     for amount, start, end in ((False, "the same break within ", ""),
                                (True, "it also goes with ", ", but less clearly")):
-        names = list(dict.fromkeys(t.group for t in e.parts if t.group is not None and (
-            t.design == "exposure") == amount))
+        names = list(dict.fromkeys(called(table[t.group]) for t in e.parts if t.group is not None
+                                   and (t.design == "exposure") == amount))
         if names:
             out.append(start + ", ".join(names[:4])
                        + (f" and {len(names) - 4} more" if len(names) > 4 else "") + end)
     told = {f.test.target for f in (lead, *rest, switch) if f is not None}
     more = [t.target for t in e.members if t.clear and t.target not in told]
-    names = list(dict.fromkeys(name_of(table[k], table.rows_are) if k in table else k
-                               for k in more))
+    names = list(dict.fromkeys(_listed(table, k) for k in more))
     if names:
         shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
         out.append(f"also changing here: {shown}")

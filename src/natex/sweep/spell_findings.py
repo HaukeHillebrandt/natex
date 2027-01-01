@@ -63,6 +63,7 @@ from natex.sweep.findings import (
     _told,
     _verdict,
     _window,
+    called,
     grade_of,
     season_words,
     step_name,
@@ -448,7 +449,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
     level = float(np.average(s.treated[during_it], weights=s.n_treated[during_it]))
     e = Effect(n.estimate, n.se, n.ci, level - n.estimate, level, bandwidth=n.width)
     told, whom = _told(v, e), who(g)
-    the, average = _the(v, rows), f"{_average(v, rows)} for {g.key}"
+    the, average = _the(v, rows), f"{_average(v, rows)} for {called(g)}"
     headline = _title(t, f"A temporary {_rise(e, told)} in {the} for {whom} {time}, but not for "
                       "the others", f"{WHAT} in {the} for {whom} {time}, compared with the others")
     if together and t.clear:
@@ -460,7 +461,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         f"that all other {rows} imply{told.both}.",
         f"{capitalized(time)} {average} is {told.right}, and all other {rows} imply {told.left}",
         WHAT)
-    mine, rest = f"{rows} with {g.key}", f"other {rows}"
+    mine, rest = f"{rows} with {called(g)}", f"other {rows}"
     for one, used, these, those in ((1, s.n_treated, mine, rest), (0, s.n_control, rest, mine)):
         here = int((flag == one).sum())
         sentence += _left_out(here - int(used.sum()), here, these, f"there are no {those} from the "
@@ -508,7 +509,8 @@ def _of_counts(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     e, scaled = _as_counted(s, counts(x, edges, mine)[inside],
                             np.histogram(x if mine is None else x[mine], edges)[0][inside])
     rows, time, told = table.rows_are, when(r, t), _told(None, e)
-    of, checks, calm = rows if group is None else f"{rows} with {group}", list(seen.checks), None
+    of = rows if group is None else f"{rows} with {called(table[group])}"
+    checks, calm = list(seen.checks), None
     if group is not None:
         rest = spell_size(course(~mine)[0], rho=0.0 if np.isnan(t.rho) else t.rho)
         other = Effect(rest.estimate, rest.se, rest.ci, rest.level - rest.estimate, rest.level)

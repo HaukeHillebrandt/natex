@@ -73,7 +73,8 @@ found by sorting the units by their change (Neill 2012), so no combination is le
 p-value comes from the same panel with its yearly shocks in random order. A single unit that jumps
 is no group; that is a question of its own (`did`). The group that is found is then tested and
 checked like one that somebody named. It goes by the name of a column that describes it ("region =
-East"), or else by the names of its units. Then the units that are left are asked again: a law
+East"), or else by the names of its units. A headline names four of them at most; below the
+paragraph the report lists all of them. Then the units that are left are asked again: a law
 often comes in waves. Units that changed at another date are no comparison for the others. Two
 waves of about the same size can hide each other, since a panel in which groups jump now and then
 has no quiet years to compare with. In 500 made-up panels each of 16 units over 20 years in which
@@ -508,6 +509,7 @@ it.
 **In the files.** `findings.json` has every finding with its numbers. `effect.scale` names their
 scale; `effect.levels` and `effect.percent` give them as rows, dollars or percent. `test.counts`
 says what `n` counts, `test.rows` how many rows were used, and `test.named` which place was named.
+`test.moved` names everybody in a group that the search has put together.
 `tests.csv` has one line per question. A question that somebody named and that cannot be tested is
 listed in the report under "no answer", with every condition that fails and what the table has. A
 design that does not fit the axis is replaced ("asked as its instead of rd") or explained.

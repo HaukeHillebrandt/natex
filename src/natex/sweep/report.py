@@ -24,7 +24,7 @@ from natex.sweep.figures import lead_figure, support_figure
 from natex.sweep.findings import GRADES, NONE, Finding, refuted
 from natex.sweep.per_unit import turning
 from natex.sweep.runner import SweepResult
-from natex.words import capitalized
+from natex.words import any_of, capitalized
 
 GRADE_WORDS = {"strong": "Strong evidence", "moderate": "Moderate evidence",
                "weak": "Weak evidence"}
@@ -57,6 +57,7 @@ class _Entry:
             "table": self.result.name,
             "verdict": f"{GRADE_WORDS[f.grade]}: {ok} of {len(ran)} checks passed"
             if f.test.clear else f"No clear change (p = {f.test.p_value:.2g})",
+            "members": _members(f),
             "also": list(f.also),
             "checks": [[None if c.passed is None else bool(c.passed), c.name, c.detail]
                        for c in f.checks],
@@ -65,6 +66,14 @@ class _Entry:
             "figure": None if self.lead is None else self.lead.relative_to(out).as_posix(),
             "more": None if self.support is None else self.support.relative_to(out).as_posix(),
         }
+
+
+def _members(f: Finding) -> str | None:
+    """Everybody in a group that the text calls by a few of its members, or by what they share."""
+    names = f.test.moved if f.test.design != "corner" else ()
+    if not names or len(names) == 1 or any_of(names, len(names)) in f.headline:
+        return None
+    return f"All {len(names)} members of this group: {', '.join(names[:-1])} and {names[-1]}."
 
 
 def describe_table(r: SweepResult) -> str:

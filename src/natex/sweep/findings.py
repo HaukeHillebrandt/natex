@@ -222,16 +222,16 @@ def name_of(v: Variable, rows: str = "rows") -> str:
 
 def called(g: Variable) -> str:
     """A group in a sentence: "region = north", but "income below 20,000"."""
-    return g.among if isinstance(g, Cut) else g.key
+    return g.among if isinstance(g, Cut) else g.short or g.key
 
 
 def who(g: Variable) -> str:
     """A group in a headline: "China" says enough, but "certainty = likely" does not."""
     if isinstance(g, Cut):
         return g.among
-    value = g.key.removeprefix(f"{g.source} = ")
+    value = called(g).removeprefix(f"{g.source} = ")
     named = set(re.findall("[a-z]+", g.source.lower())) & NAMED
-    return value if named and re.search("[A-Za-z]{2}", value) else g.key
+    return value if named and re.search("[A-Za-z]{2}", value) else called(g)
 
 
 def _the(v: Variable, rows: str) -> str:
@@ -1608,7 +1608,7 @@ def _count(table: ColumnTable, t: Test, r: Variable) -> Finding:
     e = Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right, fit.robust_ci, fit.bandwidth)
     where = _where(r, t)
     rows = table.rows_are if unit is None else f"units ({table.panel.unit})"
-    of = rows if group is None else f"{rows} with {group}"
+    of = rows if group is None else f"{rows} with {called(table[group])}"
     calm = None
     if group is not None and timed and t.kind == "jump":  # do the others do the same?
         rest = local_fit(center, without_season(
