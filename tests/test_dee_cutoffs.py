@@ -7,7 +7,9 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from natex.dee.cutoffs import agreement, pool
+from natex.data.spec import Dataset, DatasetSpec
+from natex.dee.cutoffs import agreement, pool, same_error
+from natex.dee.vknn import Cutoff, places_along
 from natex.sweep.columns import Variable
 
 
@@ -18,6 +20,40 @@ def test_agreement_is_the_chance_of_such_a_spread_around_one_effect():
     assert agreement(apart) == pytest.approx(2 * stats.norm.sf(0.8 / np.sqrt(0.08)))
     assert np.isnan(agreement(apart[:1]))  # one effect has nothing to agree with
     assert np.isnan(agreement([*apart[:1], {"effect": np.nan, "se": np.nan}]))
+
+
+def both_sides(rng, above=None, n=1500):
+    """How sure it is that the plain comparison is not equally wrong on both sides: a trait decides
+    below the cutoff, and above it as well, or only chance (``above``, the share treated)."""
+    score, distance, trait = rng.normal(size=(3, n))
+    t = np.where(score >= 0, trait > -1 if above is None else rng.random(n) < above, trait > 1)
+    frame = pd.DataFrame({"score": score, "distance": distance, "t": t.astype(int),
+                          "y": t + trait + 0.3 * score + rng.normal(size=n)})
+    data = Dataset(frame, DatasetSpec(
+        treatment="t", outcome="y", forcing=["score", "distance"], covariates=[]))
+    at = Cutoff(0.0, across=0, along=1)
+    return same_error(data, places_along(data, at, np.arange(n)), at)
+
+
+def test_an_error_that_differs_between_the_sides_is_told_from_noise():
+    """Without this test, one in eight cutoffs with the same error on both sides was said to have
+    "different amounts"."""
+    rng = np.random.default_rng(0)
+    p = np.array([both_sides(rng) for _ in range(200)])
+    assert np.mean(p <= 0.05) <= 0.09 and 0.4 < p.mean() < 0.6
+    assert np.mean([both_sides(rng, above=0.8) <= 0.05 for _ in range(20)]) >= 0.9
+
+
+def test_an_error_on_one_side_only_has_nothing_to_differ_from():
+    """Nobody below the cutoff is treated, so there is no plain comparison there."""
+    rng = np.random.default_rng(1)
+    score, distance, trait = rng.normal(size=(3, 1500))
+    t = (score >= 0) & (trait > -0.5)
+    data = Dataset(
+        pd.DataFrame({"score": score, "distance": distance, "t": t.astype(int), "y": t + trait}),
+        DatasetSpec(treatment="t", outcome="y", forcing=["score", "distance"], covariates=[]))
+    at = Cutoff(0.0, across=0, along=1)
+    assert np.isnan(same_error(data, places_along(data, at, np.arange(1500)), at))
 
 
 def table(n=2000):

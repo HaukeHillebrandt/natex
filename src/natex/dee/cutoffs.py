@@ -34,7 +34,7 @@ from natex.rdd.evidence import Design
 from natex.rdd.roles import determined, groupings, not_measured, numbers_rows, steady, units
 from natex.sweep.columns import ColumnTable
 from natex.sweep.local import pick_bandwidth
-from natex.validate.placebo import perfect_split
+from natex.validate.placebo import hc1_ols, perfect_split
 from natex.words import format_number
 
 USABLE = ("credible", "design")  # what the search calls a cutoff without an objection
@@ -204,7 +204,8 @@ class Pool:
             out.append({"cutoff": _short(d), "places": len(mine), "effect": whole.tau,
                         "se": whole.se, "interval": list(whole.ci),
                         "plain_error_just_below": wrong - jump / 2,
-                        "plain_error_just_above": wrong + jump / 2})
+                        "plain_error_just_above": wrong + jump / 2,
+                        "p_same_error": same_error(data, places, self.cutoffs[i])})
         return out
 
 
@@ -228,6 +229,22 @@ def agreement(effects: list[dict]) -> float:
     tau, w = tau[known], 1 / se[known] ** 2
     q = np.sum(w * (tau - np.average(tau, weights=w)) ** 2)
     return float(stats.chi2.sf(q, tau.size - 1))
+
+
+def same_error(data: Dataset, places: list[QuasiExperiment], cutoff: Cutoff) -> float:
+    """How often the plain comparison changes at least this much from one side of a cutoff to the
+    other by chance, when it is equally wrong on both. The effect itself does not jump there, so
+    a clear change of the difference between treated and untreated rows is one of the error. NaN
+    when one side has no such difference."""
+    rows = np.concatenate([e.members for e in places])
+    up = np.concatenate([e.group1 for e in places])
+    place = np.repeat(np.eye(len(places)), [e.members.size for e in places], axis=0)
+    t, away = data.T[rows], data.Z[rows, cutoff.across] - cutoff.at
+    X = np.c_[t * up, t, up, away, away * up, place]
+    change, se = (v[0] for v in hc1_ols(X, data.y[rows]))
+    if min(np.ptp(t[up]), np.ptp(t[~up])) == 0 or not se > 0:
+        return float("nan")
+    return float(2 * stats.t.sf(abs(change) / se, rows.size - X.shape[1]))
 
 
 def settled(share: float, names: list[str], treatment: str) -> str | None:

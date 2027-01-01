@@ -21,7 +21,7 @@ from natex.survey import survey
 from natex.survey.families import RUNNERS
 from natex.survey.families import dee as dee_family
 from natex.survey.families.common import FamilyResult
-from natex.survey.families.dee import run_dee
+from natex.survey.families.dee import run_dee, where_it_differs
 from natex.survey.registry import DeclaredInputs
 from natex.sweep.columns import Variable
 
@@ -500,6 +500,14 @@ def test_an_error_that_is_the_same_on_both_sides_is_not_mentioned():
     df = _table(np.random.default_rng(3))
     r, _ = _run(df, _given(df), treatment="grant", outcomes=["income"])
     assert r.status == "design" and "different amounts" not in r.reason
+
+
+def test_different_errors_are_named_only_when_they_are_no_noise():
+    side = {"cutoff": "score = 0", "effect": 1.0, "plain_error_just_below": 1.4,
+            "plain_error_just_above": 2.1}
+    for p_same, named in ((0.2, False), (float("nan"), False), (0.01, True)):
+        said = where_it_differs([side | {"p_same_error": p_same}], 0.5, None, 2.4, False)
+        assert ("wrong by different amounts" in said) is named
 
 
 def test_an_error_of_the_plain_comparison_may_jump_at_the_cutoff():

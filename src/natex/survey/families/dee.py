@@ -85,8 +85,9 @@ def where_it_differs(cutoffs: list[dict], p_same: float, divided: str | None, pl
         out += (f" The effect is not the same at all places (p = {p_same:.2g}), so it may depend "
                 f"on {divided or 'where a row lies'}.")
     below, above, at = max(((c["plain_error_just_below"], c["plain_error_just_above"], c["cutoff"])
-                            for c in cutoffs), key=lambda c: abs(c[1] - c[0]), default=(0, 0, ""))
-    if abs(above - below) > abs(plain) / 4:
+                            for c in cutoffs if c["p_same_error"] <= ALPHA),
+                           key=lambda c: abs(c[1] - c[0]), default=(0, 0, ""))
+    if abs(above - below) > abs(plain) / 4:  # clear, and large enough to matter
         out += (f" The plain comparison is wrong by different amounts on the two sides of {at} "
                 f"({size_text(below, yes_no)} just below, {size_text(above, yes_no)} just above), "
                 "so each side was corrected by its own.")
