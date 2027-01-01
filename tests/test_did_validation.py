@@ -8,6 +8,7 @@ calibration and determinism.
 """
 
 import itertools
+import re
 
 import numpy as np
 import pandas as pd
@@ -803,6 +804,46 @@ def test_what_hits_everybody_is_no_early_move_of_the_group(table):
 def test_an_early_move_shows_in_the_gap_to_the_others(since, shared):
     """The group rises by half of its jump two or five periods early. Up to 39 of 100 passed."""
     assert np.mean([quiet(s, shared, early=1.5, since=since).passed for s in range(60)]) <= 0.02
+
+
+def test_a_passed_check_says_how_large_an_early_move_can_still_have_been():
+    """A fifth of the jump, one period early, passes in every second table. "Passed" alone hid
+    that, so the largest early move that is not ruled out stands beside the move at the date."""
+    early = [quiet(s, early=0.6, since=9) for s in range(100)]
+    passed = [r for r in early if r.passed]
+    assert 30 <= len(passed) <= 80  # the check alone cannot tell
+    assert np.mean([r.possible >= 0.6 for r in early]) >= 0.93
+    assert np.median([r.change for r in early]) == pytest.approx(3.0, abs=0.2)
+    for r in passed:
+        assert f"an earlier move of up to {r.possible:.3g} cannot be ruled out" in r.note
+        assert f"the move at the date was {r.change:.3g}" in r.note
+    # more units and periods rule out more
+    assert np.median([quiet(s, n_units=60, treated=20, loud=1.0).possible for s in range(20)]) < 0.5
+
+
+def test_a_failed_check_says_when_and_how_far_the_group_had_moved():
+    r = quiet(0, early=1.5, since=8)
+    assert r.passed is False
+    said = re.search(
+        r"in the last (\d) periods before the date the group had already moved by ([\d.]+)", r.note)
+    assert said and int(said[1]) in (1, 2, 3) and 0.9 < float(said[2]) < 2.1
+    alone = quiet(0, early=3.0, since=9)
+    assert alone.passed is False and "in the last period before the date" in alone.note
+
+
+def test_an_early_move_is_measured_against_what_the_others_did():
+    """A treatment without any noise: nothing is left open, so nothing has to be said."""
+    u, t = np.indices((8, 12))
+    for early in (0.0, 0.5):
+        x = np.arange(8.0)[:, None] + np.sin(t) + (u < 3) * np.where(t >= 6, 2.0, early * (t == 5))
+        df = pd.DataFrame({"unit": u.ravel(), "t": t.ravel(), "dose": x.ravel()})
+        panel = build_panel(Dataset(df, DatasetSpec(treatment="dose", outcome=None, forcing=[],
+                                                    covariates=[], time="t", unit="unit")))
+        group = panel.unit_values[panel.unit] < 3
+        r = anticipation_test(panel, make_discovery(panel.n, 6.0, 3.0, mask=group))
+        assert r.passed is (early == 0) and r.possible == pytest.approx(early, abs=1e-9)
+        assert r.note == ("" if r.passed else "in the last period before the date the group had "
+                          "already moved by 0.5; the move at the date was 1.83")
 
 
 def test_two_waves_before_the_date_are_enough_with_many_people():

@@ -908,6 +908,7 @@ def _run_did(ds: Dataset, budget: dict, rng: np.random.Generator,
     summary["side_passed"] = side.passed
     # what a check says beyond passed / failed / None (not computable)
     summary["check_notes"] = {name: check.note for name, check in checks if check.note}
+    summary["early_move"] = {"possible": antic.possible, "change": antic.change}
     effects: dict = {}
     if ds.y is not None:
         # gess control precomputed ONCE: review_control_group slots between

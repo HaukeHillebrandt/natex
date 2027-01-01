@@ -480,6 +480,8 @@ class AnticipationReport:
     p_holm: np.ndarray
     passed: bool | None  # None: could not be checked
     note: str = ""
+    possible: float = float("nan")  # the largest early move that is not ruled out (95%)
+    change: float = float("nan")  # the move at T0 itself, to hold it against
 
 
 def _holm(p: np.ndarray) -> np.ndarray:
@@ -499,8 +501,9 @@ def _holm(p: np.ndarray) -> np.ndarray:
     return out
 
 
-def _early_step(gap: np.ndarray, group: np.ndarray, s: int) -> tuple[float, float]:
-    """How far the group moved away from the others in its last ``s`` periods, and the p-value.
+def _early_step(gap: np.ndarray, group: np.ndarray, s: int) -> tuple[float, float, float]:
+    """How far the group moved away from the others in its last ``s`` periods, the p-value, and
+    the far end of the 95% interval: a larger move than that is ruled out.
 
     ``gap`` (units x periods, NaN where nothing was seen) is what a level per unit and a level
     per period leave of the treatment. Every unit gives one number, its average in the last
@@ -518,7 +521,7 @@ def _early_step(gap: np.ndarray, group: np.ndarray, s: int) -> tuple[float, floa
     gap, group, n = gap[both], group[both], n[:, both]
     k, m = int(group.sum()), int((~group).sum())
     if k == 0 or m == 0:
-        return float("nan"), float("nan")
+        return (float("nan"),) * 3
     level = np.stack([np.nansum(gap[:, late], axis=1), np.nansum(gap[:, ~late], axis=1)]) / n
     step, width = level[0] - level[1], (1.0 / n).sum(axis=0)
     left = np.nansum((gap - np.where(late, level[0][:, None], level[1][:, None])) ** 2, axis=1)
@@ -545,8 +548,19 @@ def _early_step(gap: np.ndarray, group: np.ndarray, s: int) -> tuple[float, floa
         df = df * max(sum(told), 1) / (sum(told) + 1)
     size = float(np.nanmax(np.abs(gap)))
     if var <= 1e-18 * size**2:  # nobody ever strays, so that any step is one
-        return estimate, float(abs(estimate) <= 1e-9 * size)
-    return estimate, 2.0 * float(stats.t.sf(abs(estimate) / np.sqrt(var), df))
+        return estimate, float(abs(estimate) <= 1e-9 * size), abs(estimate)
+    se = float(np.sqrt(var))
+    return (estimate, 2.0 * float(stats.t.sf(abs(estimate) / se, df)),
+            abs(estimate) + float(stats.t.ppf(0.975, df)) * se)
+
+
+def _move_at(panel: CategoricalPanel, inside: np.ndarray, t0: float, window: float) -> float:
+    """How far the gap between the group and the others moved at the date (NaN: nobody seen)."""
+    near = (panel.t >= t0 - window) & (panel.t < t0 + window)
+    average, n, group, periods, *_ = unit_by_period(panel, panel.theta, inside, near)
+    gap, after = untreated_gaps(average, n > 0, np.where(group, t0, np.inf), periods)
+    moved = gap[after & np.isfinite(gap)]
+    return float(moved.mean()) if moved.size else float("nan")
 
 
 def anticipation_test(
@@ -569,6 +583,9 @@ def anticipation_test(
     when nothing could be computed; ``note`` says why. A treatment that is constant in every
     unit of the group before ``T0`` (the textbook policy column, whatever its code: 0, 1 or 5)
     leaves nothing to estimate because nothing moved: NaN estimates, ``passed`` True.
+
+    With few units or periods a real early move often passes. So ``note`` also says how large
+    an early move the looks leave possible, beside the move at ``T0``.
     """
     shifts = tuple(int(s) for s in shifts)
     if len(shifts) == 0 or any(s < 1 for s in shifts):
@@ -590,15 +607,25 @@ def anticipation_test(
     if group.all():
         return unestimated(None, "every row is in the group: there is nobody to compare it with")
     gap, _ = untreated_gaps(average, n > 0, np.full(group.size, np.inf), periods)
-    looks = [_early_step(gap, group, s) if s < periods.size else (np.nan, np.nan) for s in shifts]
-    estimates, p_values = np.array(looks).T
+    looks = [_early_step(gap, group, s) if s < periods.size else (np.nan,) * 3 for s in shifts]
+    estimates, p_values, far = np.array(looks).T
     p_holm = _holm(p_values)
-    usable = ~np.isnan(p_holm)
+    if np.isnan(p_holm).all():
+        return AnticipationReport(shifts, estimates, p_values, p_holm, None,
+                                  "too few periods and units before the date to judge a move")
+    passed, possible = bool(np.nanmin(p_holm) > alpha), float(np.nanmax(far))
+    change = _move_at(panel, inside, float(discovery.t0), float(discovery.window))
+    open_still = possible > 1e-9 * np.abs(panel.theta).max()  # more than rounding
+    note = f"an earlier move of up to {possible:.3g} cannot be ruled out" if open_still else ""
+    if not passed:
+        first = int(np.nanargmin(p_holm))
+        last = "last period" if shifts[first] == 1 else f"last {shifts[first]} periods"
+        note = (f"in the {last} before the date the group had already moved by "
+                f"{estimates[first]:.3g}")
+    if note and np.isfinite(change):
+        note += f"; the move at the date was {change:.3g}"
     return AnticipationReport(
-        shifts, estimates, p_values, p_holm,
-        passed=bool(np.all(p_holm[usable] > alpha)) if usable.any() else None,
-        note="" if usable.any() else "too few periods and units before the date to judge a move",
-    )
+        shifts, estimates, p_values, p_holm, passed, note, possible, change)
 
 
 # ---------------------------------------------------------------------------
