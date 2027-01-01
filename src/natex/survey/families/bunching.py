@@ -63,7 +63,8 @@ def _answer(
             return "null", f"{words}; but {against}.", f
         differ = "" if r.kind == "time" else ": the rows on its two sides were selected differently"
         return "design", (f"{words}{'; against it: ' + against if against else ''}. They do not "
-                          f"pile up next to it, so this is not what bunching looks like{differ}."), f
+                          f"pile up next to it, so this is not what bunching looks "
+                          f"like{differ}."), f
     if e.reason is not None:
         return ("null" if flat else "inconclusive",
                 f"{name} could not be tested for a pile: {e.reason}{flat}.", None)

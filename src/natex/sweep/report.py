@@ -50,7 +50,8 @@ KINDS = {  # what each design looks for
     "within": "jumps and bends inside one group", "did": "groups that leave the others at a date",
     "corner": "jumps and bends among the rows below or above some value of another column",
     "subset": "units that change together", "policy": "policies that switch on for some units",
-    "dose": "amounts that units change in steps", "density": "piles and jumps in the number of rows",
+    "dose": "amounts that units change in "
+            "steps", "density": "piles and jumps in the number of rows",
     "exposure": "dates from which an amount matters more or less",
     "arrivals": "changes in the number of new rows", "trial": "effects of what was assigned",
     "waves": "groups that change more than the others between two periods",
@@ -144,7 +145,9 @@ def describe_table(r: SweepResult) -> str:
         if first != last:
             span = f", from {first} to {last}"
     columns = {v.source for v in r.table.variables} | set(r.table.skipped)
-    return f"The table {r.name} has {r.table.n:,} {r.table.rows_are} and {len(columns)} columns{span}."
+    return (
+        f"The table {r.name} has {r.table.n:,} {r.table.rows_are} and {len(columns)} columns{span}."
+    )
 
 
 def _slug(name: str) -> str:
@@ -244,7 +247,8 @@ def _untested(r: SweepResult, where: str = "") -> str:
 
 
 def _nothing(results: Sequence[SweepResult], weak: int, news: int) -> str:
-    """What the page says without a finding. Only what was asked can stand out from chance or not."""
+    """What the page says without a finding. Only what was asked can stand out from chance or
+    not."""
     mute = [r for r in results if not r.asked]
     if len(mute) == len(results):
         return _untested(*results) if len(results) == 1 else (
@@ -252,7 +256,8 @@ def _nothing(results: Sequence[SweepResult], weak: int, news: int) -> str:
     no = ("No break held up under the checks." if weak else
           "All that changes in these data is how the table was filled in." if news else
           "No break in these data stands out from chance.")
-    return no + (f" Nothing could be tested in {any_of([r.name for r in mute], 12)}." if mute else "")
+    return no + (f" Nothing could be tested in "
+                 f"{any_of([r.name for r in mute], 12)}." if mute else "")
 
 
 def _summary(results: Sequence[SweepResult], found: int, weak: int, news: int) -> str:
@@ -280,14 +285,14 @@ def _how(results: Sequence[SweepResult], failed: dict[str, str]) -> list[str]:
     out = [what if len(asked) == 1 else f"{', '.join(names)}: {what}"
            for what, names in asked.items()]
     if asked:
-        out += ["Each p-value accounts for having tried every position. Within each table the share "
-                "of false alarms among the reported breaks is held at the chosen rate (5% by "
+        out += ["Each p-value accounts for having tried every position. Within each table the "
+                "share of false alarms among the reported breaks is held at the chosen rate (5% by "
                 "default).", CAUSAL_NOTE]
     gone = sum(refuted(f) for r in results for f in r.findings if _doubted(f))
     if gone:
-        out.append(f"{gone} break{'s were' if gone > 1 else ' was'} refuted by a check that settles "
-                   "it alone: a smooth curve fits as well, or the same happens where nothing did, "
-                   "or the notes about the rows change there too. "
+        out.append(f"{gone} break{'s were' if gone > 1 else ' was'} refuted by a check that "
+                   "settles it alone: a smooth curve fits as well, or the same happens where "
+                   "nothing did, or the notes about the rows change there too. "
                    f"{'They are' if gone > 1 else 'It is'} only listed in findings.json.")
     quiet = [f"{r.name} ({r.asked:,} questions)" for r in results if r.asked and not r.found]
     if quiet:

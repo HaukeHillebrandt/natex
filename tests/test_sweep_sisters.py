@@ -70,8 +70,11 @@ def test_a_small_or_another_table_says_nothing_against_it():
 def _towns(seed, towns, effect):
     """Rents in ten towns; they rise in Ash from 2003 on."""
     g = np.random.default_rng(seed)
-    rows = [(t, y, 500 + 10 * k + 3 * (y - 1990) + effect * (t == "Ash" and y >= 2003) + g.normal(0, 4))
-            for k, t in enumerate(towns) for y in range(1990, 2015)]
+    rows = [
+        (t, y, 500 + 10 * k + 3 * (y - 1990) + effect * (t == "Ash" and y >= 2003) + g.normal(0, 4))
+        for k, t in enumerate(towns)
+        for y in range(1990, 2015)
+    ]
     return pd.DataFrame(rows, columns=["town", "year", "rent"]).round(1)
 
 
@@ -80,9 +83,16 @@ def test_a_group_is_asked_about_where_it_exists():
     kw = {"designs": ["did"], "groups": ["town = Ash"]}
     said, _ = _asked({"one": _towns(0, names, 60), "two": _towns(1, names, 60)}, **kw)
     assert said["one"][1:] == (True, "the same in two")
-    results = [sweep(_towns(0, names, 60), rng=np.random.default_rng(0), replicas=99, name="one", **kw),
-               sweep(_towns(1, [n + "ville" for n in names], 0), rng=np.random.default_rng(0),
-                     replicas=99, name="two", designs=["did"])]
+    results = [
+        sweep(_towns(0, names, 60), rng=np.random.default_rng(0), replicas=99, name="one", **kw),
+        sweep(
+            _towns(1, [n + "ville" for n in names], 0),
+            rng=np.random.default_rng(0),
+            replicas=99,
+            name="two",
+            designs=["did"],
+        ),
+    ]
     assert list(ask_again(results, np.random.default_rng(0), replicas=99)) == []
 
 
@@ -91,8 +101,12 @@ def test_logarithms_in_one_table_and_none_in_the_other():
     def people(seed, spread):
         g = np.random.default_rng(seed)
         income = np.round(20000 * np.exp(g.normal(0, spread, 900)))
-        return pd.DataFrame({"income": income,
-                             "visits": np.round(5 + 2 * (income >= 20000) + g.normal(0, 1, 900), 1)})
+        return pd.DataFrame(
+            {
+                "income": income,
+                "visits": np.round(5 + 2 * (income >= 20000) + g.normal(0, 1, 900), 1),
+            }
+        )
     tables = {"wide": people(0, 1.2), "narrow": people(1, 0.15)}
     said, results = _asked(tables, designs=["rd"], targets=["visits"])
     assert {r.table["income"].transform for r in results} == {"log10", "identity"}
@@ -116,6 +130,9 @@ def test_the_command_asks_again_and_the_page_says_so(tmp_path):
         "--replicas", "99", "--design", "its"])
     assert r.exit_code == 0, r.output
     told = " ".join(r.output.split())
-    assert "north.csv, asked again elsewhere: A jump in births in 1995 (weak): not there in south" in told
+    assert (
+        "north.csv, asked again elsewhere: A jump in births in 1995 (weak): not there in south"
+        in told
+    )
     page = (tmp_path / "out" / "report.md").read_text(encoding="utf-8")
     assert "A jump in births in 1995 (north.csv). Not there in south.csv (50 rows" in page

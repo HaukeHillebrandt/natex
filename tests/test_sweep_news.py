@@ -60,7 +60,11 @@ def test_what_was_measured_comes_first_and_the_table_after_it(tmp_path):
     clock = next(f for f in r.findings if f.test.target == "clock")
     price = next(f for f in r.findings if f.test.target == "price is reported")
     assert clock.grade != "weak" and not clock.news and price.news
-    assert md.index(f"## {clock.headline}") < md.index(f"## {NEWS}") < md.index(f"### {price.headline}")
+    assert (
+        md.index(f"## {clock.headline}")
+        < md.index(f"## {NEWS}")
+        < md.index(f"### {price.headline}")
+    )
 
 
 def test_where_a_measured_column_breaks_as_well_it_leads():

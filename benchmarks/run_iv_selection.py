@@ -355,7 +355,8 @@ def _plot_curves(iv: pd.DataFrame, sc: pd.DataFrame, path: Path) -> None:
     ax1.set_xscale("log")
     ax1.set_xlabel("concentration mu^2 (log scale)", color=_MUTED, fontsize=9)
     ax1.set_ylabel("mean rate", color=_MUTED, fontsize=9)
-    ax1.set_title("IV selection and inference vs concentration", color=_INK, fontsize=10, loc="left")
+    ax1.set_title("IV selection and inference vs "
+                  "concentration", color=_INK, fontsize=10, loc="left")
 
     effect = float(sc["effect"].iloc[0])  # |ATT err| / effect is a rate-like fraction
     g2 = sc.groupby("noise")

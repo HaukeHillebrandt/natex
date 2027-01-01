@@ -113,7 +113,9 @@ def test_predicates_profile_only():
             stub = _RecordingProfile()
             req.check(stub, None, DeclaredInputs())
             accessed |= stub.accessed
-    assert accessed <= _ALLOWED_PROFILE_ATTRS, f"predicates read {accessed - _ALLOWED_PROFILE_ATTRS}"
+    assert accessed <= _ALLOWED_PROFILE_ATTRS, (
+        f"predicates read {accessed - _ALLOWED_PROFILE_ATTRS}"
+    )
 
 
 def test_no_bunching_hyphenation_traps():

@@ -1,8 +1,8 @@
 """Luck picks a place for every column by itself, so two that break at one place are no luck.
 
 In a table of deaths by age, all deaths, those in cars and suicides jump on the 21st birthday. One
-of them alone is just clear enough among all ages and columns (q = 0.025). Of breaks that are only so
-clear, more than half were luck or faults of the table: 7 of 13 in made-up tables, and all five
+of them alone is just clear enough among all ages and columns (q = 0.025). Of breaks that are only
+so clear, more than half were luck or faults of the table: 7 of 13 in made-up tables, and all five
 from Epoch's tables that independent checkers looked at."""
 
 from dataclasses import replace
@@ -50,7 +50,8 @@ def test_two_columns_without_a_common_scatter(seed):
     def found(df, *members, enough=6):
         table = build_table(df)
         return second_column(table, members or (_break("cars", 0.03), _break("suicides", 0.04)),
-                             lambda t, o: _ask_at(t, o, np.random.default_rng(0), 199), enough, 0.01)
+                             lambda t, o: _ask_at(t, o, np.random.default_rng(0), 199), enough,
+                             0.01)
 
     both = _deaths(seed, cars=4, suicides=4)
     a, b, p = found(both)
@@ -70,9 +71,13 @@ def test_who_fills_in_the_table_says_nothing_about_the_world(what):
     late = df.age >= 21
     for k in ("first", "second"):
         seen = rng.random(len(df)) < np.where(late, 0.95, 0.15)
-        df[k] = np.where(seen, rng.choice(["a", "b"], len(df)), None if what == "notes" else "unknown")
+        df[k] = np.where(
+            seen, rng.choice(["a", "b"], len(df)), None if what == "notes" else "unknown"
+        )
     table = build_table(df)
-    keys = [f"{k} is reported" if what == "notes" else f"{k} = unknown" for k in ("first", "second")]
+    keys = [
+        f"{k} is reported" if what == "notes" else f"{k} = unknown" for k in ("first", "second")
+    ]
     assert all(k in table for k in keys)
     two = [_break(k, q) for k, q in zip(keys, (0.001, 0.03))]
     assert second_column(table, two, lambda t, o: _ask_at(t, o, np.random.default_rng(0), 199),

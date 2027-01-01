@@ -19,9 +19,16 @@ from natex.sweep.runner import sweep
 def _asked(df: pd.DataFrame, target: str, group: str, at: float | None, running: str = "published",
            design: str = "did", replicas: int = 199):
     table = build_table(df)
-    return table, next(t for t in run_job(table, Job(design, running, (target,), group=group, at=at),
-                                          np.random.default_rng(0), replicas=replicas)
-                       if t.kind == "jump")
+    return table, next(
+        t
+        for t in run_job(
+            table,
+            Job(design, running, (target,), group=group, at=at),
+            np.random.default_rng(0),
+            replicas=replicas,
+        )
+        if t.kind == "jump"
+    )
 
 
 def _examined(df: pd.DataFrame, target: str, group: str, at: float, **kw):
@@ -76,7 +83,9 @@ def test_a_group_in_which_it_hardly_ever_occurs_gives_no_answer():
     df = _models(0.0, 0.3)
     df.loc[df.index[df["domain"] == "Language"][:1], "dataset"] = "WikiText"
     _, t = _asked(df, "dataset = WikiText", "domain = Language", 2017.5)
-    assert np.isnan(t.p_value) and t.reason == "dataset = WikiText hardly ever changes in this group"
+    assert (
+        np.isnan(t.p_value) and t.reason == "dataset = WikiText hardly ever changes in this group"
+    )
 
 
 def _plants(column: str = "units", seed: int = 0, times: tuple[float, ...] = (1.0, 1.35, 1.45)):
@@ -161,7 +170,8 @@ def test_parts_of_a_whole_are_no_comparison():
     df = _shares().drop(columns="country")
     table, f = _examined(df, "share", "chip = k0", 2015, running="year")
     assert nobody_else(table, "year", "chip = k0", "share") == (
-        "the values of share for every chip always add up to 100, so what one gains the others lose")
+        "the values of share for every chip always add up to 100, so what one gains the others "
+        "lose")
     assert "the others" not in f.headline and "There is nobody to compare with" in f.sentence
     assert nobody_else(table, "year", "chip = k0", "sold") == ""  # they can all sell more
     out = run_job(table, Job("subset", "year", ("share", "sold"), unit="chip"),

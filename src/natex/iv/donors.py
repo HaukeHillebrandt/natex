@@ -300,7 +300,8 @@ def select_donors_from_dataset(
         if value is None
     ]
     if missing:
-        raise ValueError(f"donor selection requires unit, time and outcome roles; missing: {missing}")
+        raise ValueError(f"donor selection requires unit, time and outcome roles; missing: "
+                         f"{missing}")
     Y, units, times = unit_time_matrix(dataset.df, spec.unit, spec.time, spec.outcome)
     return select_donors(
         Y, units, times, treated_unit, t0, n_donors=n_donors, scoring=scoring
@@ -414,7 +415,10 @@ def sc_placebo_test(
             else:
                 n_failed += 1
             continue
-        if exclude_poor_fit is not None and res.pre_rmspe > exclude_poor_fit * treated_res.pre_rmspe:
+        if (
+            exclude_poor_fit is not None
+            and res.pre_rmspe > exclude_poor_fit * treated_res.pre_rmspe
+        ):
             poor_fit_units.append(u)
             continue
         if np.isinf(ratio):

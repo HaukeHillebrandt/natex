@@ -57,13 +57,13 @@ def without_drawn(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
         drawn = np.logical_or.reduce([np.zeros(len(df), dtype=bool), *(rows[k] for k in lines)])
         if drawn.any() and not drawn.all():
             rest, more = without_drawn(df[~drawn].reset_index(drop=True))
-            return rest, [f"{int(drawn.sum()):,} of {len(df):,} rows are points of drawn lines and no "
-                          f"observations. They are left out: {c} = {all_of(lines, 5)}", *more]
+            return rest, [f"{int(drawn.sum()):,} of {len(df):,} rows are points of drawn lines and "
+                          f"no observations. They are left out: {c} = {all_of(lines, 5)}", *more]
         late = [k for k in rows if TO_COME.search(k)]
         if late:
             n = int(sum(rows[k].sum() for k in late))
-            notes.append(f"{n:,} {'row is' if n == 1 else 'rows are'} about something that was only "
-                         f"planned or expected: {c} = {all_of(late, 5)}")
+            notes.append(f"{n:,} {'row is' if n == 1 else 'rows are'} about something that was "
+                         f"only planned or expected: {c} = {all_of(late, 5)}")
     return df, notes
 
 
@@ -86,7 +86,8 @@ def _left_over(columns: dict, measured: set, rows: np.ndarray, degree: int) -> f
     for c in measured - {axis} if axis is not None else ():
         x, y = columns[axis][rows], columns[c][rows]
         if not np.isfinite(y).any() or np.nanmin(y) == np.nanmax(y) or (
-                np.unique(y).size == y.size == np.ptp(y) + 1):  # the same everywhere, or row numbers
+                # the same everywhere, or row numbers
+                np.unique(y).size == y.size == np.ptp(y) + 1):
             continue
         if not np.isfinite(y).all():
             return np.inf

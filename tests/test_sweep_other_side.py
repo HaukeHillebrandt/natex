@@ -91,7 +91,8 @@ def test_the_note_names_what_is_not_told_and_why(monkeypatch):
     assert [f.test.group for f in out.findings] == ["town = T00"]
     note = next(n for n in out.notes if "a finding seen from another side: " in n)
     assert "rate for town = T05 in 1995 and rate for all rows in 1995" in note
-    assert note.endswith(" (gone without the rows of town = T00). They are only listed in tests.csv")
+    assert note.endswith(" (gone without the rows of town = T00). They are only listed in "
+                         "tests.csv")
 
 
 def test_a_part_of_the_group_is_called_one():

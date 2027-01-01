@@ -68,7 +68,8 @@ def test_dates_numbers_and_answers_become_numbers_and_names_stay():
 
 def test_missing_cells_stay_missing():
     df = pd.DataFrame({"d": ["2020-01-01", None, "2021-01-01"], "a": ["yes", None, "no"],
-                       "b": pd.array([True, None, False], dtype="boolean"), "x": ["1,000", "", "3"]})
+                       "b": pd.array([True, None, False], dtype="boolean"),
+                       "x": ["1,000", "", "3"]})
     out, _ = typed_frame(df)
     assert out["d"].isna().tolist() == out["a"].isna().tolist() == [False, True, False]
     assert out["b"].isna().tolist() == [False, True, False]
@@ -102,8 +103,12 @@ def test_declared_dates_are_accepted():
 def test_a_cutoff_is_declared_the_way_the_column_is_written():
     """A file with months like 202001 gets --cutoff month=202001, and rent=202001 is money."""
     month = _MONTHS.dt.year * 100 + _MONTHS.dt.month
-    df = pd.DataFrame({"month": month, "rent": 200_000 + 37 * np.arange(120), "y": np.arange(120.0)})
-    declared = DeclaredInputs(cutoffs={"month": 202001, "rent": 202001}, thresholds={"month": "2020-01"})
+    df = pd.DataFrame(
+        {"month": month, "rent": 200_000 + 37 * np.arange(120), "y": np.arange(120.0)}
+    )
+    declared = DeclaredInputs(
+        cutoffs={"month": 202001, "rent": 202001}, thresholds={"month": "2020-01"}
+    )
     plans, on_scale = resolve_applicability(profile(df), None, declared, None)
     assert on_scale.cutoffs == {"month": (2020.0,), "rent": (202001.0,)}
     assert on_scale.thresholds == {"month": (2020.0,)}
@@ -291,7 +296,8 @@ _GOALS = np.random.default_rng(3).poisson(np.random.default_rng(4).gamma(1.5, 5,
 @pytest.mark.parametrize("name,values", [
     ("year", _YEARS), ("Fiscal Year", _YEARS), ("FY", _YEARS), ("birth_year", _YEARS),
     ("year", 2005 + np.arange(200) / 12), ("decade", 1900 + 10 * np.repeat(np.arange(9), 20)),
-    ("Released", np.repeat(np.arange(2012, 2024), 20)), ("cohort", np.repeat(np.arange(2001, 2009), 9)),
+    ("Released", np.repeat(np.arange(2012, 2024), 20)),
+    ("cohort", np.repeat(np.arange(2001, 2009), 9)),
     ("t", np.repeat(np.arange(20), 10)), ("week", np.repeat(np.arange(1, 21), 10)),
     ("week_no", np.repeat(np.arange(1, 53), 4)), ("WeekNumber", np.repeat(np.arange(1, 53), 4)),
     ("wave", np.tile([1, 2], 50)), ("period", np.tile([0, 1], 50)),
@@ -304,7 +310,8 @@ _GOALS = np.random.default_rng(3).poisson(np.random.default_rng(4).gamma(1.5, 5,
     ("yearel", 1946 + 2 * _RNG.integers(0, 27, 300)), ("Jahr", np.arange(1950, 2021)),
     ("yr", np.tile([0, 1], 50)), ("Time", np.tile([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 21], 9)),
     ("model year", 70 + _RNG.integers(0, 13, 300)), ("YrSold", _RNG.integers(2006, 2011, 300)),
-    ("time (hours)", np.repeat(np.arange(24), 5)), ("year", 1950 + np.round(np.arange(120) / 12, 3)),
+    ("time (hours)", np.repeat(np.arange(24), 5)),
+    ("year", 1950 + np.round(np.arange(120) / 12, 3)),
     ("weeks", np.tile(np.arange(20), 10)), ("days", np.arange(120)),
     ("months", np.repeat([0, 6, 12, 36], [100, 90, 70, 40])),
     ("Years", np.repeat(np.arange(1960, 2020), np.arange(60) // 3 + 1)),  # more and more units
@@ -354,21 +361,24 @@ def test_a_clock_is_known_by_whole_words_and_values_that_count(name, values):
     ("grace_period", 10 + np.arange(200) % 20), ("number_of_weeks", np.arange(200) % 30),
     ("income per year", np.arange(200) % 60), ("age_years", 18 + np.arange(200) % 60),
     ("days_since_birth", 7300 + np.arange(200)), ("score_wave2", np.arange(200) % 9),
-    ("fy2020", np.arange(200) % 40), ("day_of_week", np.arange(200) % 7), ("t_stat", np.arange(200) % 9),
+    ("fy2020", np.arange(200) % 40), ("day_of_week", np.arange(200) % 7),
+    ("t_stat", np.arange(200) % 9),
     ("YearsCode", np.arange(200) % 45), ("study time", 1 + np.arange(200) % 4),
     ("num_days", np.arange(200) % 30), ("time_to_event", np.arange(200) % 60),
     ("YearsSinceLastPromotion", np.arange(200) % 15), ("Day Mins", np.arange(200) % 90),
     ("hours_per_week", np.arange(200) % 60), ("reviews_per_month", np.arange(200) % 9),
     ("dep_time", _RNG.integers(500, 2359, 200)), ("YearsAtCompany", np.arange(200) % 40),
     # flags are answers, not two periods
-    ("T", np.arange(200) % 2), ("part_time", np.arange(200) % 2), ("first_year", np.arange(200) % 2),
+    ("T", np.arange(200) % 2), ("part_time", np.arange(200) % 2),
+    ("first_year", np.arange(200) % 2),
     ("season", np.arange(200) % 2), ("in_season", np.arange(200) % 2),
     # the values do not count: scores and money stay measurements under any name
     ("t", _RNG.lognormal(3, 1, 200)), ("weeks_z", _RNG.normal(size=200)),
     ("elo", _RNG.integers(1820, 2090, 200)), ("sqft", _RNG.integers(1800, 2100, 200)),
     # weeks worked in a year and years in a league: some lengths are common, others rare
     ("weeks", np.r_[np.zeros(300), np.full(200, 52), np.arange(53)]),
-    ("years", _RNG.geometric(0.2, 300)), ("years", np.repeat(np.arange(1, 21), np.arange(40, 0, -2))),
+    ("years", _RNG.geometric(0.2, 300)),
+    ("years", np.repeat(np.arange(1, 21), np.arange(40, 0, -2))),
     # something measured over a stretch of time, whatever the order of the words
     ("hours_last_week", _HOURS), ("hours_worked_last_week", _HOURS), ("hours_week", _HOURS),
     ("drinks_last_week", _RNG.poisson(3, 400)), ("visits_month", 1 + _RNG.poisson(2, 400)),
@@ -464,7 +474,8 @@ _MONTHS = pd.Series(pd.date_range("2018-03-01", periods=30, freq="MS").repeat(4)
     lambda m: m.dt.strftime("%d.%m.%Y"), lambda m: m.dt.strftime("%d/%m/%Y"),
     lambda m: m.dt.strftime("%m/%d/%Y"), lambda m: m.dt.strftime("%a %b %d %Y"),
     lambda m: m.dt.strftime("%YM%m"), lambda m: m.dt.strftime("%Y:%m"),
-    lambda m: m.dt.strftime("%d%b%Y").str.upper(), lambda m: m.dt.strftime("%d%b%Y:%H:%M:%S"),  # SAS
+    # SAS
+    lambda m: m.dt.strftime("%d%b%Y").str.upper(), lambda m: m.dt.strftime("%d%b%Y:%H:%M:%S"),
     lambda m: m.dt.strftime("%b%Y").str.upper(), lambda m: m.dt.strftime("%Y %b").str.upper(),
     lambda m: m.dt.strftime("%b%y").str.upper(), lambda m: m.dt.strftime("%b %y"),
     lambda m: m.dt.strftime("%m.%Y"), lambda m: m.dt.strftime("%m.%Y").astype(float),
@@ -492,7 +503,8 @@ def _days_since(origin):
     ("when", _days_since("1960-01-01")), ("when", _days_since("1970-01-01")),  # Stata, R
     ("when", _days_since("1899-12-30")),  # Excel
     ("when", lambda m: m.dt.year + m.dt.month / 100), ("when", lambda m: m.dt.strftime("%b-%y")),
-    ("when", lambda m: m.dt.strftime("%b '%y")), ("sold_date", lambda m: m.dt.strftime("%-m%d%y").astype(int)),
+    ("when", lambda m: m.dt.strftime("%b '%y")),
+    ("sold_date", lambda m: m.dt.strftime("%-m%d%y").astype(int)),
     ("timestamp", lambda m: (m - pd.Timestamp("1970-01-01")).dt.total_seconds()),
     ("created", lambda m: (m - pd.Timestamp("1970-01-01")).dt.total_seconds() * 1000),
 ], ids=["1960", "1970", "1900", "2018.03", "Mar-18", "Mar '18", "30118", "seconds", "milliseconds"])
@@ -517,7 +529,8 @@ def test_numbers_that_are_no_dates_stay_numbers():
     df = pd.DataFrame({"zip": rng.integers(10101, 10130, 90), "price": rng.uniform(1, 9, 90),
                        "revenue": rng.integers(1_500_000_000, 1_700_000_000, 90),
                        "steps": np.arange(90) * 30, "wage": 1800 + rng.integers(1, 99, 90) / 100,
-                       "rate": np.arange(90) % 12 + 1.2, "race": [f"Marathon{i}" for i in range(1930, 2020)],
+                       "rate": np.arange(90) % 12 + 1.2,
+                       "race": [f"Marathon{i}" for i in range(1930, 2020)],
                        "weight": 1800 + np.arange(90) // 9 + (np.arange(90) % 9 + 1) / 10})
     assert not [v.key for v in build_table(df).of_kind("time")]
     days = pd.DataFrame({"date": np.arange(10775, 11075), "y": 1.0})  # 10775 is no 7 January 1975
@@ -534,7 +547,9 @@ def test_quarters_half_years_and_seasons_begin_with_their_first_day(spell, start
                           t=f"{m.year % 100 + 1:02d}", z=m.year + 1,
                           season=["Winter", "spring", "Summer", "Fall"][m.quarter - 1])
              for m in _MONTHS]
-    month = {"Q": 3 * (_MONTHS.dt.quarter - 1) + 1, "H": 1 + 6 * (_MONTHS.dt.month > 6), "Y": 1}[start]
+    month = {"Q": 3 * (_MONTHS.dt.quarter - 1) + 1, "H": 1 + 6 * (_MONTHS.dt.month > 6), "Y": 1}[
+        start
+    ]
     want = pd.to_datetime(pd.DataFrame({"year": _MONTHS.dt.year, "month": month, "day": 1}))
     clock = build_table(pd.DataFrame({"when": cells, "y": np.arange(120.0)}))["when"]
     np.testing.assert_allclose(clock.values, dates_to_decimal_years(want))
@@ -561,7 +576,9 @@ def test_weeks_of_a_year_and_months_with_a_common_beginning():
     iso = weeks.dt.isocalendar()
     for spell in ("{}-W{:02d}", "{}w{}"):
         s = pd.Series([spell.format(y, w) for y, w in zip(iso.year, iso.week)])
-        np.testing.assert_allclose(typed_frame(pd.DataFrame({"w": s}))[0]["w"], dates_to_decimal_years(weeks))
+        np.testing.assert_allclose(
+            typed_frame(pd.DataFrame({"w": s}))[0]["w"], dates_to_decimal_years(weeks)
+        )
     november = pd.Series(["2010-11", "2010-12", "2011-01"] * 20)  # months, not seasons
     assert typed_frame(pd.DataFrame({"m": november}))[0]["m"][0] == read_value("2010-11-01")
 
@@ -569,7 +586,8 @@ def test_weeks_of_a_year_and_months_with_a_common_beginning():
 @pytest.mark.parametrize("cells, years", [
     (["2001-2003", "2004-2006", "2007-2009"], [2001, 2004, 2007]),
     (["1981–1984", "1989–1993", "1994–1998"], [1981, 1989, 1994]),
-    (["2010-3344", "2010-3345", "2011-3346"], None), (["1000-1999", "2000-2999", "3000-3999"], None)])
+    (["2010-3344", "2010-3345", "2011-3346"], None),
+    (["1000-1999", "2000-2999", "3000-3999"], None)])
 def test_periods_of_several_years_begin_with_their_first_year(cells, years):
     read = typed_frame(pd.DataFrame({"period": cells * 20}))[0]["period"]
     assert read[:3].tolist() == (cells if years is None else years)
@@ -579,7 +597,9 @@ def test_periods_of_several_years_begin_with_their_first_year(cells, years):
 def test_quarters_are_read_in_both_orders(spell):
     s = pd.Series([spell.format(y=m.year, q=m.quarter) for m in _MONTHS])
     start = pd.Series(pd.PeriodIndex(_MONTHS, freq="Q").start_time)
-    np.testing.assert_allclose(typed_frame(pd.DataFrame({"q": s}))[0]["q"], dates_to_decimal_years(start))
+    np.testing.assert_allclose(
+        typed_frame(pd.DataFrame({"q": s}))[0]["q"], dates_to_decimal_years(start)
+    )
 
 
 def test_one_column_has_one_order_of_day_and_month():
@@ -592,8 +612,14 @@ def test_one_column_has_one_order_of_day_and_month():
 
 def test_numbers_that_only_resemble_months_stay_numbers():
     rng = np.random.default_rng(0)
-    df = pd.DataFrame({"rent": rng.integers(190_000, 210_000, 60), "city_code": 100 * rng.integers(1901, 2099, 60),
-                       "odds": rng.choice(["1/2", "3/4", "5/6"], 60), "sizes": rng.choice(["1-5", "6-10"], 60)})
+    df = pd.DataFrame(
+        {
+            "rent": rng.integers(190_000, 210_000, 60),
+            "city_code": 100 * rng.integers(1901, 2099, 60),
+            "odds": rng.choice(["1/2", "3/4", "5/6"], 60),
+            "sizes": rng.choice(["1-5", "6-10"], 60),
+        }
+    )
     df["wage"] = np.round(rng.uniform(1850, 2010, 60), 1)  # 1850.5 is no May 1850
     df["price"] = [f"{x:.1f}" for x in df["wage"]]
     out, read_as = typed_frame(df)
@@ -603,13 +629,24 @@ def test_numbers_that_only_resemble_months_stay_numbers():
 
 
 def test_commas_are_thousands_or_decimals():
-    df = pd.DataFrame({"us": ["$1,200.50", "-3,400", "12", "1,234,567"], "lakh": ["1,00,000", "12,34,567", "7", "80"],
-                       "eu": ["12,5", "7,25", "100,0", "3"], "share": ["12%", "7.5%", None, "100 %"]})
+    df = pd.DataFrame(
+        {
+            "us": ["$1,200.50", "-3,400", "12", "1,234,567"],
+            "lakh": ["1,00,000", "12,34,567", "7", "80"],
+            "eu": ["12,5", "7,25", "100,0", "3"],
+            "share": ["12%", "7.5%", None, "100 %"],
+        }
+    )
     out, _ = typed_frame(df)
     assert out["us"].tolist() == [1200.5, -3400, 12, 1234567]
     assert out["lakh"].tolist() == [100000, 1234567, 7, 80]
     assert out["eu"].tolist() == [12.5, 7.25, 100, 3]
-    assert out["share"].tolist()[:2] == [12, 7.5] and out["share"].isna().tolist() == [False, False, True, False]
+    assert out["share"].tolist()[:2] == [12, 7.5] and out["share"].isna().tolist() == [
+        False,
+        False,
+        True,
+        False,
+    ]
 
 
 @pytest.mark.parametrize("texts,numbers", [
@@ -633,8 +670,10 @@ def test_numbers_are_read_with_their_units_and_signs(texts, numbers):
 
 
 @pytest.mark.parametrize("texts", [
-    ["10-19", "20-29", "30-39"], ["<50", "50+"], ["1/2", "3/4"], ["5 km", "300 miles"], ["15B", "3A", "12C"],
-    ["25:23", "17:25"], ["16:9", "4:3"], ["5 (km)", "3 (mi)"], ["030 555 1234", "030 555 9876"], ["10.0.0.1", "10.0.0.2"], ["B12", "B7"],
+    ["10-19", "20-29", "30-39"], ["<50", "50+"], ["1/2", "3/4"], ["5 km", "300 miles"],
+    ["15B", "3A", "12C"],
+    ["25:23", "17:25"], ["16:9", "4:3"], ["5 (km)", "3 (mi)"], ["030 555 1234", "030 555 9876"],
+    ["10.0.0.1", "10.0.0.2"], ["B12", "B7"],
     ["12 High Street", "7 Low Road"], ["1st", "2nd", "3rd"], ["1,2,3", "4,5"]])
 def test_texts_that_only_begin_with_a_number_stay_texts(texts):
     assert parse_numbers(pd.Series(texts)) is None
@@ -653,13 +692,18 @@ def test_a_rule_can_start_at_a_time_of_day():
     assert read_value("22:00") == 22
 
 
-@pytest.mark.parametrize("mark", ["..", ":", ".", "-", "\u2013", "*", "n.a.", "N.A.", "missing", "#DIV/0!", "unknown"])
+@pytest.mark.parametrize("mark", ["..", ":", ".", "-", "\u2013", "*", "n.a.", "N.A.", "missing",
+                                  "#DIV/0!", "unknown"])
 def test_marks_for_no_value_do_not_hide_numbers_or_dates(mark):
     """World Bank, Eurostat and FRED tables mark gaps, which made every column a text."""
     rng = np.random.default_rng(0)
-    df = pd.DataFrame({"gdp": [f"{v:,.1f}" for v in rng.uniform(100, 9000, 300)],
-                       "ended": pd.date_range("2001-01-31", periods=300, freq="ME").strftime("%d.%m.%Y"),
-                       "tier": np.tile(["gold", "tin", "lead"], 100)}).astype(object)
+    df = pd.DataFrame(
+        {
+            "gdp": [f"{v:,.1f}" for v in rng.uniform(100, 9000, 300)],
+            "ended": pd.date_range("2001-01-31", periods=300, freq="ME").strftime("%d.%m.%Y"),
+            "tier": np.tile(["gold", "tin", "lead"], 100),
+        }
+    ).astype(object)
     gap = rng.random(300) < 0.3
     whole, _ = typed_frame(df)
     df.loc[gap, ["gdp", "ended"]] = mark
@@ -714,10 +758,12 @@ def test_numbers_that_mean_no_answer_are_missing(name, answers, codes):
     np.testing.assert_array_equal(out[name].isna(), gone)
 
 
-@pytest.mark.parametrize("never", ["9999-12-31", "0001-01-01", "1900-01-01", "1970-01-01", "2099-12-31"])
+@pytest.mark.parametrize("never", ["9999-12-31", "0001-01-01", "1900-01-01", "1970-01-01",
+                                   "2099-12-31"])
 @pytest.mark.parametrize("stamps", [True, False])
 def test_a_date_that_means_never_is_missing(never, stamps):
-    """Databases write 9999-12-31 for a contract without an end. It made a clock to the year 10,000."""
+    """Databases write 9999-12-31 for a contract without an end. It made a clock to the year
+    10,000."""
     ended = pd.Series(pd.date_range("2001-01-01", periods=300, freq="20D").strftime("%Y-%m-%d"))
     ended[::7] = never
     if stamps:
@@ -727,7 +773,9 @@ def test_a_date_that_means_never_is_missing(never, stamps):
     assert out["ended"].isna().tolist() == (np.arange(300) % 7 == 0).tolist()
     assert read_as == {"ended": "date", f"'{never.lstrip('0' * stamps)}' in ended": "missing"}
     assert next(c for c in profile(df).columns if c.name == "ended").is_time_like
-    born = pd.DataFrame({"born": pd.date_range("1900-01-01", "1999-12-31", periods=300).normalize()})
+    born = pd.DataFrame(
+        {"born": pd.date_range("1900-01-01", "1999-12-31", periods=300).normalize()}
+    )
     assert typed_frame(born)[0]["born"].notna().all()  # some people were born on that day
 
 
@@ -854,11 +902,23 @@ def test_words_beside_few_numbers_are_answers():
 
 def test_signs_and_words_that_are_answers_stay():
     n = np.arange(120)
-    df = pd.DataFrame({"test": np.where(n % 2, "+", "-"), "stars": np.array(["*", "**", "***"])[n % 3],
-                       "law": np.where(n % 3, "yes", "-"), "tooth": np.where(n % 2, "present", "missing"),
-                       "grade": np.array(["1", "2", "3", "other"])[n % 4]})
+    df = pd.DataFrame(
+        {
+            "test": np.where(n % 2, "+", "-"),
+            "stars": np.array(["*", "**", "***"])[n % 3],
+            "law": np.where(n % 3, "yes", "-"),
+            "tooth": np.where(n % 2, "present", "missing"),
+            "grade": np.array(["1", "2", "3", "other"])[n % 4],
+        }
+    )
     out, _ = typed_frame(df)
-    for column, level in [("test", "+"), ("stars", "**"), ("law", "yes"), ("tooth", "missing"), ("grade", "other")]:
+    for column, level in [
+        ("test", "+"),
+        ("stars", "**"),
+        ("law", "yes"),
+        ("tooth", "missing"),
+        ("grade", "other"),
+    ]:
         flags = [c for c in out if c.startswith(f"{column} = ")]
         assert flags and out[flags].notna().all(axis=None), column
         assert column == "test" or f"{column} = {level}" in out or len(flags) == 1
@@ -878,7 +938,9 @@ def test_columns_of_every_kind_are_read():
     df.insert(2, "x", np.arange(n) * 7 % 11 / 9, allow_duplicates=True)
     out, read_as = typed_frame(df)
     assert {"0", "x", "x.1", "size = (2, 5]", "tags = [0]"} <= set(out)
-    assert read_as | {"month": "date", "born": "date", "paid": "number", "flag": "yes/no"} == read_as
+    assert (
+        read_as | {"month": "date", "born": "date", "paid": "number", "flag": "yes/no"} == read_as
+    )
     assert out["stay"].tolist()[:3] == [0, 1, 2] and out["month"].iloc[12] == 2002
     kinds = {v.key: v.kind for v in build_table(df).variables}
     assert (kinds["month"], kinds["stay"], kinds["x.1"]) == ("time", "numeric", "numeric")
@@ -891,30 +953,39 @@ def test_columns_of_every_kind_are_read():
     (True, ["post", "After", "after_2010", "post2008", "Post-treatment", "post_reform", "follow_up",
             "FollowUp", "endline", "pre_post", "prepost", "wave", "period", "wave_2", "year2"]),
     (False, ["pre", "before", "baseline", "pre_period", "PreTreatment", "before_2010", "wave_1"]),
-    (None, ["part_time", "full_time", "first_time_buyer", "year_round", "after_school", "T", "visit",
-            "post_office", "after_tax", "post_menopausal", "treated_post", "treat_after", "prior",
-            "baseline_smoker", "follow_rules", "first_year", "sometimes", "member"])])
+    (None, ["part_time", "full_time", "first_time_buyer", "year_round", "after_school", "T",
+            "visit", "post_office", "after_tax", "post_menopausal", "treated_post", "treat_after",
+            "prior", "baseline_smoker", "follow_rules", "first_year", "sometimes", "member"])])
 def test_a_yes_no_column_that_tells_two_periods_apart(later, names):
     """Women in part-time jobs earn less: "a drop in wage for female with part_time" was a
     comparison over time. And with pre_post = 1 afterwards a gain was told as a drop."""
     assert [name for name in names if one_is_later(name) is not later] == []
 
 
-@pytest.mark.parametrize("name, cells, numbers", [
-    ("wave", ["Wave 1", "Wave 2", "Wave 3"], [1, 2, 3]), ("time", ["T0", "T1"], [0, 1]),
-    ("visit", ["Baseline", "Week 4", "Week 12"], [0, 4, 12]), ("month", ["M01", "M02", "M12"], [1, 2, 12]),
-    ("time", ["baseline", "6 months", "12 months"], [0, 6, 12]),
-    ("period", ["period 1", None, "period 2"], [1, np.nan, 2]),
-    ("month", ["January", "february", "March", "October"], [1, 2, 3, 10]),
-    ("Month", ["Jan", "Sept", "Dec"], [1, 9, 12]), ("month", ["May", "Oct."], [5, 10]),
-    ("round", ["3rd round", "1st round", "2nd round"], [3, 1, 2]),
-    ("survey_round", ["Baseline", "Midline", "Endline"], [0, 1, 2]),
-    ("time", ["Pre", "Post", "Follow-up"], [0, 1, 2]),
-    ("visit", ["baseline", "follow-up 1", "Follow up 2"], [0, 1, 2]),
-    ("visit", ["Baseline", "3", "6", "12"], [0, 3, 6, 12]),
-    ("week", ["Week -4", "Week 0", "Week 4"], [-4, 0, 4]), ("time", ["T-1", "T0", "T+1"], [-1, 0, 1]),
-    ("time", ["-6 months", "baseline", "6 months"], [-6, 0, 6]),
-    ("wave", ["wave-1", "wave-2", "wave-3"], [1, 2, 3]), ("wave", ["wave - 1", "wave - 2"], [1, 2])])
+@pytest.mark.parametrize(
+    "name, cells, numbers",
+    [
+        ("wave", ["Wave 1", "Wave 2", "Wave 3"], [1, 2, 3]),
+        ("time", ["T0", "T1"], [0, 1]),
+        ("visit", ["Baseline", "Week 4", "Week 12"], [0, 4, 12]),
+        ("month", ["M01", "M02", "M12"], [1, 2, 12]),
+        ("time", ["baseline", "6 months", "12 months"], [0, 6, 12]),
+        ("period", ["period 1", None, "period 2"], [1, np.nan, 2]),
+        ("month", ["January", "february", "March", "October"], [1, 2, 3, 10]),
+        ("Month", ["Jan", "Sept", "Dec"], [1, 9, 12]),
+        ("month", ["May", "Oct."], [5, 10]),
+        ("round", ["3rd round", "1st round", "2nd round"], [3, 1, 2]),
+        ("survey_round", ["Baseline", "Midline", "Endline"], [0, 1, 2]),
+        ("time", ["Pre", "Post", "Follow-up"], [0, 1, 2]),
+        ("visit", ["baseline", "follow-up 1", "Follow up 2"], [0, 1, 2]),
+        ("visit", ["Baseline", "3", "6", "12"], [0, 3, 6, 12]),
+        ("week", ["Week -4", "Week 0", "Week 4"], [-4, 0, 4]),
+        ("time", ["T-1", "T0", "T+1"], [-1, 0, 1]),
+        ("time", ["-6 months", "baseline", "6 months"], [-6, 0, 6]),
+        ("wave", ["wave-1", "wave-2", "wave-3"], [1, 2, 3]),
+        ("wave", ["wave - 1", "wave - 2"], [1, 2]),
+    ],
+)
 def test_numbered_periods_are_a_clock(name, cells, numbers):
     """Surveys and trials write "Wave 2", "Week 12" or "March": the column was a category, so
     nobody was seen to be followed over time."""
@@ -976,7 +1047,11 @@ def test_year_and_month_columns_join_to_one_clock():
     when = _MONTHS
     want = when.dt.year + (when.dt.dayofyear - 1) / np.where(when.dt.is_leap_year, 366, 365)
     years, first = when.dt.year, when.dt.month
-    for month, name in ((first, "month"), (when.dt.strftime("%B"), "Month"), (when.dt.strftime("%b"), "mon")):
+    for month, name in (
+        (first, "month"),
+        (when.dt.strftime("%B"), "Month"),
+        (when.dt.strftime("%b"), "mon"),
+    ):
         out, read_as = typed_frame(pd.DataFrame({"year": years, name: month, "y": 1.5 * first}))
         np.testing.assert_allclose(out[f"year + {name}"], want)
         assert read_as[f"year + {name}"] == "date"
@@ -1005,7 +1080,11 @@ def test_year_and_week_columns_join_to_one_clock(year, week, count):
         y, w = middle.dt.year, (middle.dt.dayofyear - 1) // 7 + 1
     else:
         y = day.dt.year
-        w = (day.dt.dayofyear - 1) // 7 + 1 if count == "plain" else day.dt.strftime("%W").astype(int)
+        w = (
+            (day.dt.dayofyear - 1) // 7 + 1
+            if count == "plain"
+            else day.dt.strftime("%W").astype(int)
+        )
     df = pd.DataFrame({year: y.astype(int), week: w.astype(int)}).drop_duplicates(ignore_index=True)
     first = day[~pd.DataFrame({"y": y, "w": w}).duplicated()]
     out, read_as = typed_frame(df.assign(ili=np.arange(len(df)) % 7 + 0.5))
@@ -1036,7 +1115,9 @@ def test_a_series_with_its_date_in_two_columns_is_one_series(part, every, period
 
 def test_weeks_that_are_no_weeks_of_the_year_are_not_joined():
     """17 weeks of a football season begin in autumn, and the weeks of a treatment anywhere."""
-    season = pd.DataFrame({"year": np.repeat(range(2010, 2020), 17), "week": np.tile(range(1, 18), 10)})
+    season = pd.DataFrame(
+        {"year": np.repeat(range(2010, 2020), 17), "week": np.tile(range(1, 18), 10)}
+    )
     day = pd.Series(pd.date_range("2013-01-07", periods=150, freq="7D"))
     dated = pd.DataFrame({"start": day, "year": day.dt.year, "week": day.dt.isocalendar().week})
     other = pd.DataFrame({"birth_year": day.dt.year, "week": day.dt.isocalendar().week.astype(int)})

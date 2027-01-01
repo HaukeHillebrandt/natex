@@ -856,7 +856,8 @@ def rows_by_place(place: np.ndarray) -> list[np.ndarray]:
 
 
 def _levels(Y: np.ndarray, use: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Unit and period effects of the cells in ``use`` (alternating projections); NaN without any."""
+    """Unit and period effects of the cells in ``use`` (alternating projections); NaN without
+    any."""
     fill = np.where(use, Y, 0.0)
     nu, nt = use.sum(axis=-1), use.sum(axis=-2)
     unit_mean = fill.sum(axis=-1) / np.maximum(nu, 1)
@@ -1219,7 +1220,11 @@ def adoption_effect(
 
     none = np.zeros((1, periods.size), dtype=bool)  # the last line: a unit without a history
     no_comparison, in_force, started = (np.r_[x, none] for x in (spared, live, later))
-    enters, leaves, clock = np.append(enter, 0), np.append(last, periods.size), np.r_[k, index[None]]
+    enters, leaves, clock = (
+        np.append(enter, 0),
+        np.append(last, periods.size),
+        np.r_[k, index[None]],
+    )
     age = np.r_[since, index[None]]
 
     def parts(given: np.ndarray):

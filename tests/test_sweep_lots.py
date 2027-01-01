@@ -43,7 +43,9 @@ def test_rows_that_come_in_lots_of_five(per_day):
 def test_busy_years_and_quiet_days_make_no_lots():
     """Twice as many rows every two years, fewer in summer, hardly any at Christmas."""
     k = np.arange(2920)
-    rate = (1 + 0.4 * np.sin(2 * np.pi * k / 365)) * np.where(k % 365 > 357, 0.2, 1) * 2 ** (k / 730)
+    rate = (
+        (1 + 0.4 * np.sin(2 * np.pi * k / 365)) * np.where(k % 365 > 357, 0.2, 1) * 2 ** (k / 730)
+    )
     assert _each(_arrivals(np.random.default_rng(0), rate)) == 1
 
 

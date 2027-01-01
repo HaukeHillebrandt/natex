@@ -15,7 +15,9 @@ def _entropy(p: float) -> float:
     return float(-p * np.log2(p) - (1 - p) * np.log2(1 - p))
 
 
-def normalized_information_gain(true_D: np.ndarray, members: np.ndarray, group1: np.ndarray) -> float:
+def normalized_information_gain(
+    true_D: np.ndarray, members: np.ndarray, group1: np.ndarray
+) -> float:
     t = true_D[members].astype(bool)
     h = _entropy(t.mean())
     if h == 0.0:

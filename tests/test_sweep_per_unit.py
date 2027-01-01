@@ -63,7 +63,8 @@ def _turn(table, running, column, c, kind):
 
 
 @pytest.mark.parametrize("values, amounts", [
-    ([0, 5000], {"col": {0, 5000}}), ([1.5, 1.25], {"col": {1.25, 1.5}}), ([0, 1], {}), ([1, 2], {}),
+    ([0, 5000], {"col": {0, 5000}}), ([1.5, 1.25], {"col": {1.25, 1.5}}), ([0, 1], {}),
+    ([1, 2], {}),
     (["gold", "silver"], {}), ([20, 15, 30], {"col": {20, 15, 30}}), ([1, 2, 3], {})])
 def test_two_amounts_are_an_amount_and_yes_or_no_is_none(values, amounts):
     table = build_table(pd.DataFrame({"col": np.resize(values, 90), "y": np.arange(90.0) ** 1.5}))
@@ -90,7 +91,8 @@ def test_an_amount_behind_a_yes_or_no_column_is_not_lost():
 
 
 @pytest.mark.parametrize("name, values, amount", [
-    ("injtype", range(1, 9), False), ("injtype", range(3, 11), True), ("lessons", range(1, 9), True),
+    ("injtype", range(1, 9), False), ("injtype", range(3, 11), True),
+    ("lessons", range(1, 9), True),
     ("hours", [0, 1, 2], True), ("hours", [1, 2], True), ("hours", [0, 1], False),
     ("status", range(4), False), ("tax", range(1, 9), True), ("copay_eur", range(1, 9), True),
     ("tax", [-1, 0, 1], False), ("Q2_8", [-1, 1, 2, 3, 4], False), ("Q2_8", [-2, 1, 4], True)])
@@ -209,7 +211,9 @@ def test_a_grant_is_told_per_unit_of_it(tmp_path):
 
 def test_a_discount_is_told_for_every_unit_less():
     f = _lead(_sweep(_grants(low=20, high=15, per=-1.0)), "results", "points")
-    assert "There grant goes from 20 to 15: for every 1 less, the average of results is" in f.sentence
+    assert (
+        "There grant goes from 20 to 15: for every 1 less, the average of results is" in f.sentence
+    )
     size, low, high = map(float, re.search(
         r"for every 1 less, the average of results is (\S+) higher \(95% interval (\S+) to (\S+)\)",
         f.sentence).groups())
@@ -257,8 +261,11 @@ def test_an_amount_that_not_everybody_takes():
     f = _lead(_sweep(df), "visits", "points")
     assert f.effect.per_unit.of == "aid"
     assert f.effect.per_unit.estimate == pytest.approx(0.002, rel=0.4)
-    assert re.search(r"For the rows that switch there, the average of visits is \S+ higher for every "
-                     r"1000 more of aid \(95% interval \S+ to \S+\)\.", f.sentence)
+    assert re.search(
+        r"For the rows that switch there, the average of visits is \S+ higher for every "
+        r"1000 more of aid \(95% interval \S+ to \S+\)\.",
+        f.sentence,
+    )
 
 
 def test_a_yes_or_no_that_everybody_follows_says_nothing_twice():
@@ -353,7 +360,9 @@ def test_a_price_that_changes_once_in_a_series():
     df = pd.DataFrame({"year": year, "price": price,
                        "sales": 500 + 0.5 * (year - 1950) - 6 * price + rng.normal(0, 4, 140)})
     f = _lead(_sweep(df), "sales")
-    assert f.test.design == "its" and "There price goes from 8 to 12: for every 1 more" in f.sentence
+    assert (
+        f.test.design == "its" and "There price goes from 8 to 12: for every 1 more" in f.sentence
+    )
     assert f.effect.per_unit.estimate == pytest.approx(-6, abs=2)
 
 
@@ -362,7 +371,8 @@ def test_outcomes_on_other_scales():
     rng = np.random.default_rng(7)
     df["price"] = np.exp(2 + 1.1 * rng.normal(size=len(df)) + 0.0004 * df["grant"])
     df["passed"] = (rng.random(len(df)) < 0.3 + 0.00005 * df["grant"]).astype(int)
-    for y, words in (("price", "% higher (95% interval +"), ("passed", " percentage points higher")):
+    for y, words in (("price", "% higher (95% "
+                               "interval +"), ("passed", " percentage points higher")):
         f = _lead(_sweep(df[["points", "grant", y]]), y, "points")
         assert words in f.sentence.split("for every 1000 more")[1], f.sentence
 
@@ -391,8 +401,11 @@ def test_an_answer_of_no_has_a_size_per_unit_too():
     f = next(f for f in out.findings if f.test.kind == "jump")
     assert not f.test.clear
     assert f.effect.per_unit.interval[0] < 0 < f.effect.per_unit.interval[1]
-    assert re.search(r"There grant goes from 0 to 5000, so every 1000 more could change the average of "
-                     r"results by \N{MINUS SIGN}\S+ to \S+\.", f.sentence)
+    assert re.search(
+        r"There grant goes from 0 to 5000, so every 1000 more could change the average of "
+        r"results by \N{MINUS SIGN}\S+ to \S+\.",
+        f.sentence,
+    )
 
 
 @pytest.mark.parametrize("df, column, told, no", [
@@ -440,8 +453,14 @@ def test_what_the_rule_gives_is_no_group_to_leave_out():
     rng = np.random.default_rng(1)
     points, sex = rng.uniform(0, 100, 1500).round(2), rng.choice(["f", "m"], 1500)
     plan = np.select([points < 60, points < 80], ["none", "small"], "large")
-    df = pd.DataFrame({"points": points, "plan": plan, "sex": sex, "results": 20 + 0.05 * points + 4 * (
-        points >= 60) + rng.normal(0, 2.5, 1500)})
+    df = pd.DataFrame(
+        {
+            "points": points,
+            "plan": plan,
+            "sex": sex,
+            "results": 20 + 0.05 * points + 4 * (points >= 60) + rng.normal(0, 2.5, 1500),
+        }
+    )
     f = _lead(_sweep(df, targets=["results"]), "results")
     assert "That is exactly where plan = none and plan = small switch." in f.sentence
     assert _check(f, "no single group").detail == "remains without any one of 2 groups"  # f, m
@@ -452,7 +471,9 @@ def test_an_amount_in_unequal_steps_switches_and_does_not_bend():
     words say so, as they do for one with two levels."""
     rng = np.random.default_rng(0)
     size = np.round(rng.uniform(0, 100, 3000), 1)
-    grant = np.array([0, 100, 250, 1500, 1800])[np.searchsorted([15, 30, 45, 70], size, side="right")]
+    grant = np.array([0, 100, 250, 1500, 1800])[
+        np.searchsorted([15, 30, 45, 70], size, side="right")
+    ]
     f = _lead(_sweep(pd.DataFrame({"size": size, "grant": grant, "score": np.round(
         20 + 0.05 * size + 0.004 * grant + rng.normal(0, 2, 3000), 2)})), "score")
     assert "That is exactly where grant switches. There grant goes from 250 to 1500" in f.sentence
@@ -462,7 +483,9 @@ def test_an_amount_in_unequal_steps_switches_and_does_not_bend():
 def test_unequal_steps_that_only_one_group_gets():
     rng = np.random.default_rng(1)
     size, kind = np.round(rng.uniform(0, 100, 5000), 1), rng.choice(["rural", "urban"], 5000)
-    grant = np.array([0, 100, 250, 1500, 1800])[np.searchsorted([15, 30, 45, 70], size, side="right")]
+    grant = np.array([0, 100, 250, 1500, 1800])[
+        np.searchsorted([15, 30, 45, 70], size, side="right")
+    ]
     grant = np.where(kind == "rural", grant, 0)
     out = _sweep(pd.DataFrame({"size": size, "kind": kind, "grant": grant, "score": np.round(
         20 + 0.05 * size + 0.004 * grant + rng.normal(0, 2, 5000), 2)}), designs=["within"])
@@ -536,25 +559,36 @@ def test_how_much_of_an_amount_not_all_of_them_get():
     df["aid"] = np.where(df.pop("insured") == "yes", rng.integers(5, 30, len(df)) * 100, 0)
     df["visits"] += 0.002 * df["aid"]
     f = _lead(_sweep(df, at=[("points", 60, "aid")], search=False, targets=["visits"]), "visits")
-    assert re.search(r"There the average of aid goes from 0 to [789]\d\d\. The average of visits is \S+ "
-                     r"higher for every 100 more of aid \(95% interval", f.sentence), f.sentence
+    assert re.search(
+        r"There the average of aid goes from 0 to [789]\d\d\. The average of visits is \S+ "
+        r"higher for every 100 more of aid \(95% interval",
+        f.sentence,
+    ), f.sentence
 
 
 def test_an_answer_of_no_for_those_that_switch():
     """Who asks by name also hears how large an effect on those that switch could still be."""
     named = dict(at=[("points", 60, "insured")], search=False, fdr=1, targets=["visits"],
                  designs=["rd"])
-    f = next(f for f in _sweep(_insured(n=900, does=0.0), **named).findings if f.test.kind == "jump")
+    f = next(
+        f for f in _sweep(_insured(n=900, does=0.0), **named).findings if f.test.kind == "jump"
+    )
     assert not f.test.clear and f.effect.per_unit.interval[0] < 0 < f.effect.per_unit.interval[1]
-    assert re.search(r"named in advance: insured\. There the share of rows with insured goes from 0% to "
-                     r"[45]\d%\. For the rows that switch there, the average of visits could change by "
-                     r"\N{MINUS SIGN}\S+ to \S+\.$", f.sentence), f.sentence
+    assert re.search(
+        r"named in advance: insured\. There the share of rows with insured goes from 0% to "
+        r"[45]\d%\. For the rows that switch there, the average of visits could change by "
+        r"\N{MINUS SIGN}\S+ to \S+\.$",
+        f.sentence,
+    ), f.sentence
     df = _insured(n=900, does=0.0, name="aid")
     df["aid"] = np.where(df["aid"] == "yes", 2000, 0)
     f = next(f for f in _sweep(df, **{**named, "at": [("points", 60, "aid")]}).findings
              if f.test.kind == "jump")
-    assert re.search(r"For the rows that switch there, every 1000 more of aid could change the average "
-                     r"of visits by \N{MINUS SIGN}\S+ to \S+\.$", f.sentence)
+    assert re.search(
+        r"For the rows that switch there, every 1000 more of aid could change the average "
+        r"of visits by \N{MINUS SIGN}\S+ to \S+\.$",
+        f.sentence,
+    )
 
 
 def test_a_grant_of_a_thousand_is_not_told_twice():
@@ -569,7 +603,8 @@ def test_too_few_that_switch_are_told_so():
     df = _insured(n=500, seed=3, below=0.45, above=0.55, does=0.0)
     df["visits"] += 5 * (df["points"] >= 60)  # something else changes there
     f = _lead(_sweep(df, at=[("points", 60, "insured")], search=False), "visits")
-    assert f.sentence.endswith("Too few rows switch there to say what insured does for each of them.")
+    assert f.sentence.endswith("Too few rows switch there to say what insured does for each of "
+                               "them.")
     assert np.isinf(f.effect.per_unit.interval).all()
     assert f.effect.per_unit.told.endswith("the data cannot tell")
     assert "those that switch" not in f.assumption  # no size, and nothing that it needs
@@ -583,7 +618,9 @@ def test_too_few_that_switch_are_told_so():
 @pytest.mark.parametrize("table, target, titles", [
     (lambda: _benefits(), "weeks", ["The rule for benefit"]),
     (lambda: _insured(seed=1), "visits", ["Share of rows with insured"])])
-def test_the_support_figure_shows_the_treatment_as_well(tmp_path, monkeypatch, table, target, titles):
+def test_the_support_figure_shows_the_treatment_as_well(
+    tmp_path, monkeypatch, table, target, titles
+):
     pytest.importorskip("matplotlib")
     from natex.sweep import figures
 

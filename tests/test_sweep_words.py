@@ -43,7 +43,10 @@ def _births(effect=0.0, seed=1):
 def _rents(effect=0.0, seed=1, n=1200):
     """Rents in five towns; something happens in Ash in 2003."""
     rng = np.random.default_rng(seed)
-    town, year = rng.choice(["Ash", "Birch", "Cedar", "Dell", "Elm"], n), rng.integers(1990, 2015, n)
+    town, year = (
+        rng.choice(["Ash", "Birch", "Cedar", "Dell", "Elm"], n),
+        rng.integers(1990, 2015, n),
+    )
     level = pd.Series(town).map({"Ash": 0, "Birch": 1, "Cedar": 2, "Dell": 3, "Elm": 4}).to_numpy()
     return pd.DataFrame({"town": town, "year": year, "rent": 10 + level + 0.1 * (year - 1990)
                          + effect * ((town == "Ash") & (year >= 2003)) + rng.normal(0, 2, n)})
@@ -154,8 +157,8 @@ def test_when_something_happens_the_answer_says_what(name):
 
 
 def test_the_run_decides_how_clear_an_answer_has_to_be():
-    t = Question("rd", "x", "y", "jump", None, None, 0.0, (0.0, 0.0), (0.0, 0.0), 1.0, 0.03, 0.03, 0.0,
-             1, 100, 50, 50, None, None)
+    t = Question("rd", "x", "y", "jump", None, None, 0.0, (0.0, 0.0), (0.0, 0.0), 1.0, 0.03, 0.03,
+                 0.0, 1, 100, 50, 50, None, None)
     assert t.clear  # one question that nobody has corrected for others
     assert not Question(**{**vars(t), "q_value": 0.12}).clear
     assert Question(**{**vars(t), "q_value": 0.12, "level": 0.2}).clear
@@ -215,7 +218,9 @@ def test_what_a_null_rules_out_can_be_checked_in_the_table():
     # ten people are too few to rule out anything
     few = sweep(_lottery(n=10, seed=3), designs=["trial"], assigned=["treat"], targets=["pay"],
                 fdr=1.0).findings[0]
-    assert "rule out" not in few.sentence and "That is a lot: half of all values lie" in few.sentence
+    assert (
+        "rule out" not in few.sentence and "That is a lot: half of all values lie" in few.sentence
+    )
 
 
 def test_a_clear_answer_is_not_joined_by_the_unclear_ones():
@@ -467,7 +472,10 @@ def test_logarithms_are_told_as_what_they_stand_for(name, base, holds):
     assert _numbers(told.right)[0] == pytest.approx(base**2.2, rel=0.05)
     assert told.size == f"{100 * (base**0.2 - 1):.0f}% higher"
     assert told.interval.startswith("+") and "%" in told.interval
-    assert f"In the table {told.left} is 2 and {told.right} is 2.2: " in told.note and holds in told.note
+    assert (
+        f"In the table {told.left} is 2 and {told.right} is 2.2: " in told.note
+        and holds in told.note
+    )
 
 
 @pytest.mark.parametrize("name, values", [
@@ -488,7 +496,9 @@ def test_a_question_about_a_column_of_logarithms():
     said = re.search(r"The typical value behind log_births goes from (\S+) just before to (\S+) "
                      r"just after \((\S+)% higher", f.sentence)
     assert said, f.sentence
-    assert float(said[1]) == pytest.approx(108, abs=3) and float(said[2]) == pytest.approx(119, abs=3)
+    assert float(said[1]) == pytest.approx(108, abs=3) and float(said[2]) == pytest.approx(
+        119, abs=3
+    )
     bend = _told_words("log_births", df, kind="kink")
     assert re.search(r"slope of log_births (is|changes from) [+\u2212][\d.]+% per year", bend)
 
@@ -812,8 +822,11 @@ def test_steps_in_which_rows_are_counted_are_not_called_rows():
     df = pd.DataFrame({"score": np.r_[rng.uniform(0, 90, 60), rng.uniform(90, 100, 8)].round(1),
                        "x": rng.normal(size=68)})
     why, _ = _refused(df, "density", at=[("score", 93, "a line")])
-    assert re.fullmatch(r"rows are counted per [\d.]+ units of score, and only [1-4] of these steps "
-                        r"lies? from score = 93 on \(need 5\)", why)
+    assert re.fullmatch(
+        r"rows are counted per [\d.]+ units of score, and only [1-4] of these steps "
+        r"lies? from score = 93 on \(need 5\)",
+        why,
+    )
 
 
 def test_too_few_units_for_a_policy():
@@ -826,8 +839,8 @@ def test_too_few_units_for_a_policy():
     limit = _shops(units=8, with_it=1)
     limit["limit"] = 18 + (limit.town == limit.town[0]) + 1.5 * limit.pop("law")
     _, notes = _refused(limit, "policy", targets=["shops"], groups=["limit rises"])
-    assert notes[-1] == ("no answer for shops once limit rises: only 7 other units (town) could have "
-                         "had it instead (need 9)")
+    assert notes[-1] == ("no answer for shops once limit rises: only 7 other units (town) could "
+                         "have had it instead (need 9)")
 
 
 def test_too_few_rows_in_one_of_four_cells_or_with_one_setting():
@@ -866,8 +879,8 @@ def test_a_run_says_which_named_questions_it_could_not_answer():
     more = sweep(_births().assign(deaths=lambda d: d.births.to_numpy()[::-1]), search=False,
                  at=[("year", 1990, "a law")], replicas=99)
     # the number of rows cannot be tested, but nobody asked for it
-    assert more.remarks == ["nothing clear at year = 1990 (a law): a curve without a break describes "
-                            "births, deaths as well"]
+    assert more.remarks == ["nothing clear at year = 1990 (a law): a curve without a break "
+                            "describes births, deaths as well"]
 
 
 def test_the_command_line_says_what_it_could_not_answer(tmp_path):
@@ -970,7 +983,8 @@ def test_a_named_column_under_the_wrong_design_gets_the_right_one():
     asked = {("dose", "law"): "law is a yes/no column; ask for policy",
              ("dose", "north"): "north is a yes/no column; ask for did",
              ("policy", "minwage"): "minwage is an amount; ask for dose",
-             ("policy", "north"): "no state changes from one side of north to the other; ask for did",
+             ("policy", "north"): "no state changes from one side of north to the other; ask for "
+                                  "did",
              ("did", "law"): "state changes from one side of law to the other, so it is no fixed "
                              "group; ask for policy"}
     for (design, group), why in asked.items():
@@ -1015,22 +1029,22 @@ def test_a_named_question_that_cannot_be_asked_gets_the_reason():
         "no answer for the number of rows at year = 1990 (a law): every row is one step of one "
         "series, so there is nothing to count"]
     assert told(births, ["did"], targets=["births"], at=law) == [
-        "no answer for births at year = 1990 (a law): groups are compared, and every row is one step "
-        "of one series"]
+        "no answer for births at year = 1990 (a law): groups are compared, and every row is one "
+        "step of one series"]
     shops = _shops()
     assert told(shops, ["policy"], targets=["shops"], at=[("year", 2006, "a law")]) == [
         "no answer for shops at year = 2006 (a law): policy reads its dates from the column that "
         "switches, so ask without a date"]
     assert told(shops, ["did"], targets=["shops"], groups=["law"], at=[("year", 2006, None)]) == [
-        "no answer for shops for law at year = 2006: town changes from one side of law to the other, "
-        "so it is no fixed group; ask for policy"]
+        "no answer for shops for law at year = 2006: town changes from one side of law to the "
+        "other, so it is no fixed group; ask for policy"]
     few = _people().assign(passed=lambda d: (np.arange(len(d)) < 60).astype(int))
     assert told(few, ["within"], targets=["income"], groups=["passed"],
                 at=[("score", 60, None)]) == [
         "no answer for income for passed at score = 60: only 60 rows with passed (need 100)"]
     assert told(_people(), ["within"], targets=["income"], at=[("score", 60, None)], ignore=[
-        "passed"]) == ["no answer for income at score = 60: no column splits the table into two fixed "
-                       "groups of 100 rows or more that can be compared"]
+        "passed"]) == ["no answer for income at score = 60: no column splits the table into two "
+                       "fixed groups of 100 rows or more that can be compared"]
     town = _rents().query("town == 'Ash'").assign(coin=lambda d: np.arange(len(d)) % 2)
     assert told(pd.concat([town, _rents().assign(coin=0)]), ["arrivals"], groups=["town = Ash"],
                 at=[("year", 2003, "a law")]) == []
@@ -1055,8 +1069,14 @@ def _regions(effect=0.0, seed=1, n=1500, north=500):
 def test_a_group_along_a_measured_variable_is_asked_about_its_own_rows():
     """Asking for a comparison of groups over time does not fit a score: the group's own rows on
     both sides of the point answer, and the others tell whether it happens to them as well."""
-    how = dict(targets=["income"], groups=["region = North"], at=[("score", 60, None)], search=False,
-               designs=["did"], fdr=1.0)
+    how = dict(
+        targets=["income"],
+        groups=["region = North"],
+        at=[("score", 60, None)],
+        search=False,
+        designs=["did"],
+        fdr=1.0,
+    )
     r = sweep(_regions(), **how)
     assert "asked as within instead of did: score is no time" in r.notes
     no = next(f for f in r.findings if f.test.kind == "jump")
@@ -1317,12 +1337,15 @@ def test_a_day_is_named_where_the_data_know_it():
                       key=lambda f: f.test.cutoff)
     assert one.headline == "A jump in jobs on 2026-07-03"
     assert two.headline == "A jump in jobs on 2026-07-29"
-    assert " The rows after 2026-07-2" in one.sentence and " The rows before 2026-07-0" in two.sentence
+    assert (
+        " The rows after 2026-07-2" in one.sentence and " The rows before 2026-07-0" in two.sentence
+    )
 
 
 @pytest.mark.parametrize("left, right, words", [
     (3.6, -0.02, "stops rising"), (-2, 0.1, "stops falling"), (0.1, 5, "starts to rise"),
-    (-0.1, -5, "starts to fall"), (1, 3, "starts to rise faster"), (3, 1, "starts to rise more slowly"),
+    (-0.1, -5, "starts to fall"), (1, 3, "starts to rise "
+                                         "faster"), (3, 1, "starts to rise more slowly"),
     (-1, -3, "starts to fall faster"), (-3, -1, "starts to fall more slowly"),
     (2, -1, "turns from a rise into a fall"), (-2, 1, "turns from a fall into a rise")])
 def test_what_a_number_of_rows_does_from_a_bend_on(left, right, words):
@@ -1626,8 +1649,11 @@ def test_an_answer_of_no_is_told_to_whoever_named_the_place():
     at = [("month", "2018-05-01", "strike")]
     r = sweep(_towns(), at=at, rng=np.random.default_rng(0))
     (line,) = [n for n in r.remarks if n.startswith("nothing clear")]
-    assert re.fullmatch(r"nothing clear at month = May 2018 \(strike\): queue \(p = 0\.\d+\); a curve "
-                        "without a break describes visits, rent as well", line), line
+    assert re.fullmatch(
+        r"nothing clear at month = May 2018 \(strike\): queue \(p = 0\.\d+\); a curve "
+        "without a break describes visits, rent as well",
+        line,
+    ), line
     one = sweep(_towns(), at=at, targets=["rent"], rng=np.random.default_rng(0))
     assert one.remarks == ["nothing clear for rent at month = May 2018 (strike): a curve without a "
                            "break describes it as well"]

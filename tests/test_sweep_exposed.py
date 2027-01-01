@@ -154,7 +154,8 @@ def test_what_a_square_metre_costs_from_some_date_on(rng):
                         r"compared with where it is (high|low)", f.headline)
     assert re.match(r"From \w{3} 201[56] on, each additional 20 units of size go with [\d.]+ more "
                     r"price than before \(95% interval [\d.]+ to [\d.]+\): \+2\d\d instead of "
-                    r"\+1\d\d\. In the third with the most size \(above \d+", f.sentence), f.sentence
+                    r"\+1\d\d\. In the third with the most size \(above \d+",
+                    f.sentence), f.sentence
     assert "would otherwise have gone on to depend on size as before" in f.assumption
     assert f.grade in ("strong", "moderate") and checks(f)["all along the amount"]
 
@@ -257,7 +258,8 @@ def strikes(rng, n=3000, common=0.0, more=0.0, base=-2.5):
 
 
 def test_what_becomes_common_everywhere_rises_most_where_it_was_common(rng):
-    """The odds are four times as high for everybody. In points that is more where they were high."""
+    """The odds are four times as high for everybody. In points that is more where they were
+    high."""
     f = finding(strikes(rng, common=1.4), rng, "strike", "staff", "year")
     assert f.test.p_value < 0.01 and f.grade == "weak"
     odds = next(c for c in f.checks if c.name == "in odds, too")
@@ -322,7 +324,8 @@ def test_amounts_that_are_rounded_from_some_date_on(rng):
     f = finding(df, rng, "price", "size", "sold", at=2016.0)
     assert _measure(f).passed is False and f.grade == "moderate"
     assert re.fullmatch(r"\d\d different amounts among 1\d\d\d rows from that date on, [56]\d\d "
-                        "among as many before: they are recorded in another way", _measure(f).detail)
+                        "among as many before: they are recorded in another "
+                        "way", _measure(f).detail)
 
 
 def test_amounts_that_are_recorded_as_before(rng):
@@ -452,7 +455,8 @@ def test_counties_are_followed_one_by_one(rng):
     assert (first.test.design, first.test.target, first.test.group, first.test.unit) == (
         "exposure", "jobs", "low wage share", "county")
     assert first.test.cutoff == 2002
-    assert any("rain may matter more: what every county had at first says little" in n for n in r.notes)
+    assert any("rain may matter more: what every county had at first says "
+               "little" in n for n in r.notes)
 
 
 def test_the_same_change_of_other_outcomes_is_looked_up(rng):
@@ -485,7 +489,10 @@ def test_mirror_images_are_told_once(rng):
 def lifted(rng, per_point=0.0, states=48):
     """In 2009 every state below 7.25 dollars is lifted to 7.25, and every dollar costs two jobs.
     Where wages were low there is more poverty."""
-    year, low = np.arange(2000, 2019), rng.choice([5.15, 5.5, 5.85, 6.15, 6.5, 7.25, 7.5, 8.0], states)
+    year, low = (
+        np.arange(2000, 2019),
+        rng.choice([5.15, 5.5, 5.85, 6.15, 6.5, 7.25, 7.5, 8.0], states),
+    )
     poverty = (12 + 4 * (7.25 - low) + rng.normal(0, 2, states)).round(1)
     wage = np.where(year >= 2009, np.maximum(low[:, None], 7.25), low[:, None])
     jobs = (rng.normal(60, 3, (states, 1)) + rng.normal(0, 0.5, year.size).cumsum()
@@ -574,8 +581,8 @@ def test_an_amount_is_no_group_for_other_designs(rng):
 
 
 @pytest.mark.parametrize("change, ask, words", [
-    (lambda d: d.head(50), {}, r"no answer for price by size at sold = 2016-01-01: only 50 complete "
-                               r"rows \(need 60\)"),
+    (lambda d: d.head(50), {}, r"no answer for price by size at sold = 2016-01-01: only 50 "
+                               r"complete rows \(need 60\)"),
     (lambda d: d[d["sold"] < "2016-02"], {}, r"only \d+ periods? from 2016-01-01 on \(need"),
     (lambda d: d.assign(size=np.where(d["size"] > 80, 1, 0)), {"groups": ["size"]},
      "size splits the table into two groups and is no amount; ask for did"),

@@ -126,7 +126,10 @@ def test_where_some_do_not_follow_the_cutoff_the_amount_does_not_lead_either(eff
     rng = np.random.default_rng(3)
     df = _helped(2400, seed=3, effect=0.0)
     got = rng.random(len(df)) < np.where(df.age >= 60, 0.8, 0.1)
-    df["helped"], df["paid"] = np.where(got, "yes", "no"), np.where(got, 500 + 500 * df.household, 0)
+    df["helped"], df["paid"] = (
+        np.where(got, "yes", "no"),
+        np.where(got, 500 + 500 * df.household, 0),
+    )
     df["health"] += effect * got
     lead = next(f for f in _sweep(df).findings if f.test.running == "age" and f.test.group is None)
     assert lead.test.target == ("health" if effect else "helped")

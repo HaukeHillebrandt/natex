@@ -45,12 +45,18 @@ def test_a_table_sorted_by_its_outcome_keeps_it():
         kept = d[~d.index.isin(rng.choice(n, 60, replace=False))]  # a counter with gaps
         for table in (d, kept.astype({"run": float}), d.assign(run=np.arange(n) // 6)):
             report = study(table, rng=np.random.default_rng(0))
-            assert set(report.outcome_candidates(table)) == {"score", "passed", "visits", "earnings"}
+            assert set(report.outcome_candidates(table)) == {
+                "score",
+                "passed",
+                "visits",
+                "earnings",
+            }
             assert "numbers the rows" in report.profile.not_scanned["run"]
 
 
 def test_time_like_detection():
-    df = pd.DataFrame({"year": [2001, 2002], "score": [1.5, 2.5], "when": ["2020-01-01", "2020-02-01"]})
+    df = pd.DataFrame({"year": [2001, 2002], "score": [1.5, 2.5],
+                       "when": ["2020-01-01", "2020-02-01"]})
     prof = profile(df)
     by_name = {c.name: c for c in prof.columns}
     assert by_name["year"].is_time_like

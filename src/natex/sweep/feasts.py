@@ -181,7 +181,9 @@ def calendars(
     at = starts(feast, lo, hi)
     if at.size < FEWEST:
         return f"the table covers {at.size} of these feasts, and it takes {FEWEST}"
-    new_year = at.astype("datetime64[D]").astype("datetime64[Y]").astype("datetime64[D]").astype(int)
+    new_year = (
+        at.astype("datetime64[D]").astype("datetime64[Y]").astype("datetime64[D]").astype(int)
+    )
     turn = at - new_year
     mixed = rng.permuted(np.tile(turn, (draws, 1)), axis=1) + rng.integers(0, 365, (draws, 1))
     turn = np.vstack([turn, mixed % 365])
@@ -280,7 +282,9 @@ def _ratio(c: dict[str, np.ndarray]) -> float:
 
 def _as_events(rows: np.ndarray, first: int) -> np.ndarray:
     """Rows per day, with a limit for days with many of them."""
-    year = (first + np.arange(rows.size)).astype("datetime64[D]").astype("datetime64[Y]").astype(int)
+    year = (
+        (first + np.arange(rows.size)).astype("datetime64[D]").astype("datetime64[Y]").astype(int)
+    )
     year -= year[0]
     some = rows > 0
     top = [np.quantile(rows[some & (year == y)], 0.75) if (some & (year == y)).any() else 1.0

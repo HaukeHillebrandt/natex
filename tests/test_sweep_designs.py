@@ -179,7 +179,12 @@ def test_benjamini_hochberg_ignores_untestable_rows():
 
 
 def test_the_density_is_searched_for_jumps_not_for_bends():
-    df = pd.DataFrame({"staff": np.random.default_rng(0).poisson(30, 2000), "z": np.random.default_rng(1).normal(size=2000)})
+    df = pd.DataFrame(
+        {
+            "staff": np.random.default_rng(0).poisson(30, 2000),
+            "z": np.random.default_rng(1).normal(size=2000),
+        }
+    )
     table = build_table(df)
     job = next(j for j in plan(table, designs=["density"]) if j.running == "staff")
     kinds = {t.kind for t in run_job(table, job, np.random.default_rng(1), replicas=99)}
@@ -325,7 +330,9 @@ def test_a_unit_counts_once_wherever_it_stays():
     table = build_table(df)
     edges = np.linspace(-3, 3, 41)
     once = counts(size, edges, unit=table.repeated("size"))
-    assert (once <= counts(size, edges) + 1e-9).all() and once.sum() < 0.5 * counts(size, edges).sum()
+    assert (once <= counts(size, edges) + 1e-9).all() and once.sum() < 0.5 * counts(
+        size, edges
+    ).sum()
     p = [next(iter(run_job(build_table(df.assign(size=np.repeat(rng.normal(0, 1, 150), 40)
                                                  + rng.normal(0, 0.02, 6000))),
                            Job("density", "size", (ROWS,)), rng, replicas=99))).p_value
@@ -448,7 +455,8 @@ def _leaderboard(seed: int, days: int = 40) -> pd.DataFrame:
     maker[ours] = "Ash"
     n = int(sizes.sum())
     return pd.DataFrame({"release_date": np.repeat(when, sizes), "maker": np.repeat(maker, sizes),
-                         "accuracy": g.normal(0.5, 0.1, n).round(3), "speed": g.normal(30, 5, n).round(1)})
+                         "accuracy": g.normal(0.5, 0.1, n).round(3),
+                         "speed": g.normal(30, 5, n).round(1)})
 
 
 @pytest.mark.parametrize("seed", range(8))
@@ -491,7 +499,8 @@ def test_nobody_counts_rows_along_a_rank():
 
 @pytest.mark.parametrize("bulk, pile", [(170, False), (60, True)])
 def test_half_of_a_table_is_no_pile(bulk, pile):
-    """Most answers are right about as often, and a rule begins there. That is where the table is."""
+    """Most answers are right about as often, and a rule begins there. That is where the table
+    is."""
     g = np.random.default_rng(3)
     df = pd.DataFrame({"score": np.round(np.r_[g.normal(50, 1, bulk), g.uniform(20, 80, 130)], 1)})
     job = Job("density", "score", ("number of rows",), at=50.0, label="a grant")

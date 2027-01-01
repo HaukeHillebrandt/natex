@@ -100,7 +100,9 @@ def test_a_treatment_in_words_is_read_like_one_in_numbers(command, tmp_path):
     """discover found "only 0 complete rows" and said nothing; the others stopped with
     "could not convert string to float: 'granted'"."""
     numbers = _exam_csv(tmp_path)
-    df = pd.read_csv(numbers).assign(school=np.array(["north", "south", "west"])[np.arange(300) % 3])
+    df = pd.read_csv(numbers).assign(
+        school=np.array(["north", "south", "west"])[np.arange(300) % 3]
+    )
     df.to_csv(numbers, index=False)
     words = tmp_path / "words.csv"
     df.assign(grant=df["grant"].map({1: "granted", 0: "refused"})).to_csv(words, index=False)
@@ -134,7 +136,8 @@ def test_discover_says_which_number_counts_as_yes(tmp_path):
 
 def test_discover_says_why_nothing_could_be_tested(tmp_path):
     done = CliRunner().invoke(app, ["discover", str(_exam_csv(tmp_path)), "--treatment", "grant",
-                                    "--outcome", "gpa", "--forcing", "empty", "--out", str(tmp_path)])
+                                    "--outcome", "gpa", "--forcing", "empty", "--out",
+                                    str(tmp_path)])
     assert done.exit_code == 1 and "only 0 complete rows (need 20)" in done.output
     assert "discover_report.json" in done.output
 
@@ -889,9 +892,15 @@ def test_a_did_check_without_a_p_value_says_why(tmp_path):
     unit, year = np.repeat(np.arange(24), 6), np.tile(np.arange(2005, 2011), 24)
     law = (unit < 8) & (year >= 2006)
     csv, out = tmp_path / "law.csv", tmp_path / "out"
-    pd.DataFrame({"state": [f"s{u:02d}" for u in unit], "year": year, "law": law * 1,
-                  "region": np.where(unit < 8, "east", "west"),
-                  "sales": 3 * law + np.random.default_rng(0).normal(size=144)}).to_csv(csv, index=False)
+    pd.DataFrame(
+        {
+            "state": [f"s{u:02d}" for u in unit],
+            "year": year,
+            "law": law * 1,
+            "region": np.where(unit < 8, "east", "west"),
+            "sales": 3 * law + np.random.default_rng(0).normal(size=144),
+        }
+    ).to_csv(csv, index=False)
     result = CliRunner().invoke(app, [
         "discover", str(csv), "--design", "did", "--treatment", "law", "--outcome", "sales",
         "--time", "year", "--unit", "state", "--q", "9", "--out", str(out)])

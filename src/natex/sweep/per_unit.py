@@ -86,8 +86,8 @@ def amounts_of(v: Variable) -> list[Variable]:
 
 def by_rule(table: ColumnTable, r: Variable, a: Variable, c: float, kind: str) -> Turn | None:
     """What the rule behind the amount ``a`` does to it at the cutoff ``c`` of ``r``: a step for a
-    jump, a bend for a kink. None if nothing of that kind happens there. Where an amount takes a step
-    and bends as well, a bend of the outcome has two possible reasons."""
+    jump, a bend for a kink. None if nothing of that kind happens there. Where an amount takes a
+    step and bends as well, a bend of the outcome has two possible reasons."""
     ok = np.isfinite(r.values) & np.isfinite(a.values)
     x, y = r.values[ok], a.values[ok]
     if not (x < c).any() or not (x >= c).any():
@@ -330,7 +330,8 @@ def _tell_part(rows: ColumnTable, f: Finding, d: Variable, r: Variable, known: b
     if np.isfinite(ends).all():
         much = _much(rows, f, size * way, [q * way for q in ends], more)
         f.sentence += f" {capitalized(', '.join(q for q in (who, much) if q))}."
-        f.assumption += (f" The size for {'those that switch' if switched else f'every unit of {of}'}"
+        f.assumption += (f" The size for "
+                         f"{'those that switch' if switched else f'every unit of {of}'}"
                          f" needs more: {only}.")
     else:
         told += ": the data cannot tell"

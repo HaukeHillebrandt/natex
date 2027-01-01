@@ -23,7 +23,8 @@ def toy_df():
 
 
 def test_explicit_spec_shapes():
-    spec = DatasetSpec(treatment="T", outcome="y", forcing=["age"], covariates=["age", "score", "group"])
+    spec = DatasetSpec(treatment="T", outcome="y", forcing=["age"],
+                       covariates=["age", "score", "group"])
     ds = Dataset(toy_df(), spec)
     assert ds.n == 4
     assert ds.T.shape == (4,) and ds.T.dtype == float
@@ -319,7 +320,8 @@ def test_what_only_treated_people_report_hides_no_cutoff(reported_by_others, in_
     (lambda grant, rng: np.where(grant == 1, "gold", rng.choice(["none", "silver"], grant.size)),
      "in more detail"),
     (lambda grant, rng: 1 - grant, "in other words"),
-    (lambda grant, rng: np.where(rng.random(grant.size) < 0.1, np.nan, 500.0 * grant), "in other words"),
+    (lambda grant, rng: np.where(rng.random(grant.size) < 0.1, np.nan, 500.0 * grant),
+     "in other words"),
     (lambda grant, rng: grant * rng.integers(100, 900, grant.size), "the amount of grant")],
     ids=["words", "one of three values", "rejected", "gaps", "amount"])
 def test_the_treatment_told_twice_hides_no_cutoff(copy, why):
@@ -378,7 +380,9 @@ def test_the_tables_without_an_effect_have_the_same_background():
 
 def test_a_group_search_needs_every_covariate_it_searches():
     df = typed_frame(_mixed())[0].assign(year=np.arange(400) % 10)
-    spec = DatasetSpec(treatment="group = treated", forcing=[], covariates=["age", "region"], time="year")
+    spec = DatasetSpec(
+        treatment="group = treated", forcing=[], covariates=["age", "region"], time="year"
+    )
     assert Dataset(df, spec).n == 220 and Dataset(df, spec).nan_dropped_by_column == {"age": 180}
 
 
@@ -447,5 +451,7 @@ def test_from_csv_reads_the_same_roles(tmp_path):
     # a search for the treated group takes the complete columns, so that no row is lost, and
     # leaves out what names or numbers every single row
     df.to_csv(tmp_path / "t.csv")
-    did = Dataset.from_csv(tmp_path / "t.csv", treatment="group = treated", forcing=[], time="score")
+    did = Dataset.from_csv(
+        tmp_path / "t.csv", treatment="group = treated", forcing=[], time="score"
+    )
     assert did.n == 400 and did.spec.covariates == ["score", "region", "org", "firm_id"]

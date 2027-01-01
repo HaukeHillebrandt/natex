@@ -282,7 +282,8 @@ def test_units_are_asked_about_what_they_keep(rng):
 
 
 def test_an_amount_that_changes_counts_as_it_was_at_first(rng):
-    """Later values may already answer what happened. They only tell whether pay moves in percent."""
+    """Later values may already answer what happened. They only tell whether pay moves in
+    percent."""
     df = by_county(rng)
     table = build_table(df)
     a = held(table, "year", "hourly pay", "county")
@@ -334,7 +335,9 @@ def test_a_rank_among_ever_more_rows_is_no_amount(rng):
     assert "rank by size" not in {a.key for a in found} and "size" in {a.key for a in found}
     assert left == {"a rank says something else when more rows have come in": ["rank by size"]}
     towns = by_county(rng)  # a rank that a town keeps is another matter
-    towns["rank"] = towns.groupby("county")["low wage share"].transform("first").rank(method="dense")
+    towns["rank"] = (
+        towns.groupby("county")["low wage share"].transform("first").rank(method="dense")
+    )
     assert ("rank", "county") in asked(towns)
 
 

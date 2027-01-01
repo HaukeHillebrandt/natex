@@ -1,4 +1,5 @@
-"""Changes that end again in whole sweeps: found blind, named by people, and never told as lasting."""
+"""Changes that end again in whole sweeps: found blind, named by people, and never told as
+lasting."""
 
 import importlib
 import json
@@ -44,7 +45,9 @@ def _visits(seed=0, n=2400, wait=9.0, only=None, rush=0.0, during=LOCKDOWN, late
     rng = np.random.default_rng(seed)
     first, a, b = pd.Timestamp("2018-01-01"), *map(pd.Timestamp, during)
     more = int(rush * n * ((b - a).days + 1) / 1461)
-    day = np.r_[rng.integers(0, 1461, n), rng.integers((a - first).days, (b - first).days + 1, more)]
+    day = np.r_[
+        rng.integers(0, 1461, n), rng.integers((a - first).days, (b - first).days + 1, more)
+    ]
     date = first + pd.to_timedelta(day, unit="D")
     town = rng.choice(["Ash", "Birch", "Cedar", "Dale"], date.size)
     on = (date >= a) & (date <= b) & (True if only is None else town == only)
@@ -562,7 +565,11 @@ def test_what_goes_the_other_way_right_after_it_is_a_second_one():
 def test_the_time_between_two_lockdowns_is_no_drop():
     between, long = _answer("spell", 2020.4, 2021.0), _answer("spell", 2020.2, 2021.2)
     old, (told,), _ = _searched([between], [long], opposite=True)
-    assert old == [] and (told.cutoff, told.end, told.outside) == (2020.2, 2021.2, ((2020.4, 2021.0),))
+    assert old == [] and (told.cutoff, told.end, told.outside) == (
+        2020.2,
+        2021.2,
+        ((2020.4, 2021.0),),
+    )
     # a drop inside of a drop is two things, and the first one stays
     old, new, _ = _searched([between], [long])
     assert [(t.cutoff, t.end) for t in old] == [(2020.4, 2021.0)] and new == []
@@ -677,7 +684,8 @@ def test_a_law_next_to_something_that_nobody_named():
 
 def test_stretches_that_are_known_in_advance_are_asked_without_each_other():
     job = Job("its", "date", ("cost",))
-    a, b = (replace(job, at=x, end=y, label=n) for x, y, n in ((2018, 2018.5, "a"), (2020, 2021, "b")))
+    a, b = (replace(job, at=x, end=y, label=n)
+            for x, y, n in ((2018, 2018.5, "a"), (2020, 2021, "b")))
     a2, over = replace(a, at=2019, end=2019.5), replace(b, at=2020.5, end=2022)
     law = replace(job, at=2019, label="a law")
     assert [j.outside for j in without_the_others([a, b, law, a2])] == [

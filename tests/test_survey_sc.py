@@ -129,7 +129,8 @@ def test_a_law_without_consequence_is_a_design_without_effect():
     assert status.count("design") >= 25
     r = found[status.index("design")]
     assert r.key_numbers["p_value"] > 0.10 and "no outcome clearly left that path" in r.reason
-    assert r.reason.endswith(f"(corrected p = {r.key_numbers['p_value']:.2g} at best, 1 pair tried)")
+    assert r.reason.endswith(f"(corrected p = {r.key_numbers['p_value']:.2g} at best, 1 pair "
+                             "tried)")
 
 
 def test_states_seen_too_briefly_before_the_law_are_left_out_and_counted():

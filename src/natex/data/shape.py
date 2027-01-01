@@ -44,9 +44,10 @@ _PER_YEAR = {"month": 12, "quarter": 4, "week": 53}
 # What stands beside the months and is computed from them: Annual, Year total, J-D, DJF, HALF1
 _SUMMARY = re.compile(r"(?i:(?:(?:annual|ann|total|mean|avg|ave|average|sum|year|ytd)\W*)+"
                       r"|(?:half|h|q|quarter)\W*[1-4])|[JFMASOND]-[JFMASOND]")
-# Names of numbers that could be anything, and of columns that say what they are, for sure or perhaps
-_ANY_NUMBER = {"value", "values", "val", "data", "figure", "amount", "result", "reading", "estimate",
-               "measurement"}
+# Names of numbers that could be anything, and of columns that say what they are, for sure or
+# perhaps
+_ANY_NUMBER = {"value", "values", "val", "data", "figure", "amount", "result", "reading",
+               "estimate", "measurement"}
 _QUANTITY = {"indicator", "indicators", "indic", "measure", "measures", "measurement", "metric",
              "metrics", "statistic", "statistics", "stat", "kpi", "parameter", "quantity"}
 _UNIT = {"unit", "units", "uom"}
@@ -106,7 +107,9 @@ def _by_date(df: pd.DataFrame) -> dict[str, dict[object, object]]:
     for c in df.columns:
         parts = list(_PART.finditer(str(c)))
         if 0 < len(parts) <= 6 and not pd.api.types.is_bool_dtype(df[c]):
-            form = _PART.sub(lambda m: re.sub(r"\d+", "#", m[0]) if m[0][-1].isdigit() else "@", str(c))
+            form = _PART.sub(
+                lambda m: re.sub(r"\d+", "#", m[0]) if m[0][-1].isdigit() else "@", str(c)
+            )
             alike.setdefault(form, []).append((c, [m.span() for m in parts]))
     measures: dict[str, dict[object, object]] = {}
     for columns in sorted((v for v in alike.values() if len(v) >= LEAST), key=len, reverse=True):
@@ -220,8 +223,13 @@ def longer(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
         numbers |= {c: cells.iloc[i * len(df):(i + 1) * len(df)].set_axis(df.index)
                     for i, c in enumerate(cols.values())}
     if not wide:
-        return df, f"{len(texts)} columns are named after dates ({texts[0]}, {texts[1]}, ...), but " \
-            "there are no numbers in them, so they were read one by one" if texts else None
+        return (
+            df,
+            f"{len(texts)} columns are named after dates ({texts[0]}, {texts[1]}, ...), but "
+            "there are no numbers in them, so they were read one by one"
+            if texts
+            else None,
+        )
     used = {c for cols in wide.values() for c in cols.values()}
     rest = df[[c for c in df.columns if c not in used]].copy()
     sums = [c for c in rest if year is not None and c != year and (
@@ -262,8 +270,8 @@ def longer(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
     note = (f"the table had one column per {per}: {len(used)} columns for {first} to {last} were "
             f"read as {_listed(values)} by {time}")
     if sums:
-        note += (f", and {_listed([str(c) for c in sums])} {'was' if len(sums) == 1 else 'were'} left "
-                 f"out, being computed from {'it' if len(values) == 1 else 'them'}")
+        note += (f", and {_listed([str(c) for c in sums])} {'was' if len(sums) == 1 else 'were'} "
+                 f"left out, being computed from {'it' if len(values) == 1 else 'them'}")
     return out[order], note
 
 
@@ -377,8 +385,9 @@ def by_quantity(
     cell = np.full((row.max() + 1, len(names)), np.nan)
     cell[row, kind] = numbers[value]
     out = df[stay].iloc[np.unique(row, return_index=True)[1]].reset_index(drop=True)
-    note = (f"{value} held another quantity for each {column}, so the table was read with one column "
-            f"for each: {_listed(names) if len(names) < 7 else ', '.join(names[:5]) + ', ...'}")
+    note = (f"{value} held another quantity for each {column}, so the table was read with one "
+            f"column for each: "
+            f"{_listed(names) if len(names) < 7 else ', '.join(names[:5]) + ', ...'}")
     names = [f"{name} ({value})" if name in out else name for name in names]
     return pd.concat([out, pd.DataFrame(cell, columns=names)], axis=1), note
 

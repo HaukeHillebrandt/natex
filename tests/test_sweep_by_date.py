@@ -53,7 +53,8 @@ def test_a_value_that_noise_passes_several_times_is_still_mostly_a_date():
     index = np.round(100 + 60 * day / 3650 + g.normal(0, 4, 900), 1)
     for cause, grade in ((day >= 1800, "weak"), (index >= 130, "moderate")):
         d = pd.DataFrame({"date": pd.Timestamp("2010-01-01") + pd.to_timedelta(day, "D"),
-                          "price_index": index, "y": np.round(1.5 * cause + g.normal(0, 1, 900), 2)})
+                          "price_index": index,
+                          "y": np.round(1.5 * cause + g.normal(0, 1, 900), 2)})
         found = told(d, targets=["y"], at=[("price_index", 130.0, "a limit")], search=False)
         assert (found[0].grade == "weak") == (grade == "weak"), grade
 

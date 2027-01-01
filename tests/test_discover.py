@@ -941,7 +941,8 @@ def test_every_searched_policy_counts_in_the_correction():
                                  time="year", unit="state"))
     plan = SearchPlan(candidates=[
         DesignCandidate(design="did", treatment=t, outcome="wage", forcing=[], unit="state",
-                        time="year", priority=i) for i, t in enumerate(("coupon", "course", "loan"))])
+                        time="year",
+                        priority=i) for i, t in enumerate(("coupon", "course", "loan"))])
     rep = discover(ds, design="did", search_plan=plan, rng=np.random.default_rng(1),
                    budget={"q": 19, "restarts": 2, "windows": (4.0,)})
     p, corrected = (np.array([getattr(r, k) for r in rep.configs])

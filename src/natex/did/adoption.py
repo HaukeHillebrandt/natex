@@ -776,7 +776,8 @@ def _names_a_treatment(column: str) -> bool:
 
 
 def names_arms(x: pd.Series) -> bool:
-    """Do the few values of a column only say who was treated, unlike New Jersey and Pennsylvania?"""
+    """Do the few values of a column only say who was treated, unlike New Jersey and
+    Pennsylvania?"""
     values = x.dropna().unique()
     return len(values) <= 5 and (_names_a_treatment(x.name) or any(
         w.startswith((*_TREATED, "control", "placebo", "compar", "untreat", "unexpos"))

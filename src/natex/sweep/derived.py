@@ -116,7 +116,9 @@ def function_of(y: np.ndarray, x: np.ndarray) -> str | None:
 
         with np.errstate(all="ignore"):
             for b in (np.zeros_like, blur):  # computed from these values, or before rounding them
-                if all(_computed(y[part], f(x[part]), b(x[part]), sy) for part in (few, slice(None))):
+                if all(
+                    _computed(y[part], f(x[part]), b(x[part]), sy) for part in (few, slice(None))
+                ):
                     levels = np.unique(x).size
                     return words if levels >= 5 and np.unique(y).size >= 0.5 * levels else None
     return None
@@ -162,7 +164,9 @@ def straight_lines(
         b = float(d @ v / (d @ d)) if j - i > 1 else 0.0
         a = float(v.mean() - b * u.mean())
         blur = abs(b) * round_x  # whole years are exact, amounts in cents were rounded
-        allowed = 1.1 * (round_y + (blur if blur < 0.005 * spread else 0.0)) + 1e-9 * np.abs(v).max()
+        allowed = (
+            1.1 * (round_y + (blur if blur < 0.005 * spread else 0.0)) + 1e-9 * np.abs(v).max()
+        )
         fits = max(np.abs(v - a - b * u).max(), ((high - low)[i:j] / 2).max()) <= allowed
         return (a, b, allowed) if fits else None
 
@@ -239,7 +243,12 @@ def amount_of(x: np.ndarray, y: np.ndarray) -> bool:
     ok = np.isfinite(x) & np.isfinite(y)
     for side in (0, 1):
         none, some = np.unique(x[ok & (y == side)]), x[ok & (y == 1 - side)]
-        if none.size == 1 and none[0] == 0 and np.unique(some).size > 1 and np.mean(some != 0) > 0.9:
+        if (
+            none.size == 1
+            and none[0] == 0
+            and np.unique(some).size > 1
+            and np.mean(some != 0) > 0.9
+        ):
             return True
     return False
 

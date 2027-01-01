@@ -298,7 +298,8 @@ def run_sc(
             "needs several without the policy"), diagnostics=diagnostics)
     if not policies:
         missing = [words for words, known in (
-            ("a treated unit (treated_unit)", declared.treated_unit), ("the date (t0)", declared.t0))
+            ("a treated unit "
+             "(treated_unit)", declared.treated_unit), ("the date (t0)", declared.t0))
             if known is None]
         return FamilyResult("sc", "needs_input", "; ".join((
             "no column records which units took something up and when", *r.notes,

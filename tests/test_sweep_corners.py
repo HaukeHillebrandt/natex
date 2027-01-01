@@ -40,7 +40,8 @@ def _applicants(n=1500, seed=0, either=False):
     age, income = rng.integers(30, 95, n), rng.lognormal(10, 0.5, n).round(2)
     old, poor = age >= 65, income <= 20_000
     return pd.DataFrame({
-        "age": age, "income": income, "helped": np.where(old | poor if either else old & poor, 1, 0),
+        "age": age, "income": income,
+        "helped": np.where(old | poor if either else old & poor, 1, 0),
         "height": rng.normal(170, 9, n), "region": rng.choice(["north", "south", "east"], n)})
 
 
@@ -85,7 +86,9 @@ def test_a_group_may_be_a_yes_no_column_or_a_small_number():
 def test_two_conditions_at_once_have_an_edge_each():
     table, rel, (rule,) = _rules(_applicants())
     assert (rule.column, rule.kind) == ("helped", "both") and set(rule.of) == {"age", "income"}
-    assert rule.words == "helped is yes exactly where age is 65 or more and income is 20,000 or less"
+    assert (
+        rule.words == "helped is yes exactly where age is 65 or more and income is 20,000 or less"
+    )
     edges = {e.running: e for e in rule.edges}
     assert edges["age"].at == 65 and edges["age"].group == "income <= 20,000"
     assert table[edges["income"].running].show(edges["income"].at).startswith("20,")
@@ -171,7 +174,9 @@ def test_a_limit_that_the_table_holds_makes_a_margin():
 def test_columns_that_have_nothing_to_do_with_each_other_follow_no_rule(rows, columns):
     for seed in range(3):
         rng = np.random.default_rng([seed, rows])
-        df = pd.DataFrame(rng.normal(size=(rows, columns)), columns=[f"x{i}" for i in range(columns)])
+        df = pd.DataFrame(
+            rng.normal(size=(rows, columns)), columns=[f"x{i}" for i in range(columns)]
+        )
         df["group"] = rng.choice(list("abcdef"), rows)
         for i in range(5):
             df[f"flag{i}"] = (rng.random(rows) < 0.1 + 0.15 * i).astype(int)
@@ -246,7 +251,8 @@ def test_what_grows_from_term_to_term_has_no_cutoff_for_every_student():
     rng = np.random.default_rng(4)
     first, n = rng.integers(0, 110, 300), 600
     df = pd.DataFrame({
-        "student": np.repeat(rng.permutation(np.arange(1000, 1300)), 2), "term": np.tile([1, 2], 300),
+        "student": np.repeat(rng.permutation(np.arange(1000, 1300)), 2),
+        "term": np.tile([1, 2], 300),
         "hours": np.column_stack([first, first + rng.integers(9, 18, 300)]).ravel(),
         "sat": np.repeat(rng.normal(1000, 100, 300).round(-1), 2)})
     df["grade"] = np.round(2.5 - 0.5 * (df.term == 2) + rng.normal(0, 0.5, n), 2)
@@ -275,7 +281,9 @@ def test_missing_values_and_text_do_not_hide_a_rule():
     df.loc[rng.random(1800) < 0.1, "income"] = "n/a"
     df.loc[rng.random(1800) < 0.05, "age"] = np.nan
     _, _, (rule,) = _rules(df)
-    assert rule.words == "helped is yes exactly where age is 65 or more and income is 20,000 or less"
+    assert (
+        rule.words == "helped is yes exactly where age is 65 or more and income is 20,000 or less"
+    )
     assert _rules(df.head(30))[2] == []  # too few rows to tell
 
 
@@ -395,19 +403,23 @@ def test_where_one_of_two_conditions_is_enough_the_edge_is_among_the_others():
 
 @pytest.mark.parametrize("seed", range(2))
 def test_what_the_years_before_a_rule_do_at_its_edge_is_no_event_of_the_rule(seed):
-    """Prices rise up to 16,000 feet from a site in every year, and an incinerator was built there after
-    the first one. The published table stopped with an error."""
+    """Prices rise up to 16,000 feet from a site in every year, and an incinerator was built there
+    after the first one. The published table stopped with an error."""
     rng = np.random.default_rng(seed)
     dist = rng.uniform(1000, 40000, 320).round(-2)
     late = np.repeat([False, True], [180, 140])
     near = late & (dist < 16000)
-    price = 11 + np.minimum(dist, 16000) / 20000 - 0.1 * near + 0.3 * late + rng.normal(0, 0.06, 320)
+    price = (
+        11 + np.minimum(dist, 16000) / 20000 - 0.1 * near + 0.3 * late + rng.normal(0, 0.06, 320)
+    )
     df = pd.DataFrame({"year": np.where(late, 1981, 1978), "dist": dist, "price": price,
                        "near_site": near.astype(int)})
     r = sweep(df, rng=np.random.default_rng(0), replicas=199)
     asked = r.tests[(r.tests.stage == "rule") & (r.tests.group == "year = 1978")]
     assert (asked.p_value < 0.01).any()
-    assert not [f for f in r.findings if f.test.group == "year = 1978" and "near_site" in f.sentence]
+    assert not [
+        f for f in r.findings if f.test.group == "year = 1978" and "near_site" in f.sentence
+    ]
 
 
 def test_rules_of_two_columns_can_be_asked_for_alone():
@@ -432,5 +444,5 @@ def test_the_report_tells_a_rule_once_and_in_words():
 
     lines = _account(_sweep(_later_income(600), targets=["later income"]))
     assert [q for q in lines if "admitted" in q] == [
-        "admitted is yes exactly where score reaches a value that depends on school: 60 for A, 65 for "
-        "B and 70 for C"]
+        "admitted is yes exactly where score reaches a value that depends on school: 60 for A, 65 "
+        "for B and 70 for C"]

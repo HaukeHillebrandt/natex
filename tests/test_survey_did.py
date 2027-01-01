@@ -335,7 +335,9 @@ def test_a_year_without_any_answer_from_one_state_is_a_gap_in_its_line(silent, l
     was then no longer taken for the one that decided, "no column names groups that could be
     compared", or the wage was said to change "nowhere by itself"."""
     rng = np.random.default_rng(0)
-    d = pd.DataFrame({"state": np.tile(["NJ", "PA"], 90), "year": np.repeat([1990, 1991, 1992], 60)})
+    d = pd.DataFrame(
+        {"state": np.tile(["NJ", "PA"], 90), "year": np.repeat([1990, 1991, 1992], 60)}
+    )
     d["law"] = ((d["state"] == "NJ") & (d["year"] == 1992)).astype(int)
     d["wage"] = 10 + 2.0 * d["law"] + rng.normal(size=len(d))
     artifacts: dict = {}
@@ -530,7 +532,9 @@ def test_the_arms_of_a_trial_are_compared_with_each_other():
     r = run_family(d, "did")
     k = r.key_numbers
     assert r.status == "credible" and k["ci_low"] < -3.0 < k["ci_high"], r.reason
-    assert k["n_treated"] + k["n_control"] == 120 and "same arm" not in str(r.diagnostics["caveats"])
+    assert k["n_treated"] + k["n_control"] == 120 and "same arm" not in str(
+        r.diagnostics["caveats"]
+    )
 
 
 def test_states_in_two_years_are_enough_for_a_test():
@@ -613,7 +617,9 @@ def _workers(rng: np.random.Generator) -> pd.DataFrame:
         move = rng.random(150) < (0.25 if j == 3 else 0.05)  # many leave in 1983
         branch[:, j] = np.where(move, (branch[:, j - 1] + rng.integers(1, 3, 150)) % 3,
                                 branch[:, j - 1])
-    d = pd.DataFrame({"person": np.repeat(np.arange(150), 8), "year": np.tile(range(1980, 1988), 150)})
+    d = pd.DataFrame(
+        {"person": np.repeat(np.arange(150), 8), "year": np.tile(range(1980, 1988), 150)}
+    )
     for i, name in enumerate(("farm", "public", "trade")):
         d[name] = (branch.ravel() == i).astype(int)
     return d.assign(wage=(rng.normal(20, 3, (150, 1)) + rng.normal(size=(150, 8))).ravel())
@@ -623,8 +629,10 @@ def test_a_change_of_job_has_no_effect_on_the_job():
     """Who starts to work in trade stops working on a farm. That was "credible" once."""
     r = run_family(_workers(np.random.default_rng(0)), "did")
     assert r.status in ("design", "null", "inconclusive"), r.reason
-    assert not any({p["policy"].removeprefix("change in "), p["outcome"]} <= {"farm", "public", "trade"}
-                   for p in r.diagnostics.get("pairs", []))
+    assert not any(
+        {p["policy"].removeprefix("change in "), p["outcome"]} <= {"farm", "public", "trade"}
+        for p in r.diagnostics.get("pairs", [])
+    )
 
 
 def test_people_who_switch_by_themselves_are_no_group_to_search_for():
@@ -1044,8 +1052,14 @@ def test_two_laws_on_the_same_day_cannot_be_told_apart_and_that_is_said():
     assert any("ban starts in the same units" in c for c in r.diagnostics["caveats"])
 
 
-@pytest.mark.parametrize("known", [{}, {"treatment": "insured"},
-                                   {"treatment": "insured", "outcomes": ("wage",), "unit": "state"}])
+@pytest.mark.parametrize(
+    "known",
+    [
+        {},
+        {"treatment": "insured"},
+        {"treatment": "insured", "outcomes": ("wage",), "unit": "state"},
+    ],
+)
 def test_take_up_without_a_recorded_policy_is_searched(known):
     """Only take-up is recorded, by some people and not others: the scan names who and when.
     Named as the treatment, it was read as a fixed group, and no state was looked for."""
@@ -1159,7 +1173,10 @@ def test_many_columns_of_take_up_get_the_repetitions_their_correction_needs():
 def test_a_change_of_slope_is_given_per_unit_of_time(time, unit, recorded):
     """One of nine regions starts to pull away in period 12, by 1.5 more in every period."""
     rng = np.random.default_rng(5)
-    regions, t = [f"r{i}" for i in range(9)], np.arange(1995, 2021) - (0 if time == "year" else 1994)
+    regions, t = (
+        [f"r{i}" for i in range(9)],
+        np.arange(1995, 2021) - (0 if time == "year" else 1994),
+    )
     since = np.clip(np.arange(t.size) - 11, 0, None)
     y = (rng.normal(20, 2, 9)[:, None] + np.cumsum(rng.normal(0.3, 0.3, t.size))
          + rng.normal(scale=0.5, size=(9, t.size)))
@@ -1277,7 +1294,9 @@ def test_a_trait_is_no_place():
     d["urban"] = (d.pop("state") >= "S10").astype(int)
     r = run_family(d, "did")
     assert "than the units without it with the same value of urban imply" in r.reason, r.reason
-    assert "is only compared with others with the same value of urban." in r.diagnostics["caveats"][1]
+    assert (
+        "is only compared with others with the same value of urban." in r.diagnostics["caveats"][1]
+    )
 
 
 def test_an_outcome_that_nobody_else_in_the_state_has_cannot_be_judged():
@@ -1322,7 +1341,9 @@ def test_a_boom_in_the_south_is_not_the_law_of_its_states(effect, boom):
                       "law": law.astype(int), "wage": rng.normal(20, 2, 48)[state] + effect * law
                       + boom * south + rng.normal(size=state.size)})
     r = run_family(d, "did")
-    assert "every state is only compared with others in the same region" in r.diagnostics["caveats"][1]
+    assert (
+        "every state is only compared with others in the same region" in r.diagnostics["caveats"][1]
+    )
     assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (8, 4)
     assert r.status == ("credible" if effect else "design"), r.reason
 
@@ -1338,7 +1359,9 @@ def test_three_of_five_states_of_a_region_are_compared_with_the_other_two(effect
                       "wage": rng.normal(20, 2, 50)[state] + effect * law + boom * south
                       + rng.normal(size=state.size)})
     r = run_family(d, "did")
-    assert "every state is only compared with others in the same region" in r.diagnostics["caveats"][1]
+    assert (
+        "every state is only compared with others in the same region" in r.diagnostics["caveats"][1]
+    )
     assert (r.key_numbers["n_treated"], r.key_numbers["n_control"]) == (3, 2), r.key_numbers
     assert r.status == ("credible" if effect else "design"), r.reason
 

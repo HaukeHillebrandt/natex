@@ -61,9 +61,12 @@ def _rents(name, every="ME", periods=96, start="2008-01-31", n=12, effect=0.0, w
     rng = np.random.default_rng(5)
     dates = pd.date_range(start, periods=periods, freq=every)
     state = np.array(["TX", "FL", "OH"])[np.arange(n) % 3]
-    log = (rng.normal(0, 0.2, n)[:, None] + np.cumsum(rng.normal(0.002, 0.002, (n, periods)), axis=1)
-           + rng.normal(0, 0.006, (n, periods))
-           + effect * (state == "TX")[:, None] * (dates >= pd.Timestamp(when)))
+    log = (
+        rng.normal(0, 0.2, n)[:, None]
+        + np.cumsum(rng.normal(0.002, 0.002, (n, periods)), axis=1)
+        + rng.normal(0, 0.006, (n, periods))
+        + effect * (state == "TX")[:, None] * (dates >= pd.Timestamp(when))
+    )
     df = pd.DataFrame((900 * np.exp(log)).round(1), columns=[name(d) for d in dates])
     df.insert(0, "RegionName", [f"City {i:02d}" for i in range(n)])
     df.insert(1, "StateName", state)
@@ -77,12 +80,16 @@ def _rents(name, every="ME", periods=96, start="2008-01-31", n=12, effect=0.0, w
     (lambda d: f"{d:%Y-%m-%d}", "D", "day", "day"),  # Apple
     (lambda d: f"{d:%d.%m.%Y}", "D", "day", "day"), (lambda d: f"{d:%Y%m%d}", "D", "day", "day"),
     (lambda d: f"{d:%Y-%m-%d} 00:00:00", "MS", "month", "month"),  # dates in an Excel sheet
-    (lambda d: f"{d:%Y-%m}", "MS", "month", "month"), (lambda d: f"{d:%Y_%m}", "MS", "month", "month"),
-    (lambda d: f"X{d:%Y.%m}", "MS", "month", "month"), (lambda d: f"{d:%Y%m}", "MS", "month", "month"),
+    (lambda d: f"{d:%Y-%m}", "MS", "month", "month"),
+    (lambda d: f"{d:%Y_%m}", "MS", "month", "month"),
+    (lambda d: f"X{d:%Y.%m}", "MS", "month", "month"),
+    (lambda d: f"{d:%Y%m}", "MS", "month", "month"),
     (lambda d: f"{d.year}M{d.month}", "MS", "month", "month"),  # IMF
     (lambda d: f"{d:%Y}M{d:%m}", "MS", "month", "month"),  # Eurostat
-    (lambda d: f"{d:%b-%y}", "MS", "month", "month"), (lambda d: f"{d:%b.%y}", "MS", "month", "month"),
-    (lambda d: f"{d:%m/%Y}", "MS", "month", "month"), (lambda d: f"{d:%B %Y}", "MS", "month", "month"),
+    (lambda d: f"{d:%b-%y}", "MS", "month", "month"),
+    (lambda d: f"{d:%b.%y}", "MS", "month", "month"),
+    (lambda d: f"{d:%m/%Y}", "MS", "month", "month"),
+    (lambda d: f"{d:%B %Y}", "MS", "month", "month"),
     (lambda d: f"{d.year} {d:%b}".upper(), "MS", "month", "month"),
     (lambda d: f"{d.year}Q{d.quarter}", "QS", "quarter", "quarter"),
     (lambda d: f"{d.year}-Q{d.quarter}", "QS", "quarter", "quarter"),
@@ -134,7 +141,8 @@ def test_numbers_of_questions_ages_and_grades_are_no_months():
         assert len(out) == 72 and "year" in out and out.shape[1] == 2 + measures, names[:3]
         assert "one column per year" in note
     for names in ([str(200_001 + k) for k in range(14)], [f"1.1.{k}" for k in range(1, 20)],
-                  [str(k) for k in range(1, 32)], [f"{k}_{j}" for k in range(1, 5) for j in range(9)],
+                  [str(k) for k in range(1, 32)],
+                  [f"{k}_{j}" for k in range(1, 5) for j in range(9)],
                   [f"v{k}.{j}" for k in range(1, 5) for j in range(10, 20)]):
         df = pd.concat([who, pd.DataFrame(rng.normal(size=(9, len(names))), columns=names)], axis=1)
         same, note = longer(df)
@@ -151,7 +159,8 @@ def test_one_column_per_season_is_one_per_year(name):
 
 @pytest.mark.parametrize("names, part, periods", [
     ("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), "month", 12),
-    ("JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST SEPTEMBER OCTOBER NOVEMBER DECEMBER".split(),
+    ("JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST SEPTEMBER OCTOBER NOVEMBER "
+     "DECEMBER".split(),
      "month", 12), ([f"M{k:02d}" for k in range(1, 13)], "month", 12),
     ([str(k) for k in range(1, 13)], "month", 12), (["Q1", "Q2", "Q3", "Q4"], "quarter", 4),
     ([f"Week {k}" for k in range(1, 53)], "week", 52)])
@@ -179,7 +188,9 @@ def test_answers_to_four_questions_beside_a_year_are_no_quarters():
     people = pd.DataFrame({"year": rng.integers(2001, 2009, 300), **{
         f"Q{k}": rng.integers(1, 6, 300) for k in range(1, 5)}})
     once = people.assign(person_id=np.arange(300))
-    born = people.rename(columns={"year": "birth_year"}).head(8).assign(birth_year=range(1970, 1978))
+    born = (
+        people.rename(columns={"year": "birth_year"}).head(8).assign(birth_year=range(1970, 1978))
+    )
     hours = pd.DataFrame(rng.normal(size=(12, 12)), columns=[f"H{k}" for k in range(1, 13)])
     for df in (people, once, born, once.assign(year=2001), hours.assign(year=range(2001, 2013))):
         same, note = longer(df)
@@ -252,7 +263,9 @@ def test_the_search_reads_one_column_per_month():
     lead = out.findings[0]
     # a town elsewhere that seems to change in 2010 may be left out of the comparison
     assert lead.test.group.split(", without ")[0] == "StateName = TX"
-    assert lead.grade in ("strong", "moderate") and "for StateName = TX in Jul 2012" in lead.headline
+    assert (
+        lead.grade in ("strong", "moderate") and "for StateName = TX in Jul 2012" in lead.headline
+    )
     assert abs(lead.test.cutoff - 2012.5) < 0.1
     assert any("one column per month" in n for n in out.notes)
 
@@ -289,10 +302,16 @@ def _indicators(key="indicator", value="value", years=20, n=12, effect=0.0, seed
     year, rows = np.arange(1995, 1995 + years), []
     for i in range(n):
         side = "West" if i % 3 else "East"
-        data = {"GDP per capita": np.exp(rng.normal(9, 0.8) + np.cumsum(rng.normal(0.02, 0.025, years))),
-                "Life expectancy": rng.normal(70, 4) + np.cumsum(rng.normal(0.15, 0.1, years))
-                + rng.normal(0, 0.2, years) - effect * (side == "East") * (year >= 2004),
-                "School enrolment": np.clip(rng.normal(80, 6) + rng.normal(0, 1, years), 0, 100)}
+        data = {
+            "GDP per capita": np.exp(
+                rng.normal(9, 0.8) + np.cumsum(rng.normal(0.02, 0.025, years))
+            ),
+            "Life expectancy": rng.normal(70, 4)
+            + np.cumsum(rng.normal(0.15, 0.1, years))
+            + rng.normal(0, 0.2, years)
+            - effect * (side == "East") * (year >= 2004),
+            "School enrolment": np.clip(rng.normal(80, 6) + rng.normal(0, 1, years), 0, 100),
+        }
         rows += [(f"Country {i:02d}", side, k, y, round(float(v), 2)) for k, x in data.items()
                  for y, v in zip(year, x, strict=True) if k != "School enrolment" or y >= 1998]
     return pd.DataFrame(rows, columns=["country", "region", key, "year", value])
@@ -319,8 +338,8 @@ def test_one_column_for_all_quantities_becomes_one_for_each(key, value):
 def test_what_goes_with_a_quantity_goes_with_it():
     """Codes and units of an indicator are dropped with it, and so are remarks about one number."""
     long = _indicators("Series Name").assign(**{
-        "Series Code": lambda d: d["Series Name"].map({"GDP per capita": "NY.GDP", "Life expectancy":
-                                                       "SP.DYN", "School enrolment": "SE.SEC"}),
+        "Series Code": lambda d: d["Series Name"].map({
+            "GDP per capita": "NY.GDP", "Life expectancy": "SP.DYN", "School enrolment": "SE.SEC"}),
         "unit": lambda d: d["Series Name"].map({"GDP per capita": "US$", "Life expectancy": "years",
                                                 "School enrolment": "%"}),
         "iso": lambda d: "C" + d["country"].str[-2:], "source": "World Bank",
@@ -340,7 +359,8 @@ def test_years_in_columns_and_indicators_in_rows():
 
 
 def test_regions_products_and_ages_stay_one_outcome():
-    """One number for each region or product is the normal case, however much they differ in size."""
+    """One number for each region or product is the normal case, however much they differ in
+    size."""
     rng = np.random.default_rng(3)
     level = {"bread": 9.0, "cars": 3.0, "pens": 6.0}
     for key, value in (("product", "value"), ("item", "price"), ("age_group", "value"),

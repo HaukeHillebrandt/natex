@@ -195,7 +195,9 @@ def _maybe_a_result(
                 "exception, too") if _sorted_anyway(z[full], x[rows][full] >= c, rng) else None
     x = stretches(x[rows], c)
     if x.size < TELLING:
-        return f"{x.size} {'rows' if still is None else 'units'} are too few to tell which came first"
+        return (
+            f"{x.size} {'rows' if still is None else 'units'} are too few to tell which came first"
+        )
     if _apart(x, c):
         return "rows seem to be rarer at the cutoff than on both sides of it"
     if b.rule:
@@ -285,8 +287,9 @@ def _objection(d: Design) -> tuple[str, str] | None:
               f"{names} may be a result of {d.treatment} instead of its cause")
     if d.sorting.passed is False:
         why = "rows may have chosen their side" + (f", or {result}" if d.doubt else "")
-        return "null", (f"but the number of rows jumps there, too ({format_number(d.sorting.ratio)} "
-                        f"just above for each one just below, p = {d.sorting.p_value:.2g}): {why}")
+        return "null", (f"but the number of rows jumps there, too "
+                        f"({format_number(d.sorting.ratio)} just above for each one just below, p "
+                        f"= {d.sorting.p_value:.2g}): {why}")
     if d.doubt is not None:
         declare = f"Declare {'them' if several else names} as running variable{'s' * several}"
         if len(d.running) <= 4:

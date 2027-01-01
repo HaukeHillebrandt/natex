@@ -49,7 +49,8 @@ MOST_PERIODS = 120
 MOST_CELLS = 4_000_000  # numbers in memory at once
 WIDTHS = (3, 6, 12, 24)
 MARGIN = 4.0  # what one period leaves for the next is rounded up by this / number of periods
-UPPER = 1.0  # standard errors added to it for a single unit, which stands out by chance if it wanders
+# standard errors added to it for a single unit, which stands out by chance if it wanders
+UPPER = 1.0
 STEP = 4.0  # a step counts as so many numbers (its size, its date) next to a unit that wanders
 FIRST_LOOK = 99  # replicas before it is clear that nothing is there
 SAME_DATE = 0.1  # p-value of "each unit changed at its own date" up to which it is a group

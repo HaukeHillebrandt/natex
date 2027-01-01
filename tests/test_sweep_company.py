@@ -42,7 +42,8 @@ def test_a_smooth_series_with_few_digits_is_no_schedule_of_the_calendar():
         rng = np.random.default_rng(seed)
         people = 5.12 + np.cumsum(0.06 - 0.08 * (year >= 2000) + rng.normal(0, 0.003, 41))
         df = pd.DataFrame({"year": year, "population": people.round(2),
-                           "allowance": 10 * np.maximum(year - 2000, 0), "gdp": rng.normal(size=41)})
+                           "allowance": 10 * np.maximum(year - 2000, 0),
+                           "gdp": rng.normal(size=41)})
         rel = relations(build_table(df))
         assert set(rel.rules) == {("year", "allowance")} and not rel.linked("year", "population")
 

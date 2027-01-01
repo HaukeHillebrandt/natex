@@ -125,7 +125,8 @@ def test_the_interval_covers_the_truth():
 def test_few_units_are_judged_by_all_ways_to_hand_out_the_steps():
     d = _wages(units=9, movers=2, sizes=(1.0, 2.0), again=0, seed=3, effect=-30)
     e = _ask(d)
-    assert e.smallest_p == pytest.approx(1 / 72)  # nine units for the first path, eight for the next
+    # nine units for the first path, eight for the next
+    assert e.smallest_p == pytest.approx(1 / 72)
     assert e.p_value == pytest.approx(1 / 72)
     one = _ask(_wages(units=9, movers=1, again=0, effect=-30))
     assert one.p_value == pytest.approx(1 / 9) and not np.isfinite(one.ci).all()
@@ -217,7 +218,8 @@ def test_a_drinking_age_is_an_amount_next_to_the_law_that_it_becomes():
 
 @pytest.mark.parametrize("column", [
     lambda d, rng: 1000 + rng.normal(0, 50, len(d)).cumsum(),  # an income: other every year
-    lambda d, rng: np.where(rng.random(len(d)) < 0.06, rng.integers(1, 30, len(d)), 0),  # rare events
+    # rare events
+    lambda d, rng: np.where(rng.random(len(d)) < 0.06, rng.integers(1, 30, len(d)), 0),
     lambda d, rng: (d["year"] >= 1993 + d["state"].str[1:].astype(int) % 9) * (
         1 + d["state"].str[1:].astype(int) % 2),  # no law, a primary or a secondary one
     lambda d, rng: 0.5 * (d["year"] >= 1997),  # two values: yes or no
@@ -306,7 +308,9 @@ def test_numbers_that_may_stand_for_kinds_need_a_name_that_counts(name, read):
     assert bool(table.amounts) is read
     assert [a.key for a in build_table(d, keep=[name]).amounts] == [name]  # somebody says so
     r = _sweep(d.drop(columns="minwage"), designs=["dose"])
-    assert bool(r.asked) is read and any(n.startswith("nothing to test") for n in r.notes) is not read
+    assert (
+        bool(r.asked) is read and any(n.startswith("nothing to test") for n in r.notes) is not read
+    )
 
 
 @pytest.mark.parametrize("name, digits", [
@@ -457,7 +461,9 @@ def test_a_fee_that_moves_with_the_tax_is_an_amount_of_its_own():
 
 def test_what_follows_an_amount_closely_is_an_outcome():
     d = _fine(_wages())
-    d["lowest_pay"] = (1.1 * d["minwage"] + np.random.default_rng(0).normal(0, 0.05, len(d))).round(2)
+    d["lowest_pay"] = (1.1 * d["minwage"] + np.random.default_rng(0).normal(0, 0.05, len(d))).round(
+        2
+    )
     table = build_table(d)
     assert set(_asked(table)["minwage", "state"]) == {"jobs", "lowest_pay"}
     f, _ = _told(d, targets=["lowest_pay"])
@@ -589,7 +595,8 @@ def test_a_named_amount_is_asked_about_and_no_outcome():
         float).add(1)).assign(minwage=lambda q: np.where(q["year"] < 1997, 5.0, q["minwage"])),
      "all units"),
     (lambda d: d.assign(minwage=np.random.default_rng(0).normal(5, 1, len(d))), "all units"),
-    (lambda d: pd.DataFrame({"year": np.arange(1960, 2020), "minwage": np.arange(60) // 7 * 0.35 + 1,
+    (lambda d: pd.DataFrame({"year": np.arange(1960, 2020),
+                             "minwage": np.arange(60) // 7 * 0.35 + 1,
                              "jobs": np.random.default_rng(0).normal(size=60)}),
      "takes a date and several units"),
 ])
@@ -737,7 +744,9 @@ def test_steps_down_and_steps_up_check_each_other():
 def test_where_most_states_lower_it_the_story_is_about_lowering():
     f, _ = _told(_wages(down=1.0))
     assert f.headline == "The more minwage goes down, the higher jobs"
-    assert "For every 1 by which a state lowered minwage, the average of jobs rose by " in f.sentence
+    assert (
+        "For every 1 by which a state lowered minwage, the average of jobs rose by " in f.sentence
+    )
     assert "all lowered it, by " in f.sentence
     assert f.effect.estimate > 0 > f.effect.per_unit.estimate  # for a wage that is higher by one
 
@@ -788,7 +797,10 @@ def test_amounts_and_outcomes_in_their_own_units():
         rng.random(len(many)) < np.clip(0.45 + 0.05 * many.pop("jobs"), 0, 1), "yes", "no")
     f, _ = _told(many.rename(columns={"minwage": "wage_dollars"}))
     assert f.headline.startswith("The more wage_dollars goes up, the lower the share of rows with")
-    assert "For every dollar by which a state raised wage_dollars, the share of rows with" in f.sentence
+    assert (
+        "For every dollar by which a state raised wage_dollars, the share of rows with"
+        in f.sentence
+    )
     assert "percentage points (95% interval −" in f.sentence
 
     state = d["state"].str[1:].astype(int)
@@ -796,8 +808,8 @@ def test_amounts_and_outcomes_in_their_own_units():
     sales = np.exp(8 + rng.normal(0, 1.5, 50)[state] + 0.1 * d["jobs"])
     f, _ = _told(pd.DataFrame({"firm": d["state"], "year": d["year"], "price": price,
                                "sales": sales}))
-    assert f.sentence.startswith("Each time a firm doubled price, the typical value of sales fell by "
-                                 "1") and "% (95% interval −" in f.sentence
+    assert f.sentence.startswith("Each time a firm doubled price, the typical value of sales fell "
+                                 "by 1") and "% (95% interval −" in f.sentence
     assert f.effect.per_unit.unit == "tenfold increase in price"
     assert f.effect.per_unit.estimate == pytest.approx(f.effect.estimate / np.log10(2))
     assert f.effect.scale.endswith(", for every doubling of price")
@@ -935,7 +947,9 @@ def test_the_legend_hides_no_unit(tmp_path, monkeypatch):
     low, high = ax.get_ylim()
     seen = (dots[:, 1] > low) & (dots[:, 1] < high)
     assert seen.mean() > 0.9
-    assert not ax.get_legend().get_window_extent().count_contains(ax.transData.transform(dots[seen]))
+    assert (
+        not ax.get_legend().get_window_extent().count_contains(ax.transData.transform(dots[seen]))
+    )
     monkeypatch.undo()
     plt.close(kept[0])
 

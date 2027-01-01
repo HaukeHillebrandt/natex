@@ -155,7 +155,8 @@ def _without_a_day(table: ColumnTable, f: Finding) -> tuple | None:
     worse = s.weight * (off[0] ** 2 - off[1] ** 2)
     for out, same in ((j, j), (j - 1, j - 1)):
         keep = np.arange(s.y.size) != out
-        q = replace(s, **{k: getattr(s, k)[keep] for k in ("start", "end", "center", "y", "weight")})
+        q = replace(s, **{k: getattr(s, k)[keep]
+                          for k in ("start", "end", "center", "y", "weight")})
         near = range(max(1, same - LONGEST), min(q.y.size, same + LONGEST + 1))
         fits = {b: float(worse[keep][:b].sum()) for b in near}
         b, (lo, hi) = min(fits, key=fits.get), f.test.cutoff_ci
@@ -227,9 +228,9 @@ def in_counts(table: ColumnTable, f: Finding) -> None:
     f.sentence += rest
     if exact[0] and only and t.label is None and v.key != v.source and not (
             v.values[r.values < here.min()] == 1).any():
-        f.add(Check("there before", False, f"no row of the table has {v.key} before that: something "
-                    "new came out, or was entered for the first time. That is no effect on what was "
-                    "there", decisive=True))
+        f.add(Check("there before", False, f"no row of the table has {v.key} before that: "
+                    "something new came out, or was entered for the first time. That is no effect "
+                    "on what was there", decisive=True))
 
 
 def in_the_table(table: ColumnTable, f: Finding) -> None:

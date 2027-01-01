@@ -217,7 +217,9 @@ def _young(seed, effect=0.0, firms=26, adopt=12, years=14):
     rng = np.random.default_rng(seed)
     born = np.r_[np.zeros(4), rng.integers(0, years - 4, firms - 4)].astype(int)
     start = np.where(rng.permutation(firms) < adopt, born + rng.integers(2, 6, firms), 99)
-    d = pd.DataFrame({"i": np.repeat(np.arange(firms), years), "t": np.tile(np.arange(years), firms)})
+    d = pd.DataFrame(
+        {"i": np.repeat(np.arange(firms), years), "t": np.tile(np.arange(years), firms)}
+    )
     on = d["t"] >= start[d["i"]]
     d["y"] = rng.normal(0, 2, firms)[d["i"]] + 0.2 * d["t"] + effect * on + rng.normal(size=len(d))
     d["firm"], d["year"], d["law"] = "f" + d["i"].astype(str), 2000 + d["t"], on.astype(int)
@@ -318,7 +320,9 @@ def test_a_rank_among_other_dates_is_not_told_as_the_number_of_dates():
     from natex.sweep.findings import _placebo
     assert _placebo(2 / 15, 14, "dates").detail == (
         "1 of 14 other dates show a change at least as large (p = 0.13)")
-    assert _placebo(1 / 15, 14, "dates").detail == "larger than at all of 14 other dates (p = 0.067)"
+    assert (
+        _placebo(1 / 15, 14, "dates").detail == "larger than at all of 14 other dates (p = 0.067)"
+    )
     assert _placebo(2 / 21, 20, "dates").detail == "larger than at 19 of 20 other dates (p = 0.095)"
     assert _placebo(float("nan"), 3, "dates").passed is None
     few = _placebo(1 / 6, 5, "cutoffs")  # five others cannot show more than that
@@ -554,8 +558,14 @@ def test_half_of_the_periods_may_know_of_a_change_one_period_too_late():
 
     def measure(rows, first, end):
         seen.append(x[rows].tolist())
-        return spell_size(Course(x[rows], 5.0 * ((x >= 20) & (x < 31))[rows] + 0.1 * np.sin(x[rows]),
-                                 np.ones(rows.sum()), (x[rows] >= first) & (x[rows] < end)))
+        return spell_size(
+            Course(
+                x[rows],
+                5.0 * ((x >= 20) & (x < 31))[rows] + 0.1 * np.sin(x[rows]),
+                np.ones(rows.sum()),
+                (x[rows] >= first) & (x[rows] < end),
+            )
+        )
 
     held = found_again(x, [(late, ~late)], lambda rows: (21.0, 31.0, 1.0), measure)
     assert seen == [[q for q in x[~late].tolist() if q not in (20, 30)]]

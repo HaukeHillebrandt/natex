@@ -15,7 +15,8 @@ import pandas as pd
 CROSSED = 10.0  # pairs of rows that would share all their names by luck, where hardly any do
 MOST_NAMES = 5  # of a row: twenty yes/no answers name most people too
 _TOTAL = re.compile(  # "All", "All labs", "Total (US)"; "all or most" and "all others" are none
-    r"^(?:(?:all|(?:grand )?total|overall|everyone|everybody|world(?:wide)?|global|sum)(?: \([^)]*\))?"
+    r"^(?:(?:all|(?:grand )?total|overall|everyone|everybody|world(?:wide)?|global|sum)"
+    r"(?: \([^)]*\))?"
     r"|(?:all|total) (?:people|(?!other|rest)[\w-]*[^\Ws]s))$", re.IGNORECASE)
 _SCALE = re.compile(  # "some of it", but not "some college"
     r"^(?:none|never|some|most|few|a few|a little|rarely|sometimes|often)(?: (?:of|the) .*)?$",
@@ -75,8 +76,8 @@ def _last_digit(x: np.ndarray) -> float:
 
 
 def _adds_up(y: np.ndarray, others: np.ndarray, mine: np.ndarray, named: bool) -> str | None:
-    """Are the numbers of these rows the "total" of all other rows that share the same other names, or
-    their "average"? None if they are neither.
+    """Are the numbers of these rows the "total" of all other rows that share the same other names,
+    or their "average"? None if they are neither.
 
     Of three towns with 100, 200 and 300 people the third is no total, though the numbers add up,
     roughly, every year. So with two or three parts it has to be right to the last digit, and with
@@ -85,7 +86,10 @@ def _adds_up(y: np.ndarray, others: np.ndarray, mine: np.ndarray, named: bool) -
     """
     ok = np.isfinite(y)
     size, part = others.max() + 1, ok & ~mine & (y != 0)
-    parts, total = np.bincount(others[part], minlength=size), np.bincount(others[part], y[part], size)
+    parts, total = (
+        np.bincount(others[part], minlength=size),
+        np.bincount(others[part], y[part], size),
+    )
     low, high = np.full(size, np.inf), np.full(size, -np.inf)
     np.minimum.at(low, others[part], y[part])
     np.maximum.at(high, others[part], y[part])

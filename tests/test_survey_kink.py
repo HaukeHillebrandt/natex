@@ -744,7 +744,10 @@ def test_the_policy_is_not_held_against_its_own_effect(declared):
         res, _ = ask(benefit_rule(np.random.default_rng(seed)), {"wage": 2500.0}, seed, **declared)
         found += res.status == "credible"
         for row in res.diagnostics["tests"]:
-            assert "benefit" not in row["why"] and row["checks"].get("other variables", True) is not False
+            assert (
+                "benefit" not in row["why"]
+                and row["checks"].get("other variables", True) is not False
+            )
     assert found >= 5
 
 
@@ -856,7 +859,8 @@ def test_a_copy_of_the_running_variable_leaves_nothing_to_test():
 
 
 def earnings(rng, n=1500):
-    """Income is 35% higher from a score of 60 on, and hours are 2 higher from an income of 25,000."""
+    """Income is 35% higher from a score of 60 on, and hours are 2 higher from an income of
+    25,000."""
     score = rng.uniform(0, 100, n)
     income = np.exp(10 + 0.004 * score + 0.3 * (score >= 60) + rng.normal(0, 0.4, n)).round()
     hours = 20 + 3 * np.log(income / 22_000) + 2.0 * (income >= 25_000) + rng.normal(size=n)

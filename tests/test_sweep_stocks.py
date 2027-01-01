@@ -50,7 +50,9 @@ def test_many_small_moves_within_days_stand_out(seed):
 @pytest.mark.parametrize("seed", range(3))
 def test_a_step_of_four_is_one_of_many(seed):
     c = _check(_staff(seed, step=4, moves=(-3, -1, 1, 3)))
-    assert c.passed is False and "the number stays the same most of the time and moved on" in c.detail
+    assert (
+        c.passed is False and "the number stays the same most of the time and moved on" in c.detail
+    )
 
 
 def test_a_unit_of_a_panel_is_looked_at_in_the_same_way():

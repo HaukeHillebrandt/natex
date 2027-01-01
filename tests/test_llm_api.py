@@ -208,7 +208,9 @@ class TestGeminiBackend:
     def test_complete_with_schema_hint(self):
         fake = FakeGeminiClient()
         backend = GeminiBackend(_client=fake)
-        req = GuidanceRequest(task="review_control_group", payload={"e": []}, schema_hint=SCHEMA_HINT)
+        req = GuidanceRequest(
+            task="review_control_group", payload={"e": []}, schema_hint=SCHEMA_HINT
+        )
         resp = backend.complete(req)
         assert resp.content == {"veto": False}
         assert resp.backend == "gemini"

@@ -71,10 +71,20 @@ def test_a_group_that_feels_more_of_what_hits_everybody_is_no_experiment():
     f = _examined(_states(10.0, 4.0))
     calm = _check(f, "others stay calm")
     assert f.grade == "weak" and calm.passed is False
-    assert "something happened to everybody, and state = S00 may just feel more of it" in calm.detail
+    assert (
+        "something happened to everybody, and state = S00 may just feel more of it" in calm.detail
+    )
     table = build_table(_states(10.0, 4.0))
-    test = next(t for t in run_job(table, Job("did", "year", ("y",), group="state = S00", at=1985.0),
-                                   np.random.default_rng(0), replicas=199) if t.kind == "jump")
+    test = next(
+        t
+        for t in run_job(
+            table,
+            Job("did", "year", ("y",), group="state = S00", at=1985.0),
+            np.random.default_rng(0),
+            replicas=199,
+        )
+        if t.kind == "jump"
+    )
     named = replace(test, q_value=0.001, label="a law", named=1985.0)
     assert _check(examine(table, named, np.random.default_rng(0)), "others stay calm").passed
 
@@ -83,7 +93,8 @@ def test_two_periods_after_the_date_are_enough_to_see_a_step_of_everybody():
     """No line can be drawn through two values. The step between two neighbouring periods can be
     compared with those between all others."""
     y = np.r_[50 + np.random.default_rng(0).normal(0, 0.3, 7), 58.1, 57.9]
-    s = GroupSeries(**{k: np.arange(9.0) + d for k, d in (("center", 0.5), ("start", 0), ("end", 1))},
+    s = GroupSeries(**{k: np.arange(9.0) + d 
+                       for k, d in (("center", 0.5), ("start", 0), ("end", 1))},
                     treated=y - 5 * (np.arange(9) >= 7), control=y, n_treated=np.full(9, 6.0),
                     n_control=np.full(9, 54.0))
     sides = who_moved(s, 7.0, "jump", -5.0, np.random.default_rng(0))
@@ -116,7 +127,9 @@ def test_a_slow_rise_of_the_others_is_no_drop_of_the_group(seed):
     if "gradually" in f.headline:  # a climb is told with its first and its last year
         assert f.headline.startswith("Y rises gradually between 19")
         assert f.headline.endswith("and for state = S00 less than for the others")
-        assert ", while that of all other rows goes from 5" in f.sentence and "falls" not in f.sentence
+        assert (
+            ", while that of all other rows goes from 5" in f.sentence and "falls" not in f.sentence
+        )
     else:
         assert f.headline.startswith("The distance between state = S00 and the others in y changes")
         assert calm.decisive and "may have grown slowly" in calm.detail
@@ -137,7 +150,9 @@ def _recounted(share: float, seed: int = 0, own: float = 5.0) -> pd.DataFrame:
     y = 50 + rng.normal(0, 0.5, (30, 30)) + rng.normal(0, 2, 30)[:, None]
     after = np.arange(30) >= 15
     moved = rng.permutation(np.arange(1, 30))[:round(share * 29)]
-    y[moved] += (rng.choice([-1, 1], moved.size) * rng.uniform(1.5, 3.5, moved.size))[:, None] * after
+    y[moved] += (rng.choice([-1, 1], moved.size) * rng.uniform(1.5, 3.5, moved.size))[
+        :, None
+    ] * after
     y[0] -= own * after
     return _long(y)
 

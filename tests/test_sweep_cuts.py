@@ -27,7 +27,8 @@ from natex.sweep.runner import Event, _without_mirrors
 
 
 def _people(n=2000, seed=5, effect=6.0, **more):
-    """Health gets better at 65, but only for people with an income up to 20,000. No column says so."""
+    """Health gets better at 65, but only for people with an income up to 20,000. No column says
+    so."""
     rng = np.random.default_rng(seed)
     age, income = rng.integers(20, 95, n), np.round(np.exp(rng.normal(10, 0.8, n)))
     df = pd.DataFrame({"age": age, "income": income, "size": rng.integers(1, 7, n),
@@ -139,14 +140,17 @@ def test_a_corner_that_somebody_knows_can_be_asked():
     out = _sweep(_people(), groups=["income < 20000"], **ask)
     lead = out.findings[0]
     assert lead.grade == "strong"
-    assert lead.headline == ("A jump in health at age = 65 among rows with income below 20,000, and "
-                             "only there")
-    assert lead.sentence.startswith("Among rows with income below 20,000, the average of health goes")
+    assert lead.headline == ("A jump in health at age = 65 among rows with income below 20,000, "
+                             "and only there")
+    assert lead.sentence.startswith("Among rows with income below 20,000, the average of health "
+                                    "goes")
     assert lead.sentence.endswith("Among the others nothing happens there. That is the point named "
                                   "in advance: Medicare.")
     checks = _checks(lead)
     assert checks["only there"].passed and checks["the other edge"].passed
-    assert "at income = 20,000 among rows with age from 65 on it is" in checks["the other edge"].detail
+    assert (
+        "at income = 20,000 among rows with age from 65 on it is" in checks["the other edge"].detail
+    )
     out = _sweep(_people(), groups=["income >= 20000"], **ask)  # the others
     no = next(f for f in out.findings if f.test.group is not None)
     assert not no.test.clear and no.headline.startswith(
@@ -374,7 +378,8 @@ def test_a_corner_that_no_column_records_is_found_and_told_once(seed):
     assert checks["known rule"].passed is None and checks["only there"].passed
     edge = checks["the other edge"]  # the change is gone at once, and both edges name one place
     assert edge.passed and edge.detail.startswith("it turns back at the other limit: at ")
-    along, other = ("age = 65", "income from 20,000 on") if "income = 20,000" in lead.headline else (
+    along, other = ("age = 65", "income from "
+                                "20,000 on") if "income = 20,000" in lead.headline else (
         "income = 20,000", "age from 65 on")
     assert f"at {along} among rows with " in edge.detail and "19," not in edge.detail
     assert other.split(" from ")[0] in edge.detail
@@ -452,8 +457,8 @@ def test_an_edge_that_cannot_be_told_says_nothing_about_the_first_one(monkeypatc
 
 @pytest.mark.parametrize("seed", [2, 5])
 def test_a_change_that_fades_out_has_no_other_edge(seed):
-    """Everybody's health jumps at 65, by less the higher the income, and not at all from some income
-    on. There is a jump, but no second limit."""
+    """Everybody's health jumps at 65, by less the higher the income, and not at all from some
+    income on. There is a jump, but no second limit."""
     df = _people(effect=0.0, seed=seed)
     df["health"] += 14 * (df.age >= 65) * np.clip(1 - df.income.rank(pct=True) / 0.7, 0, 1)
     (lead,) = _corners(_sweep(df, targets=["health"]))
@@ -503,8 +508,9 @@ def test_a_corner_along_few_values_can_be_confirmed(seed):
 
 
 def test_corners_change_nothing_about_the_other_questions():
-    """They are corrected among themselves. Otherwise they would take a part of the false alarms that
-    the other designs may make, and every corner that is found would make these less careful."""
+    """They are corrected among themselves. Otherwise they would take a part of the false alarms
+    that the other designs may make, and every corner that is found would make these less
+    careful."""
     df = _people(1500)
     both, alone = _sweep(df), _sweep(df, designs=["rd", "within", "density"])
     corner = both.tests.design == "corner"
@@ -530,8 +536,8 @@ def test_what_else_changes_at_a_corner_is_corrected_apart_as_well():
 
 
 def test_a_corner_never_pushes_aside_what_all_rows_show():
-    """y jumps at x = 50 for everybody, so x jumps along y as well. The same jump among the rows with a
-    small z, however clear, is no reason to drop that."""
+    """y jumps at x = 50 for everybody, so x jumps along y as well. The same jump among the rows
+    with a small z, however clear, is no reason to drop that."""
     rng = np.random.default_rng(3)
     df = pd.DataFrame({"x": rng.uniform(0, 100, 1200).round(1), "z": rng.normal(0, 1, 1200)})
     df["y"] = 10.0 * (df.x >= 50) + rng.normal(0, 1, 1200)
@@ -559,8 +565,8 @@ def test_a_break_of_all_rows_is_no_corner(seed):
 @pytest.mark.parametrize("seed, gain, n, noise", [(1, 0.45, 1500, 0.45), (4, 0.8, 3000, 0.3)])
 def test_what_jumps_there_itself_makes_no_groups(seed, gain, n, noise):
     """Aid is given from 60 points on and raises pay. Hardly anybody with aid earns little, so the
-    share with aid need not jump among those: that says nothing about a second limit. And among those
-    near 60 points the share with aid rises with pay: the same picture from another side."""
+    share with aid need not jump among those: that says nothing about a second limit. And among
+    those near 60 points the share with aid rises with pay: the same picture from another side."""
     rng = np.random.default_rng(seed)
     test = np.round(np.clip(rng.normal(58, 14, n), 0, 100))
     aid = rng.random(n) < np.where(test >= 60, 0.85, 0.05)
@@ -591,16 +597,16 @@ def test_odd_tables_get_an_answer_or_a_reason():
     for small in (_people(150), pd.DataFrame(rng.normal(size=(300, 2)), columns=["x", "y"])):
         out = _sweep(small, designs=["corner"])
         assert out.findings == [] and out.asked == 0 and out.notes == [
-            "nothing to test with corner: it needs an outcome, a measured variable with at least 10 "
-            "distinct values and another one with at least 100 rows on both sides of some value"]
+            "nothing to test with corner: it needs an outcome, a measured variable with at least "
+            "10 distinct values and another one with at least 100 rows on both sides of some value"]
 
 
 def test_a_place_that_is_known_can_be_asked_with_the_design_corner():
     out = _sweep(_people(), at=[("age", 65, "Medicare")], designs=["corner"], targets=["health"],
                  search=False)
     lead = out.findings[0]
-    assert lead.headline == ("A jump in health at age = 65 among rows with income up to 20,000, and "
-                             "only there")
+    assert lead.headline == ("A jump in health at age = 65 among rows with income up to 20,000, "
+                             "and only there")
     assert "That is the point named in advance: Medicare." in lead.sentence
     # nobody asked for it: the place is asked about for all rows and for the groups of columns
     out = _sweep(_people(), at=[("age", 65, "Medicare")], targets=["health"], search=False)

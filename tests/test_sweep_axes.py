@@ -50,7 +50,9 @@ def test_averages_by_age_are_a_series_along_age():
 
 def test_a_policy_in_a_short_panel_is_examined():
     rng = np.random.default_rng(2)
-    df = pd.DataFrame({"city": np.repeat(np.arange(1, 31), 6), "year": np.tile(range(2001, 2007), 30)})
+    df = pd.DataFrame(
+        {"city": np.repeat(np.arange(1, 31), 6), "year": np.tile(range(2001, 2007), 30)}
+    )
     start = np.where(df["city"] <= 12, 2004 + df["city"] % 2, 9999)
     df["zone"] = (df["year"] >= start).astype(int)
     df["claims"] = (rng.normal(50, 8, 31)[df["city"]] + 2 * (df["year"] - 2001) - 6 * df["zone"]
@@ -118,7 +120,8 @@ def _two_kinds(codes=(0, 1, 2), does=(0, -4, 4), seed=0):
 
 @pytest.mark.parametrize("codes", [(0, 1, 2), (1, 2, 3)])
 def test_two_kinds_of_a_law_are_no_limit_that_rises(codes):
-    """One saves four lives and the other one costs four. "Once beltlaw rises" they were 1.2 fewer."""
+    """One saves four lives and the other one costs four. "Once beltlaw rises" they were 1.2
+    fewer."""
     df = _two_kinds(codes)
     table = build_table(df)
     kinds = [v for v in table.variables if v.source == "beltlaw"]

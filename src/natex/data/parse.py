@@ -49,7 +49,8 @@ _COUNTS = {"calendar", "iso", "epi", "mmwr"}  # years, and three ways to count t
 _BEFORE_TIME = _COUNTS | {"event", "rel", "relative", "elapsed", "unix", "decimal"}
 _AFTER_TIME = {"elapsed", "step", "point", "trend", "decimal", "frac", "fraction"}
 _OVER = {  # hours worked last week, grade in the first year
-    "last", "past", "previous", "prior", "this", "each", "every", "first", "second", "third", "final",
+    "last", "past", "previous", "prior", "this", "each", "every", "first", "second", "third",
+    "final",
 }
 _PARTS = {"month": 12, "mon": 12, "mo": 12, "mth": 12, "mnth": 12, "quarter": 4, "qtr": 4,
           "week": 53, "wk": 53}
@@ -81,9 +82,9 @@ _THING = {
     "state", "county", "country", "region", "province", "district", "municipality", "city", "town",
     "village", "zone", "station", "tract", "precinct", "firm", "company", "store", "shop", "plant",
     "school", "hospital", "clinic", "bank", "branch", "site", "household", "person", "individual",
-    "patient", "participant", "respondent", "subject", "subj", "student", "pupil", "teacher", "judge",
-    "commune", "canton", "prefecture", "parish", "borough", "metarea", "farm", "hotel", "restaurant",
-    "airport", "airline", "carrier", "provider", "establishment", "facility",
+    "patient", "participant", "respondent", "subject", "subj", "student", "pupil", "teacher",
+    "judge", "commune", "canton", "prefecture", "parish", "borough", "metarea", "farm", "hotel",
+    "restaurant", "airport", "airline", "carrier", "provider", "establishment", "facility",
     "officer", "user", "customer", "client", "worker", "employee", "player", "team", "product",
     "brand", "sku", "unit", "entity",
 }
@@ -145,13 +146,16 @@ _DATE_TEXT = re.compile(
 # Spellings that pandas does not know. A period is read as its first day.
 _Y = r"(?P<y>\d{4}|\d{2})"
 _PERIODS = [re.compile(rf"\s*(?:{p})\s*", re.IGNORECASE) for p in (
-    r"(?P<y>\d{4})[-\s/]?(?:q(?:uarter\s)?(?P<q>[1-4])|h(?P<h>[12])|m(?P<m>\d{1,2})|w(?P<w>\d{1,2}))",
+    r"(?P<y>\d{4})[-\s/]?"
+    r"(?:q(?:uarter\s)?(?P<q>[1-4])|h(?P<h>[12])|m(?P<m>\d{1,2})|w(?P<w>\d{1,2}))",
     rf"(?:q(?:uarter\s)?(?P<q>[1-4])|h(?P<h>[12]))[-/\s',]*{_Y}",  # Q2 2023, H1'23
     rf"w(?:eek\s)?(?P<w>\d{{1,2}})[-/\s',]+{_Y}",  # Week 12, 2023, but week 104 is none of 2004
     rf"(?:(?P<q>[1-4])q|(?P<h>[12])h)[-/\s']*{_Y}",  # 2Q23
     rf"(?P<b>{_MONTH})\.?\s*[-']\s*(?P<y>\d{{2}})",  # May-23
-    rf"(?P<b>{_MONTH})(?P<y>\d{{4}})", rf"(?P<y>\d{{4}})[-/\s]*(?P<b>{_MONTH})\.?",  # MAY2023, 2023 May
-    rf"(?P<d>\d{{1,2}})(?P<b>{_MONTH})(?P<y>\d{{4}}|\d{{2}})(?:[:\s]\d{{2}}:.*)?",  # 04MAY2023:00:00:00
+    # MAY2023, 2023 May
+    rf"(?P<b>{_MONTH})(?P<y>\d{{4}})", rf"(?P<y>\d{{4}})[-/\s]*(?P<b>{_MONTH})\.?",
+    # 04MAY2023:00:00:00
+    rf"(?P<d>\d{{1,2}})(?P<b>{_MONTH})(?P<y>\d{{4}}|\d{{2}})(?:[:\s]\d{{2}}:.*)?",
     r"(?P<m>\d{1,2})\.(?P<y>(?:1[89]|2[01])\d{2})",  # 05.2023
     "(?P<y>\\d{4})\u5e74(?P<m>\\d{1,2})\u6708(?:(?P<d>\\d{1,2})\u65e5)?",
     rf"{_SEASON}[-/\s']*{_Y}", rf"(?P<y>\d{{4}})[-/\s]*{_SEASON}",  # Fall 2010
@@ -169,7 +173,8 @@ _LIMIT = r"^[<>≤≥]=?\s*|\+$"  # <5 and 85+
 # 12.3[1], 12.3 (e), 2019 (est.) and 5*, but not 5 (km)
 _NOTE = r"(?<=[\d)])(?:\s*(?:\[[^\]]*\]|\((?i:[a-z]|est|prov|prelim|rev)\.?\)|[*†‡§#^]))+$"
 _HOURS = r"^(?:(\d+) days? )?(\d{1,3}):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?(?:\s?([ap])\.?m\.?)?$"
-_GAPS = r"^(\D*[1-9]\d{0,2}(?:[\s'’]\d{3})+)(?!\d)"  # 1 200 and 1'200, but no phone number 030 555 123
+# 1 200 and 1'200, but no phone number 030 555 123
+_GAPS = r"^(\D*[1-9]\d{0,2}(?:[\s'’]\d{3})+)(?!\d)"
 _WITH_UNIT = (r"^([-+]?[\d.,]*\d[.,]?(?:[eE][-+]?\d+)?)\s*"
               r"((?!(?:st|nd|rd|th)$)[^\W\d_]\D*|[%°]\D*)?$")  # 1st and 2nd are no amounts
 _SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "bn": 1e9, "billion": 1e9}
@@ -542,7 +547,11 @@ def _bare(s: pd.Series) -> tuple[pd.Series, np.ndarray]:
             r"(?<=\w{3})s$", "", regex=True)
         kinds = unit[text.notna()].value_counts().index
         named = [u for u in kinds if u]
-        if set(named) <= set(_SCALE) and len(kinds) > 1 and (len(named) > 1 or named[0] not in "mb"):
+        if (
+            set(named) <= set(_SCALE)
+            and len(kinds) > 1
+            and (len(named) > 1 or named[0] not in "mb")
+        ):
             factor = unit.map(_SCALE).fillna(1.0).to_numpy(dtype=float)
         else:
             text = text.where(unit.isin(["", *named[:1]]))
@@ -798,7 +807,13 @@ def is_calendar_counter(name: str, x: np.ndarray) -> bool:
         return False
     if said == "place" and cycle and u[0] > 1 and u[-1] > 1.02 * cycle:  # power (per) day: 20 to 45
         return False
-    if said in ("count", "several") and whole and 5 * u.size <= v.size and u.size <= 20 and _evenly(v):
+    if (
+        said in ("count", "several")
+        and whole
+        and 5 * u.size <= v.size
+        and u.size <= 20
+        and _evenly(v)
+    ):
         return True  # visits in weeks 0, 4, 24 and 52
     return said != "part" and (_counts(v) or _in_order(v))
 
@@ -926,8 +941,13 @@ def _no_answer(name: str, x: np.ndarray) -> np.ndarray:
             break
         high = u  # 99 after 98: one more answer
     inside = (v >= low) & (v <= high)
-    if low >= 0 and small.any() and (
-            timed or not _below_zero(-v[small][::-1], count[small][::-1], v[inside], count[inside])):
+    if (
+        low >= 0
+        and small.any()
+        and (
+            timed or not _below_zero(-v[small][::-1], count[small][::-1], v[inside], count[inside])
+        )
+    ):
         low = v[small][0]
     for u in v[v < low][::-1] if low < 0 else ():
         if far(u):
@@ -1194,9 +1214,15 @@ def joined_clocks(df: pd.DataFrame) -> dict[str, np.ndarray]:
                 continue
             m = _part_of_year(df[part])
             ok = np.isfinite(y) & np.isfinite(m)
-            if np.unique(m[ok]).size < 2 or not (
-                set(m[ok]) <= set(range(most < 53, most + 1)) and set(y[ok]) <= set(range(1700, 2201))
-            ) or most == 53 and m[ok].max() < 52:
+            if (
+                np.unique(m[ok]).size < 2
+                or not (
+                    set(m[ok]) <= set(range(most < 53, most + 1))
+                    and set(y[ok]) <= set(range(1700, 2201))
+                )
+                or most == 53
+                and m[ok].max() < 52
+            ):
                 continue
             dates = [x for c in df if pd.api.types.is_numeric_dtype(df[c])
                      and are_dates(x := df[c].to_numpy(dtype=float, na_value=np.nan))]
@@ -1315,7 +1341,9 @@ def typed_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, str]]:
     out = out.assign(**starts)
     gaps: dict[str, list[str]] = {}
     for name in df.columns:
-        lost = pd.isna(categories.get(str(name), out[name])).to_numpy() & df[name].notna().to_numpy()
+        lost = (
+            pd.isna(categories.get(str(name), out[name])).to_numpy() & df[name].notna().to_numpy()
+        )
         cells = df[name][lost]
         if pd.api.types.is_numeric_dtype(cells):  # -999, not -999.0
             cells = cells.map(lambda u: np.format_float_positional(u, trim="-"))

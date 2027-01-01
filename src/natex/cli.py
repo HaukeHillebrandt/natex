@@ -192,7 +192,8 @@ def study(
     workdir: Path = typer.Option(
         None, help="agent-backend request/response dir; default OUT/guidance"
     ),
-    seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
+    seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy "
+                                     "Generator)"),
     out: Path = typer.Option(Path("out"), help="output directory"),
 ):
     """Stage-0 analyst pass: profile -> understand -> prep plan -> search plan.
@@ -287,7 +288,8 @@ def survey(
         None, help="agent-backend request/response dir; default OUT/guidance"
     ),
     out: Path = typer.Option(Path("out/survey"), help="output directory"),
-    seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
+    seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy "
+                                     "Generator)"),
     time: str = typer.Option(None, help="panel time column (did/sc families)"),
     unit: str = typer.Option(None, help="panel unit column (did/sc families)"),
     treatment: str = typer.Option(
@@ -309,8 +311,10 @@ def survey(
         "--threshold",
         help="declared bunching threshold COL=VALUE (repeatable, incl. several per column)",
     ),
-    k: int = typer.Option(50, help="scan neighborhood size (forwarded into the budget when passed)"),
-    q: int = typer.Option(99, help="randomization replicas (forwarded into the budget when passed)"),
+    k: int = typer.Option(50, help="scan neighborhood size (forwarded into the budget when "
+                                   "passed)"),
+    q: int = typer.Option(99, help="randomization replicas (forwarded into the budget when "
+                                   "passed)"),
     coarse: bool = typer.Option(False, "--coarse/--no-coarse",
                                 help="without effect: the survey searches large tables fast "
                                      "anyway (see `natex discover --design lord3`)"),
@@ -339,7 +343,12 @@ def survey(
     cells = plain_columns(header)
     cutoffs = _parse_col_value_pairs(cutoff, "--cutoff", cells)
     thresholds = _parse_col_value_pairs(threshold, "--threshold", cells)
-    named = {"--time": [time], "--unit": [unit], "--treatment": [treatment], "--outcome": outcome or []}
+    named = {
+        "--time": [time],
+        "--unit": [unit],
+        "--treatment": [treatment],
+        "--outcome": outcome or [],
+    }
     for option, columns in named.items():
         for column in columns:
             if column is None or column in header.columns:
@@ -442,13 +451,14 @@ def sweep(
         "within UNIT' for units seen under several settings (repeatable)"
     ),
     design: list[str] = typer.Option(
-        None, "--design", help="only these: rd, within, corner, its, did, subset, exposure, policy, "
-        "dose, waves, density, arrivals, trial, feast (repeatable)"
+        None, "--design", help="only these: rd, within, corner, its, did, subset, exposure, "
+        "policy, dose, waves, density, arrivals, trial, feast (repeatable)"
     ),
     fdr: float = typer.Option(0.05, help="expected share of false alarms among the findings"),
     max_findings: int = typer.Option(40, help="most findings per table"),
     replicas: int = typer.Option(499, help="bootstrap replicas behind each p-value"),
-    workers: int = typer.Option(0, help="processes; 0 uses every CPU (results do not depend on it)"),
+    workers: int = typer.Option(0, help="processes; 0 uses every CPU (results do not depend on "
+                                        "it)"),
     seed: int = typer.Option(0, help="RNG seed (one numpy Generator per table)"),
 ):
     """Look for causal evidence everywhere: every column, every running variable, every design.
@@ -672,8 +682,8 @@ def _spread_ties(ds: Dataset, rng: np.random.Generator) -> Dataset:
     """Let the paper's scan cut between rows of the same age or mark, and say so."""
     ds = ds.spread_ties(rng)
     if ds.spread:
-        typer.echo(f"values of {', '.join(ds.spread)} that occur more than once were moved apart at "
-                   "random, by less than half a step, so that the scan can cut between the rows")
+        typer.echo(f"values of {', '.join(ds.spread)} that occur more than once were moved apart "
+                   "at random, by less than half a step, so that the scan can cut between the rows")
     return ds
 
 
@@ -774,7 +784,8 @@ def discover(
     ),
     k: int = typer.Option(50, help="scan neighborhood size"),
     q: int = typer.Option(99, help="randomization replicas"),
-    seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
+    seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy "
+                                     "Generator)"),
     degree: int = typer.Option(
         None, help="background polynomial degree of the treatment model (did, lord3); default 1, "
                    "and 0 for a yes/no treatment in did, which moves by a step only"
@@ -1215,33 +1226,44 @@ def kink(
         raise typer.Exit(code=2) from None
 
     caveats = [
-        "The cutoff and bandwidth are user-specified; report bandwidth, donut, and placebo-cutoff sensitivity (natex.kink: sensitivity_grid, placebo_kinks, covariate_kinks, event_study_kinks, density_kink_difference).",
-        "The reported interval is conventional local-polynomial inference and may retain smoothing bias.",
+        "The cutoff and bandwidth are user-specified; report bandwidth, donut, and placebo-cutoff "
+        "sensitivity (natex.kink: sensitivity_grid, placebo_kinks, covariate_kinks, "
+        "event_study_kinks, density_kink_difference).",
+        "The reported interval is conventional local-polynomial inference and may retain smoothing "
+        "bias.",
     ]
     if design == "rkd":
         caveats.append(
-            "Causal interpretation requires no kink in the non-policy outcome derivative and a continuous marginal response at the cutoff."
+            "Causal interpretation requires no kink in the non-policy outcome derivative and a "
+            "continuous marginal response at the cutoff."
         )
     elif group is not None:
         caveats.append(
-            "This is a cross-group contrast (group1-minus-group0 kink difference), not a within-series change over time: causal interpretation requires parallel non-policy slope kinks across groups and a group-stable marginal response at the cutoff."
+            "This is a cross-group contrast (group1-minus-group0 kink difference), not a "
+            "within-series change over time: causal interpretation requires parallel non-policy "
+            "slope kinks across groups and a group-stable marginal response at the cutoff."
         )
         if treatment is not None:
             caveats.extend(
                 [
-                    "Fuzzy group DiK additionally requires stable latent policy-schedule composition at the cutoff across groups (or valid reweighting).",
-                    "Individual latent policy kink differences must have the same sign for positive-weight interpretation.",
+                    "Fuzzy group DiK additionally requires stable latent policy-schedule "
+                    "composition at the cutoff across groups (or valid reweighting).",
+                    "Individual latent policy kink differences must have the same sign for "
+                    "positive-weight interpretation.",
                 ]
             )
     else:
         caveats.append(
-            "Causal interpretation requires parallel changes in non-policy slope kinks and a time-stable marginal response at the cutoff."
+            "Causal interpretation requires parallel changes in non-policy slope kinks and a "
+            "time-stable marginal response at the cutoff."
         )
         if treatment is not None:
             caveats.extend(
                 [
-                    "Fuzzy DiK additionally requires stable latent policy-schedule composition at the cutoff (or valid reweighting).",
-                    "Individual latent policy kink changes must have the same sign for positive-weight interpretation.",
+                    "Fuzzy DiK additionally requires stable latent policy-schedule composition at "
+                    "the cutoff (or valid reweighting).",
+                    "Individual latent policy kink changes must have the same sign for "
+                    "positive-weight interpretation.",
                 ]
             )
     payload = _clean(
@@ -1638,7 +1660,8 @@ def instruments(
         help="select on one half of the rows, estimate on the other",
     ),
     lam: str = typer.Option("plugin", help="plugin|cv|<positive float>"),
-    seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
+    seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy "
+                                     "Generator)"),
     out: Path = typer.Option(Path("out"), help="output directory"),
 ):
     """Choose instruments from many candidates with the Lasso, then estimate with them.
@@ -1728,7 +1751,8 @@ def instruments(
         f"partial R2={search.partial_r2:.4f}  weak={search.weak}"
     )
     if res.honest:
-        typer.echo(f"honest split: {res.n_discovery} discovery / {res.n_estimation} estimation rows")
+        typer.echo(f"honest split: {res.n_discovery} discovery / {res.n_estimation} estimation "
+                   "rows")
     else:
         typer.echo(f"CAVEAT: {res.extras['caveat']}")
     if est is not None and "reason" in est.extras:
@@ -1751,7 +1775,8 @@ def donors(
     outcome: str = typer.Option(..., help="outcome column (the panel series being matched)"),
     unit: str = typer.Option(..., help="panel unit column"),
     time: str = typer.Option(..., help="panel time column"),
-    treated_unit: str = typer.Option(..., "--treated-unit", help="the treated unit's value in the UNIT column"),
+    treated_unit: str = typer.Option(..., "--treated-unit", help="the treated unit's value in the "
+                                                                 "UNIT column"),
     t0: float = typer.Option(..., help="first post-treatment time"),
     n_donors: int = typer.Option(
         None, "--n-donors",

@@ -37,10 +37,11 @@ NOT_HELD = "Did not hold up"
 NOT_HELD_NOTE = ("Each of these breaks failed a check, or too few checks could confirm it. The "
                  "reason stands behind its headline.")
 NEWS = "What the table itself does from some date on"
-NEWS_NOTE = ("Here cells are filled in, or somebody knows what nobody knew before. First of all that "
-             "says how the table was made: whoever keeps it may have begun to look something up, or "
-             "the first thing came out that has an entry there. People may also have stopped to tell "
-             "something, which is news. It is no evidence about the world by itself.")
+NEWS_NOTE = ("Here cells are filled in, or somebody knows what nobody knew before. First of all "
+             "that says how the table was made: whoever keeps it may have begun to look something "
+             "up, or the first thing came out that has an entry there. People may also have "
+             "stopped to tell something, which is news. It is no evidence about the world by "
+             "itself.")
 METHODS = "What each method says"
 HOW = "How this was searched"
 

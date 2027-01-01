@@ -70,7 +70,9 @@ def nothing_like_it(rest: Effect | LocalFit, own: Effect | LocalFit) -> bool:
     """Do the others stand still where a group moves? Their interval holds zero, and nothing that is
     half as large as what the group does. A wide interval says that nobody knows."""
     way = np.sign(own.estimate)
-    return bool(rest.ci[0] <= 0 <= rest.ci[1] and max(way * np.array(rest.ci)) < abs(own.estimate) / 2)
+    return bool(
+        rest.ci[0] <= 0 <= rest.ci[1] and max(way * np.array(rest.ci)) < abs(own.estimate) / 2
+    )
 
 
 def by_group(r: Made, v: Variable, fit: LocalFit, kind: str) -> list[tuple[str, float, float, int]]:
@@ -158,8 +160,9 @@ def _at_the_limit(table: ColumnTable, t: Test, g: Cut, f: Finding, rng: np.rando
     if not first.size:
         return []
     lower = g.sign in ("<=", "<")
-    return [_crossed(table, t, z.key, float(first.min()), half, np.sign(f.effect.estimate) * side * (
-        -1 if lower else 1), 2, f, rng, least) for half, side in zip(halves(table, t), (1, -1))]
+    turn = np.sign(f.effect.estimate) * (-1 if lower else 1)
+    return [_crossed(table, t, z.key, float(first.min()), half, turn * side, 2, f, rng, least)
+            for half, side in zip(halves(table, t), (1, -1))]
 
 
 def _of_a_search(table: ColumnTable, t: Test, g: Cut, f: Finding,
@@ -221,7 +224,10 @@ def confirmed(table: ColumnTable, f: Finding, rng: np.random.Generator) -> None:
         return
     mine, c = g.values == 1, f.checks[i]
     x = r.values[mine]
-    if np.unique(x[np.isfinite(x)]).size < TO_SPLIT and table.dependent(r.key, f.test.target) is None:
+    if (
+        np.unique(x[np.isfinite(x)]).size < TO_SPLIT
+        and table.dependent(r.key, f.test.target) is None
+    ):
         alike = np.unique(np.column_stack([x, table[g.of].values[mine]]), axis=0,
                           return_inverse=True)[1].ravel()
         held = held_out_check(x, f.evidence["values"].values, f.test.kind, rng, unit=alike,
@@ -242,9 +248,9 @@ def both_sharp(g: Variable, f: Finding) -> None:
     for i, c in enumerate(f.checks):
         if c.name == "sharp" and c.passed is not None:
             f.checks[i] = replace(c, detail=(
-                f"abrupt: steep but smooth curves cannot describe both this limit and that of {g.of} "
-                f"{p}" if c.passed else "steep but smooth curves describe the data almost as well, "
-                f"here and at the limit of {g.of} {p}"))
+                f"abrupt: steep but smooth curves cannot describe both this limit and that of "
+                f"{g.of} {p}" if c.passed else "steep but smooth curves describe the data almost "
+                f"as well, here and at the limit of {g.of} {p}"))
 
 
 def limit_words(table: ColumnTable, g: Variable, t: Test) -> str:

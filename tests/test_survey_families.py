@@ -127,7 +127,9 @@ def test_a_declared_dose_needs_no_yes_no_column_beside_it(tmp_path):
     rng = np.random.default_rng(5)
     score = rng.uniform(0, 100, 400)
     dose = np.where(score >= 60, rng.integers(2, 5, 400), rng.integers(0, 3, 400))
-    df = pd.DataFrame({"score": score, "dose": dose, "wage": 20 + 1.5 * dose + rng.normal(0, 2, 400)})
+    df = pd.DataFrame(
+        {"score": score, "dose": dose, "wage": 20 + 1.5 * dose + rng.normal(0, 2, 400)}
+    )
     asked = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False)
     assert "dose comes closest with 5: name it with --treatment" in asked.families["rdd"].reason
     told = survey(df, rng=np.random.default_rng(0), out_dir=tmp_path, search=False,

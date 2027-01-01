@@ -20,7 +20,8 @@ def _makers(rng, n=400, k=40):
     often = np.where(china, np.where(when >= 2022.5, 3.0, 0.3)[:, None], 1.0)
     m = np.array([rng.choice(k, p=w / w.sum()) for w in often])
     return pd.DataFrame({"released": _day(when), "Country": np.where(china[m], "China", "USA"),
-                         "Maker": [f"maker {i}" for i in m], "score": rng.normal(50, 9, n).round(1)})
+                         "Maker": [f"maker {i}" for i in m],
+                         "score": rng.normal(50, 9, n).round(1)})
 
 
 def _reports(rng, n=300, k=11):
@@ -96,8 +97,8 @@ def test_a_chip_that_comes_out_takes_nothing_from_its_maker(seed):
     """It is rare at first, and lies far below its usual level then."""
     f, got = _there(_chips(np.random.default_rng(seed)), seed)
     assert got.passed is False and f.grade == "weak"
-    assert got.detail == ("mostly gone with only each chip that has rows before and after (4 of 5): "
-                          "what changes is who is listed")
+    assert got.detail == ("mostly gone with only each chip that has rows before and after (4 of "
+                          "5): what changes is who is listed")
 
 
 @pytest.mark.parametrize("seed", range(3))

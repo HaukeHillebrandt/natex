@@ -136,8 +136,10 @@ def test_without_a_row_for_half_a_year_both_ends_are_named():
     f = _found(df, "its", "price")
     last, first = df.date[day < 1600].max(), df.date[day > 1600].min()
     assert f.headline == "A jump in price between Feb 2018 and Aug 2018"
-    assert f"There are no rows between {last} and {first}: the change may have come at any time in " \
-           "between." in f.sentence
+    assert (
+        f"There are no rows between {last} and {first}: the change may have come at any time in "
+        "between." in f.sentence
+    )
     f = _found(df.assign(open=np.where(day < 1600, "no", rng.choice(["yes", "no"], 300))),
                "its", "open")
     assert f.headline == "The first rows with open come between Feb 2018 and Aug 2018"
@@ -145,7 +147,8 @@ def test_without_a_row_for_half_a_year_both_ends_are_named():
 
 @pytest.mark.parametrize("none", [(1020, 1040, 1060), (1061,)])
 def test_a_date_that_hangs_on_the_rows_of_one_day(none):
-    """30 Nov 2022 was the date of four rows of one model. Without them the step lies in Feb 2023."""
+    """30 Nov 2022 was the date of four rows of one model. Without them the step lies in Feb
+    2023."""
     rng = np.random.default_rng(1)
     day = np.sort(rng.integers(0, 2000, 400))
     day = day[(day < 1000) | (day >= 1080)]
@@ -155,8 +158,8 @@ def test_a_date_that_hangs_on_the_rows_of_one_day(none):
     f = _found(df, "its", "told")
     assert f.headline == "The first rows with told come between Sep 2016 and Dec 2016"
     last, first = _dates(np.r_[none[-1], day[told][0]])
-    assert (f"The date hangs on the rows of 2016-09-27: without them the change lies between {last} "
-            f"and {first}.") in f.sentence
+    assert (f"The date hangs on the rows of 2016-09-27: without them the change lies between "
+            f"{last} and {first}.") in f.sentence
 
 
 def test_what_begins_does_so_with_its_first_row():
@@ -272,8 +275,11 @@ def test_no_levels_where_the_interval_includes_no_change():
                 replicas=39)[0]  # a month too late
     f = examine(table, replace(t, p_value=1e-4, named=float("nan")), rng)
     assert f.effect.ci[0] < 0 < f.effect.ci[1]
-    assert re.match(r"The average of output is \S+ higher just after than just before \(95% interval "
-                    r"\S+ to \S+\)\. That something changes", f.sentence)
+    assert re.match(
+        r"The average of output is \S+ higher just after than just before \(95% interval "
+        r"\S+ to \S+\)\. That something changes",
+        f.sentence,
+    )
     assert "goes from" not in f.sentence and "In the table the average of the 3" in f.sentence
 
 

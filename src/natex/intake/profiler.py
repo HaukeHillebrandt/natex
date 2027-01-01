@@ -107,7 +107,9 @@ def no_treatment(p: IntakeProfile) -> str:
     few = [c for c in p.columns if 2 < c.n_unique <= 12 and not c.is_time_like]
     if few:
         c = min(few, key=lambda c: c.n_unique)
-        text += f" ({c.name} comes closest with {c.n_unique}: name it with --treatment if it is one)"
+        text += (
+            f" ({c.name} comes closest with {c.n_unique}: name it with --treatment if it is one)"
+        )
     return text
 
 
@@ -229,7 +231,9 @@ def describe(df: pd.DataFrame) -> IntakeProfile:
     seen = {p.time for p in panels if p.per_cell <= PER_CELL}  # not the year of birth of a person
     for c in cols:
         c.tells_age = c.is_time_like and c.name not in seen and tells_age(c.name)
-    clocks = sorted((c for c in cols if c.is_time_like and not c.tells_age), key=lambda c: c.n_unique)
+    clocks = sorted(
+        (c for c in cols if c.is_time_like and not c.tells_age), key=lambda c: c.n_unique
+    )
     for name, clock in _by_date(numbers, [c.name for c in clocks]).items():
         by[name].by_date = clock
     varied = [c.name for c in cols

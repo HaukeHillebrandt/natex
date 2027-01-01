@@ -808,7 +808,8 @@ def _estimate(
             return _nan_estimate(
                 method,
                 prepared,
-                f"cluster-robust inference needs at least two clusters in every cell: {unsupported}",
+                f"cluster-robust inference needs at least two clusters in every cell: "
+                f"{unsupported}",
                 extras,
             )
     small_cells = [

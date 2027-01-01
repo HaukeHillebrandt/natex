@@ -153,14 +153,21 @@ def test_a_clear_break_is_not_diluted_by_groups_that_moved_a_little(monkeypatch)
     rng = np.random.default_rng(0)
     states = ["Indiana", "Kentucky", "Ohio", *(f"State {i}" for i in range(17))]
     size = {"Indiana": 24.0, "Kentucky": 1.0, "Ohio": 1.0}
-    df = pd.DataFrame([(s, 1970 + t, 120 + 3 * i - 0.5 * t - size.get(s, 0) * (t >= 12) + rng.normal(0, 2))
-                       for i, s in enumerate(states) for t in range(31)],
-                      columns=["state", "year", "packs"])
+    df = pd.DataFrame(
+        [
+            (s, 1970 + t, 120 + 3 * i - 0.5 * t - size.get(s, 0) * (t >= 12) + rng.normal(0, 2))
+            for i, s in enumerate(states)
+            for t in range(31)
+        ],
+        columns=["state", "year", "packs"],
+    )
     monkeypatch.setattr(importlib.import_module("natex.sweep.runner"), "movers",
                         lambda *a, **k: Movers(states[:3], states[3:], 0.001, 0.05))
     out = sweep(df, rng=np.random.default_rng(1), replicas=199)
     f = out.findings[0]
-    assert f.test.group == "state = Indiana" and f.test.cutoff == 1982, [f.headline for f in out.findings]
+    assert f.test.group == "state = Indiana" and f.test.cutoff == 1982, [
+        f.headline for f in out.findings
+    ]
     assert f.grade != "weak" and f.effect.estimate == pytest.approx(-23, abs=4)
 
 
@@ -181,8 +188,13 @@ def test_two_groups_with_effects_at_different_times_are_both_reported():
 def test_a_threshold_that_only_counts_for_some_says_so():
     rng = np.random.default_rng(0)
     x, state = rng.uniform(0, 100, 3000), rng.choice(["Ohio", "Iowa", "Utah"], 3000)
-    df = pd.DataFrame({"score": x, "state": state,
-                       "pay": 0.1 * x + 5 * ((x >= 60) & (state == "Ohio")) + rng.normal(0, 3, 3000)})
+    df = pd.DataFrame(
+        {
+            "score": x,
+            "state": state,
+            "pay": 0.1 * x + 5 * ((x >= 60) & (state == "Ohio")) + rng.normal(0, 3, 3000),
+        }
+    )
     out = sweep(df, rng=np.random.default_rng(1), replicas=199, designs=["rd"])
     (f,) = [f for f in out.findings if f.test.target == "pay"]
     assert "only for state = Ohio, not for state = Iowa or Utah" in f.sentence
@@ -471,7 +483,8 @@ def test_zero_and_round_values_explain_no_pile():
     assert {k: f.grade for k, f in blind.items()} == {"savings": "weak", "hours": "weak"}
     assert all(_checks(f)["known rule"].passed is False for f in blind.values())
     assert "changes its sign" not in blind["savings"].sentence
-    told = piles(at=[("savings", 0, "debts are taxed"), ("hours", 40, "overtime is paid from here")])
+    told = piles(at=[("savings", 0, "debts are taxed"),
+                     ("hours", 40, "overtime is paid from here")])
     assert {k: f.grade for k, f in told.items()} == {"savings": "strong", "hours": "strong"}
 
 

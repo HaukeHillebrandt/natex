@@ -32,7 +32,9 @@ def test_a_percent_sign_is_the_unit_of_a_column(seed):
 
 def test_growth_in_percent_has_no_such_limits():
     rng = np.random.default_rng(0)
-    df = pd.DataFrame({"y": rng.normal(size=200), "g": [f"{q:.0f}%" for q in rng.normal(90, 30, 200)]})
+    df = pd.DataFrame(
+        {"y": rng.normal(size=200), "g": [f"{q:.0f}%" for q in rng.normal(90, 30, 200)]}
+    )
     assert build_table(df)["g"].top is None
 
 
@@ -42,7 +44,8 @@ def test_a_line_break_in_a_name_is_a_space():
 
 
 def _grants(name, seed=0):
-    """Twelve of thirty firms get something in the third of six years, and train more from then on."""
+    """Twelve of thirty firms get something in the third of six years, and train more from then
+    on."""
     rng = np.random.default_rng(seed)
     firm, year = np.repeat(np.arange(30), 6), np.tile(np.arange(2000, 2006), 30)
     on = (firm < 12) & (year >= 2002 + firm % 2)

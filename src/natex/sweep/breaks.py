@@ -259,7 +259,8 @@ def s_curves(w: np.ndarray) -> np.ndarray:
 
 
 def _residualised(z: np.ndarray, q: np.ndarray, tolerance: float) -> np.ndarray:
-    """Rows of ``z`` with the columns of ``q`` projected out, at unit norm (0 if nothing is left)."""
+    """Rows of ``z`` with the columns of ``q`` projected out, at unit norm (0 if nothing is
+    left)."""
     res = z - (z @ q) @ q.T
     norm = np.sqrt((res**2).sum(axis=1))
     good = norm > tolerance * np.sqrt((z**2).sum(axis=1))
@@ -380,8 +381,8 @@ class BreakScanner:
             ok &= j == np.searchsorted(self.start, at)
         self.position = j[ok]
         if self.position.size == 0:
-            self.reason = (f"no cutoff leaves {max(before, after)} rows and {min_bins} positions on "
-                           "both sides")
+            self.reason = (f"no cutoff leaves {max(before, after)} rows and {min_bins} positions "
+                           "on both sides")
             return
         gap = np.abs(np.subtract.outer(self.position, self.position)) < min_bins
         apart = rows_beside(self.count, serial, (True, True))[0] if min_side is None else min_side
@@ -1011,9 +1012,9 @@ def rows_of_series(x: np.ndarray, serial: bool) -> int:
 
 
 def most_positions(x: np.ndarray, serial: bool) -> int:
-    """How many positions the rows at ``x`` are put into at most. In a series with one row per period
-    each position holds as many periods as the next one: where some hold one and others two, an
-    unusual period shows here and disappears there."""
+    """How many positions the rows at ``x`` are put into at most. In a series with one row per
+    period each position holds as many periods as the next one: where some hold one and others two,
+    an unusual period shows here and disappears there."""
     n = np.size(x)
     return n // -(-n // FINE) if serial and n and np.unique(x).size == n else MAX_BINS
 

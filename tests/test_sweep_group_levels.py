@@ -35,7 +35,10 @@ def _examined(df: pd.DataFrame, group: str = "state = S00"):
 
 
 def _told(f) -> tuple[float, float]:
-    found = re.search(r" is ([\d.,]+) instead of the ([\d.,]+) that its own past and all other rows imply", f.sentence)
+    found = re.search(
+        r" is ([\d.,]+) instead of the ([\d.,]+) that its own past and all other rows imply",
+        f.sentence,
+    )
     assert found, f.sentence
     return tuple(float(q.replace(",", "")) for q in found.groups())
 

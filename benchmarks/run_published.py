@@ -236,7 +236,9 @@ def summary(out: pd.DataFrame) -> str:
                 cells.append("" if asked.empty else "not found")
                 continue
             best = hit.iloc[0]
-            size, low, high = (tick_text(float(f"{best[k]:.3g}")) for k in ("effect", "low", "high"))
+            size, low, high = (
+                tick_text(float(f"{best[k]:.3g}")) for k in ("effect", "low", "high")
+            )
             true = p.size.get(best.target) if best.seen == "lead" else None
             other = "" if true is None or best.low <= true <= best.high else (
                 f", but {true:g}{best.unit} was published")

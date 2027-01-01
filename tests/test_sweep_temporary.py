@@ -218,7 +218,10 @@ def test_a_party_that_comes_and_goes_is_asked_about_by_name():
                for n in asked.notes), asked.notes
     r = _few(df, groups=["party"])
     f = _policy(r)
-    assert f.effect.ci[0] < 3 < f.effect.ci[1] and f.headline == "A rise in jobs while party is in force"
+    assert (
+        f.effect.ci[0] < 3 < f.effect.ci[1]
+        and f.headline == "A rise in jobs while party is in force"
+    )
     assert "units (state) at different times, and more than once in " in f.sentence and not r.notes
 
 

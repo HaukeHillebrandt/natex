@@ -138,7 +138,9 @@ def test_the_one_of_a_period_column_is_later_or_earlier(name, one):
     column "baseline" had no periods at all."""
     df = _houses()
     df[name] = (df.pop("year") == one).astype(int)
-    lead = next(f for f in sweep(df, replicas=99, designs=["waves"]).findings if f.test.group == "near")
+    lead = next(
+        f for f in sweep(df, replicas=99, designs=["waves"]).findings if f.test.group == "near"
+    )
     assert lead.headline == "A smaller rise in price for near afterwards than for the others"
     assert lead.effect.ci[0] < -14 < lead.effect.ci[1] and "is taken for" not in lead.assumption
 
@@ -205,7 +207,8 @@ def test_a_group_that_did_not_move_has_no_jump(changes, headline):
 
 @pytest.mark.parametrize("years, when", [
     (("1992-02-15", "1992-11-15"), "in Nov 1992"), (("1992-02", "1992-11"), "in Nov 1992"),
-    (("1992-11-02", "1992-11-23"), "on 23 Nov 1992"), (("15/02/1992", "23/11/1993"), "in Nov 1993")])
+    (("1992-11-02", "1992-11-23"), "on 23 Nov 1992"),
+    (("15/02/1992", "23/11/1993"), "in Nov 1993")])
 @pytest.mark.parametrize("stamps", [False, True])
 def test_two_dates_are_two_periods_like_two_years(years, when, stamps):
     df = _surveys(2, years=years)

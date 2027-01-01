@@ -26,7 +26,8 @@ OWN = 0.1  # of the ups and downs of a law: as much has to be left when the othe
 
 
 def _changes(table: ColumnTable, t: Test) -> pd.Series:
-    """The first period, as a number, in which each unit that got a law or moved an amount did so."""
+    """The first period, as a number, in which each unit that got a law or moved an amount did
+    so."""
     d = pd.DataFrame({"u": table.units[t.unit], "t": table[t.running].values,
                       "x": table[t.group].values})
     d = d[d["u"] >= 0].dropna().sort_values(["u", "t"], kind="stable")

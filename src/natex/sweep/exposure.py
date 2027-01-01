@@ -348,7 +348,9 @@ class RowAmounts(_Amounts):
 
     def left_over(self, y: np.ndarray, f: _Fit) -> np.ndarray:
         """What the model leaves over of every row; NaN in periods without a slope."""
-        rest = y - f.level[self.b] - f.theta[self.b, 0] * self.X[:, 0] - self.X[:, 1:] @ f.theta[0, 1:]
+        rest = (
+            y - f.level[self.b] - f.theta[self.b, 0] * self.X[:, 0] - self.X[:, 1:] @ f.theta[0, 1:]
+        )
         return np.where(self.keep[self.b], rest, np.nan)
 
     def slopes(self, y: np.ndarray, *, places: Iterable[np.ndarray] = (),
@@ -359,7 +361,8 @@ class RowAmounts(_Amounts):
         z, given = self.at_center(y - y.mean()), w
         w = np.ones(self.shape) if w is None else w
         f = self.regress(z, w)
-        if not shares and given is None:  # large firms often vary more than small ones, and say less
+        # large firms often vary more than small ones, and say less
+        if not shares and given is None:
             noisy = f.rest.sum(axis=0) / np.maximum(self.count[self.keep].sum(axis=0), 1)
             if float(np.median(noisy)) > 0:
                 w = np.tile(np.clip(np.median(noisy) / np.maximum(noisy, 1e-300), 1 / QUIET, QUIET),
@@ -370,8 +373,9 @@ class RowAmounts(_Amounts):
         if own is not None and not self._together(z, f, w, places):
             noise = (((w**2 * f.off * own[0]).sum(axis=1)[keep] / f.spread[keep] ** 2)
                      / self.unit**2, own[1])
-        return SlopeSeries(slope=f.theta[keep, 0] / self.unit, spread=self.spread[keep], noise=noise,
-                           **self.period)
+        return SlopeSeries(
+            slope=f.theta[keep, 0] / self.unit, spread=self.spread[keep], noise=noise, **self.period
+        )
 
     def around(self, y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Time, distance from the average amount and what is left of the outcome, for every row."""
@@ -936,7 +940,8 @@ def amounts(table: ColumnTable, rel, r: Variable, chosen: Iterable[Variable] | N
             unit = table.panel.unit
             if chosen is None and lasting(
                     r.values, v.values, held(table, r.key, v.key, unit)) < LASTS:
-                left.setdefault(f"what every {unit} had at first says little about what it has later",
+                left.setdefault(f"what every {unit} had at first says little about what it has "
+                                "later",
                                 []).append(v.key)
                 continue
         if unit is None and chosen is None and _ranks(v):
@@ -987,7 +992,9 @@ def no_amount(table: ColumnTable, rel, r: Variable, v: Variable | None = None) -
         return f"{v.key} has only {np.unique(known).size} different values"
     if v.source == r.source or rel.linked(v.key, r.key) or (r.key, v.key) in rel.rules or (
             of_the_time(r.values, v.values) > TIMED):
-        return f"{v.key} is about the same for all {table.rows_are} of a period, so it tells the time"
+        return (
+            f"{v.key} is about the same for all {table.rows_are} of a period, so it tells the time"
+        )
     return None
 
 
@@ -1000,7 +1007,12 @@ def missing(
     r, a, rows = table[running], held(table, running, amount, unit), table.rows_are
     ids = None if unit is None else table.units[unit]
     y = outcome_of(table, running, target, a, ids).values
-    ok = np.isfinite(r.values) & np.isfinite(y) & np.isfinite(a) & (True if ids is None else ids >= 0)
+    ok = (
+        np.isfinite(r.values)
+        & np.isfinite(y)
+        & np.isfinite(a)
+        & (True if ids is None else ids >= 0)
+    )
     t, a, none = r.values[ok], a[ok], np.zeros(0)
     if unit is None:
         few = [(t.size, f"complete {rows}", "", FEWEST_ROWS)]

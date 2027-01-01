@@ -264,7 +264,8 @@ def test_columns_made_from_a_category_share_its_role():
     """"country = fr" is as much an outcome as country, so it explains no treatment."""
     rng = np.random.default_rng(0)
     df = pd.DataFrame({
-        "score": rng.normal(size=90), "treated": rng.integers(0, 2, 90), "wage": rng.normal(size=90),
+        "score": rng.normal(size=90), "treated": rng.integers(0, 2, 90),
+        "wage": rng.normal(size=90),
         "country": rng.choice(["fr", "de"], 90), "city": rng.choice(["a", "b", "c"], 90),
         "tier": rng.choice(["gold", "tin", "zinc"], 90)})
     mock = MockBackend([{"shape": "cross-section"},
@@ -285,7 +286,8 @@ def test_the_other_values_of_an_outcome_explain_no_treatment():
     the treatment read the outcome of another design."""
     rng = np.random.default_rng(0)
     df = pd.DataFrame({
-        "score": rng.normal(size=90), "treated": rng.integers(0, 2, 90), "wage": rng.normal(size=90),
+        "score": rng.normal(size=90), "treated": rng.integers(0, 2, 90),
+        "wage": rng.normal(size=90),
         "tier": rng.choice(["gold", "tin", "zinc"], 90)})
     first = {"design": "rdd", "treatment": "treated", "outcome": "wage", "forcing": ["score"]}
     for roles, more in (({"tier = gold": "outcome"}, []),
@@ -318,7 +320,9 @@ def test_a_value_of_a_category_is_tried_along_every_number():
     forgot = MockBackend([{"shape": "cross-section"}, {}, {"candidates": [
         {"design": "rdd", "treatment": "member", "outcome": "wage", "forcing": ["points"]}]}])
     for guidance in (None, forgot):
-        first, *plan = study(df, guidance=guidance, rng=np.random.default_rng(0)).search_plan.ranked()
+        first, *plan = study(
+            df, guidance=guidance, rng=np.random.default_rng(0)
+        ).search_plan.ranked()
         assert first.treatment == "member"
         assert {c.treatment for c in plan} == {"tier = gold", "tier = tin", "tier = zinc"}
         assert all(c.forcing == ["points", "wage"] and c.outcome is None for c in plan)
@@ -331,7 +335,8 @@ def test_an_instrument_in_words_is_not_its_own_treatment(instrument):
     not drawing another, which is no effect either."""
     df = pd.DataFrame({"lottery": ["won", "lost"] * 60, "tier": ["gold", "tin", "zinc"] * 40,
                        "arm_a": [1, 0, 0] * 40, "arm_b": [0, 1, 0] * 40,
-                       "school": [0, 1, 1, 0] * 30, "score": np.random.default_rng(0).normal(size=120)})
+                       "school": [0, 1, 1, 0] * 30,
+                       "score": np.random.default_rng(0).normal(size=120)})
     frame, _ = typed_frame(df)
     report = study(df, rng=np.random.default_rng(0))
     source = instrument.split(" = ")[0].removesuffix("_a")
@@ -531,8 +536,10 @@ def test_filters_name_values_as_the_table_writes_them():
                      rng=np.random.default_rng(0))
 
     for col, op, value, keep in [
-        ("when", ">=", "2010-01-01", when >= "2010-01-01"), ("when", "<", 2010, when < "2010-01-01"),
-        ("member", "==", "Yes", df["member"] == "Yes"), ("member", "in", [False], df["member"] == "No"),
+        ("when", ">=", "2010-01-01", when >= "2010-01-01"),
+        ("when", "<", 2010, when < "2010-01-01"),
+        ("member", "==", "Yes", df["member"] == "Yes"),
+        ("member", "in", [False], df["member"] == "No"),
         ("arm", "in", [1], df["arm"] == 1), ("arm", ">=", 2, df["arm"] == 2),
         ("tier", "!=", "tin", ~df["tier"].isin(["tin", "Tin"])),
         ("tier", "in", ["zinc ", "GOLD"], df["tier"].isin(["zinc ", "gold"])),
