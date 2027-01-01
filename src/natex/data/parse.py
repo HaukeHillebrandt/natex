@@ -1227,7 +1227,12 @@ def spelled_out(raw: object, cells: pd.Series, comma: bool = False) -> object:
     more = pd.Series([word], index=[len(s)])
     if pd.api.types.is_numeric_dtype(s):  # 20234 is a quarter, if the column says so
         when = parse_dates(pd.concat([s, pd.to_numeric(more, errors="coerce")]).rename(s.name))
-        return raw if when is None or np.isnan(when[-1]) else float(when[-1])
+        if when is None or np.isnan(when[-1]) or when[-1] == read_value(raw, date=True):
+            return raw
+        day, digits = decimal_year_to_date(when[-1]), word.replace(".", "")
+        if digits == f"{day:%Y%m}":  # 1997.11, and the month lasts longer than its first day
+            return f"{day:%Y-%m}"
+        return f"{day.year}Q{day.quarter}" if digits == f"{day.year}{day.quarter}" else when[-1]
     if not isinstance(raw, str):
         return raw
     text = s.dropna().astype(str)

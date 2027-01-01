@@ -10,6 +10,7 @@ from natex.data.files import read_table
 from natex.data.parse import typed_frame
 from natex.data.spec import Dataset
 from natex.intake.analyst import study
+from natex.survey.runner import survey
 
 
 def _grants(n=200):
@@ -139,6 +140,15 @@ def test_a_comma_in_a_name_and_in_every_number_separates_nothing(tmp_path):
     (tmp_path / "t.csv").write_text("Jahr;Umsatz, netto\n2001;5,3\n2002;6,1\n2003;7,2\n")
     df = typed_frame(read_table(tmp_path / "t.csv"))[0]
     assert list(df["Umsatz, netto"]) == [5.3, 6.1, 7.2] and list(df["Jahr"]) == [2001, 2002, 2003]
+
+
+def test_the_survey_reads_a_file_as_all_other_commands_do(tmp_path):
+    """It took a file with semicolons for a table with one column, "date;price"."""
+    (tmp_path / "t.csv").write_text("date;price\n" + "".join(f"2018-01-{d:02d};{d},5\n"
+                                                           for d in range(1, 29)))
+    with pytest.raises(ValueError, match=r"not in the table: \['size'\]"):
+        survey(tmp_path / "t.csv", rng=np.random.default_rng(0), out_dir=tmp_path, time="date",
+               outcomes=["price", "size"])
 
 
 def test_stata_files_keep_the_words_behind_their_numbers(tmp_path):

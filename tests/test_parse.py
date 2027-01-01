@@ -132,6 +132,21 @@ def test_a_named_date_is_read_as_its_column_is(form, name, day):
         "sold": [name if day == "2016-10-01" or name == day else day], "price": [1.231]}
 
 
+@pytest.mark.parametrize("name, cells, at, after", [
+    ("month", [100 * y + m for y in range(2018, 2022) for m in range(1, 13)], "202003..202005",
+     "2020-06-01"),
+    ("month", [y + m / 100 for y in range(2018, 2022) for m in range(1, 13)], "2020.03..2020.05",
+     "2020-06-01"),
+    ("quarter", [10 * y + q for y in range(2010, 2022) for q in range(1, 5)], "20201..20202",
+     "2020-07-01"),
+    ("day", [f"{d:%d/%m/%Y}" for d in pd.date_range("2020-02-01", periods=90)],
+     "01/03/2020..12/03/2020", "2020-03-13")])
+def test_a_named_stretch_lasts_to_the_end_of_its_last_month_or_quarter(name, cells, at, after):
+    df = pd.DataFrame({name: cells, "price": np.arange(float(len(cells)))})
+    (_, (_, end), _), = _cutoffs(df, build_table(df), [(name, at, None)])
+    assert decimal_year_to_date(end) == pd.Timestamp(after)
+
+
 def test_a_named_value_is_written_as_its_column_is():
     """Two cells of "May 18" are no day of May, 2010/11 is no November among seasons, 1,200 may be
     one and a fifth, and 12.5 is not 125 where a comma marks decimals."""
