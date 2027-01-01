@@ -492,6 +492,19 @@ def test_one_cutoff_in_one_column_is_one_place():
             "variable is left along which to divide it") in r.reason
 
 
+def test_a_second_column_that_jumps_as_well_is_named():
+    """In 7 of 60 tables with a score and a distance the distance jumped by chance. The reason said
+    only that no second running variable is left, and no word about the distance."""
+    df = _table(np.random.default_rng(6), columns=3).drop(columns="mood")
+    for also, names in ((["distance", "age"], "distance and age jump"),
+                        (["distance"], "distance jumps")):
+        r, _ = _run(df, _given(df, also=also), outcomes=["income"])
+        assert r.status == "inconclusive"
+        assert ("no second running variable is left along which to divide it, since "
+                f"{names} there, too; at least 3 are needed") in r.reason
+        df = df.drop(columns="age", errors="ignore")
+
+
 def test_three_cutoffs_in_one_column_are_three_places():
     rng = np.random.default_rng(25)
     df = _table(rng, n=3000, columns=1).drop(columns="mood")

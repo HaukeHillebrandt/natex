@@ -89,6 +89,7 @@ class Pool:
     along: list[_Axis | None]  # what tells the places of every cutoff apart
     alike: list[str]  # columns in which treated and untreated rows are compared
     moved: list[str]  # columns that jump at a cutoff as well, so not among these
+    unfit: list[str]  # those of them along which the only axis would have been divided
     recorded: list[str]  # all columns but outcomes, ids, the treatment in any wording, and what
     # follows from where a row lies, like the logarithm of a score
     by_rule: dict[str, str]  # columns that only tell the side of a row -> the cutoff
@@ -176,8 +177,10 @@ class Pool:
         if any(self.along):
             return (f"divided into places along {where}, the jump in {treatment} is clear at only "
                     f"{n} of them; {NEEDED}")
+        why = (f", since {listed(self.unfit)} jump{'s' * (len(self.unfit) == 1)} there, too"
+               if self.unfit else "")
         return (f"the jump in {treatment} is clear at {n} place{'s' * (n != 1)} ({where}), and no "
-                f"second running variable is left along which to divide it; {NEEDED}")
+                f"second running variable is left along which to divide it{why}; {NEEDED}")
 
     def places(self, outcome: str) -> VKNNResult:
         """The places along every cutoff at which the treatment clearly jumps, among the rows
@@ -340,8 +343,9 @@ def pool(
     # --- what tells the places along every cutoff apart --------------------------------
     whole = np.isfinite(t) & np.isfinite(first.values)
     known = np.all([whole, *(np.isfinite(a.values) for a in axes.values())], axis=0)
-    beside = axes
+    beside, unfit = axes, []
     if len(axes) == 1:
+        unfit = [c for c in others if c in recorded and c in moved]
         beside = {c: _Axis(c, numbers(frame, c), format_number) for c in others if c in controls
                   and (c not in cuts[0].running or len(cuts[0].running) > 1)}
     along = {own: beside.get(_second({key: a.values[known] for key, a in beside.items()
@@ -376,8 +380,8 @@ def pool(
     owner[~np.array(mine)[owner, np.arange(rows.size)]] = -1
     unusable = data.excluded  # names, ids, free text
     return Pool(data, [a.name for a in space], cuts, cutoffs, owner, beside,
-                [c for c in controls if c not in unusable], sorted(moved), recorded, by_rule,
-                not_used, drawn, float(1 - known.sum() / max(whole.sum(), 1)))
+                [c for c in controls if c not in unusable], sorted(moved), unfit, recorded,
+                by_rule, not_used, drawn, float(1 - known.sum() / max(whole.sum(), 1)))
 
 
 def numbers(frame: pd.DataFrame, name: str) -> np.ndarray:
