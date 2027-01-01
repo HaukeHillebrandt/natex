@@ -1,5 +1,7 @@
 """Limits that differ by group, or that need two conditions, next to other limits of the same rows."""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -7,7 +9,8 @@ import pytest
 from natex import sweep
 from natex.sweep.columns import build_table
 from natex.sweep.corners import two_columns
-from natex.sweep.designs import _axes, relations
+from natex.sweep.designs import Job, _axes, relations, run_job
+from natex.sweep.findings import examine
 
 
 def _sweep(df, seed=0, **more):
@@ -124,3 +127,29 @@ def test_a_limit_by_region_is_told_once_next_to_the_points_above_it():
     assert told.grade == "strong" and told.headline == "A jump in later where score reaches needed"
     assert any("region = north" in a for a in told.also)  # the regions are its parts
     assert _told(_sweep(_pupils(seed=1, effect=0.0), 1), "later") == []
+
+
+# ---------------------------------------------------------------------------------------
+# what the others do at the limit of one region
+# ---------------------------------------------------------------------------------------
+
+
+def _east_at_seventy(df):
+    """What is said about the jump of the East at 70, as if a search had found it there."""
+    table, group = build_table(df[["region", "score", "later"]]), "region = east"
+    t = next(t for t in run_job(table, Job("within", "score", ("later",), group, at=70.0, groups=(
+        group,)), np.random.default_rng(0)) if t.kind == "jump")
+    return examine(table, replace(t, q_value=0.001), np.random.default_rng(0))
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_others_who_rose_at_limits_of_their_own_do_not_move_the_other_way(seed):
+    f = _east_at_seventy(_pupils(seed=seed))
+    assert f.headline.endswith("in region = east, and only there")
+
+
+@pytest.mark.parametrize("seed", range(2))
+def test_others_who_fall_where_one_region_rises_do_move_the_other_way(seed):
+    df = _pupils(seed=seed, limits=(70, 70, 70))
+    df.loc[(df["region"] != "east") & (df["score"] >= 70), "later"] -= 7
+    assert _east_at_seventy(df).headline.endswith("in region = east, and the other way elsewhere")
