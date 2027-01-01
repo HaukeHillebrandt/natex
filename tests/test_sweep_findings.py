@@ -311,6 +311,18 @@ def test_where_a_list_begins_says_who_is_listed(below, inside, mirrored):
             "here" if mirrored else "the list may begin here") in c.detail or inside
 
 
+def test_a_cutoff_next_to_the_last_row_has_no_size_and_no_warning():
+    rng = np.random.default_rng(0)
+    x = np.sort(rng.uniform(0, 10, 300))
+    table, t, _ = _find(pd.DataFrame({"x": x, "y": (x >= 5) + rng.normal(0, 0.3, 300),
+                                      "z": rng.normal(size=300)}),
+                        design="rd", target="y", running="x")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        f = examine(table, replace(t, cutoff=float(x[-3])), rng)
+    assert np.isnan(f.effect.estimate) and np.isnan(f.effect.bandwidth)
+
+
 def test_where_units_are_counted_their_share_says_who_is_listed():
     """One firm in ten is small, and the small ones report in two of the twelve years only."""
     rng, rows = np.random.default_rng(0), []

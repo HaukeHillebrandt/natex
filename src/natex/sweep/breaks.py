@@ -372,6 +372,9 @@ class BreakScanner:
         if m < fewest:
             self.reason = f"only {m} distinct positions (need {fewest})"
             return
+        if self.center[0] == self.center[-1]:
+            self.reason = f"all {m} positions are at the same place"
+            return
         before, after = ((min_side, min_side) if min_side is not None else
                          rows_beside(self.count, serial, known if at is None else (False, False)))
         left = np.cumsum(self.count)[:-1]

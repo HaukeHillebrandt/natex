@@ -5,6 +5,8 @@ smoothness of the background curve. Sizes here are deliberately small; the
 calibration table in the method card was produced with the same functions.
 """
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -165,6 +167,14 @@ def test_too_little_data_is_nan_with_a_reason_never_zero():
     x = np.linspace(0, 1, 200)
     const = scan_breaks(x, np.ones(200), np.random.default_rng(0))["jump"]
     assert np.isnan(const.p_value) and "constant" in const.reason
+
+
+def test_twelve_periods_at_one_place_are_no_series():
+    """Dates that differ by less than a number can hold: refused, and without a warning."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        scanner = BreakScanner(np.full(12, 5.0), np.full(12, 5.0), np.full(12, 9.0))
+    assert scanner.position.size == 0 and "same place" in scanner.reason
 
 
 def test_missing_values_are_ignored_not_imputed():

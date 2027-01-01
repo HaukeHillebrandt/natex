@@ -1478,7 +1478,7 @@ def _along(
         checks.append(_others(MIX, kept, "categories")[0])
     elif not alone:  # in a series every other column is an outcome of its own
         axes = [a for a in table.of_kind("time", "numeric") if a.source not in own
-                and np.isfinite(a.values[near]).mean() > 0.7]
+                and near.any() and np.isfinite(a.values[near]).mean() > 0.7]
         kept = {}
         for a in axes[:8]:
             both = ok & np.isfinite(a.values)
