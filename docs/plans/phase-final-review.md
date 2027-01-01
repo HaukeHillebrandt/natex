@@ -194,7 +194,7 @@ starting hints — the reviewer must verify, not trust them:
    `src/natex/did/statistics.py` / `src/natex/validate/panel.py`.
 6. Density test on signed distance along the FROZEN normal, honest split, documented as
    falsification-only — `src/natex/validate/density.py`, `src/natex/rdd/metrics.py`.
-7. DEE Theorem 1 √2 factor / corrected variance usage — `src/natex/dee/debias.py`,
+7. DEE Theorem 1: √2 factor, false step in Lemma 2 — `src/natex/dee/debias.py`,
    `docs/method_cards/dee.md` (this one may legitimately be DOC-ONLY plus a conservative
    implementation choice; record which).
 8. Mixture intervals: ONE model label per posterior draw; mixture covariance

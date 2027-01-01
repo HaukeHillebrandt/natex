@@ -25,6 +25,7 @@ error was in attributing a typo to the thesis, not in the math itself.
 
 Everything else in `math_audit.md` section A stands, with Codex's PARTIALLY refinements noted
 in its §1 table (which softens ~14 items without overturning them — read both files together).
+The exception is DEE: four entries were wrong (see the end of §2).
 
 ## 2. Consolidated errata that natex must handle (post-reconciliation)
 
@@ -57,15 +58,15 @@ in its §1 table (which softens ~14 items without overturning them — read both
    jumps, and search-selected geometry invalidates fixed-cutoff critical values. natex:
    rddensity on signed distance along the *frozen* normal from an honest split, documented as a
    falsification test only.
-7. **DEE Theorem 1 / Lemmas 1–2**: finite-N variance formula missing cross terms (Lemma 1);
+7. **DEE Theorem 1 / Lemmas 1–2**: Lemma 1 is right, no cross terms are missing (see below);
    Z₁ ≤ E[q] step false (Lemma 2) — repairable via sphere geometry E[q²] ≤ 2ρ² (Codex's cleaner
    route, no extra assumption); implication 3 needs the √2 factor and holds only along
    fixed-shape scaling. Also Var-difference sign inconsistency (Codex #32). The theorem compares
    how well the two surfaces are told apart when one place is predicted from places at distance ρ;
    it is the reason for the buffer in cross-validation. It does not bound the error of an effect,
    and the radius of an experiment is not its ρ. The best buffer is √2 times the printed one
-   (checked: 1.4142 in three cases); Lemma 1 is exact when the rows of the kernel matrix have equal
-   sums, as for evenly spread places.
+   (checked: 1.4142 in three cases). Lemma 1 is exact when the rows of the kernel matrix have equal
+   sums, as for evenly spread places; the theorem assumes that they have.
 8. **DEE mixture intervals** (Codex new #28, high impact): rural-roads code draws an independent
    model indicator per prediction point instead of one per posterior draw, destroying
    between-model covariance — aggregate CIs can be far too narrow. natex: draw the model label
@@ -122,11 +123,15 @@ denominators count summed records + s→s_τ subscript (Codex #22); Eq 6.19 unit
 Eq 6.21 ill-typed; Eqs 6.24–6.25 dimensionally invalid as printed (Codex #23); Eq 6.27 creates
 heteroskedasticity not correlation — the GESS synthetic experiment's stated mechanism is wrong
 though the experiment itself still shows *a* misspecification GESS handles (Codex #24);
-Eq 6.28 set notation (Codex #25); thesis xref 6.26→5.22; DEE: missing mixture weights in
-weighted-BLOOCV sum, M vs M′, σᵢ SD-vs-variance in LOOCV prose (Codex #31), bias sign
-convention drift across appendices (Codex #30), Algorithm 2 returns wrong tuple type
-(Codex #34), Assumption 4 ill-typed independence statement → conditional mean independence
-(Codex #35), Appendix F.2 α_Y→α_B (Codex #36).
+Eq 6.28 set notation (Codex #25); thesis xref 6.26→5.22; DEE: upper limit of the
+weighted-BLOOCV sum (M−1 for M′−1), σᵢ SD-vs-variance in LOOCV prose (Codex #31), opposite bias
+signs in the main text and Appendix D (Codex #30), Algorithm 2 returns wrong tuple type
+(Codex #34), ill-typed shorthand after Assumption 4 and in Section 6.1 (Codex #35), Appendix F.2
+α_Y→α_B (Codex #36).
+
+Four older entries about DEE were wrong and are gone: Lemma 1 misses no cross terms, the
+weighted-BLOOCV sum has its weights, M counts the candidates and M′ the places left after
+Algorithm 1, and Assumption 4 as printed is conditional mean independence.
 
 ## 3. Improvement decisions after both reviews
 
@@ -167,7 +172,7 @@ Rejected/downgraded:
 
 Codex's overall take (§6 of its file) matches ours: the audit's *diagnoses* are largely right
 (37 AGREE / ~14 PARTIALLY / 2 DISAGREE of 56), its proposed *repairs* needed refinement in ~10
-places, and its two false positives shared a single root cause (text extraction). The
+places, and the two false positives known then shared a single root cause (text extraction). The
 cross-model second opinion added 39 genuinely new issues, of which three are high-impact for
 implementation (#1 reverse-neighbor variance, #12 Algorithm 6 incumbent, #28 mixture intervals).
 Both documents remain authoritative for details; this file governs where they disagree.

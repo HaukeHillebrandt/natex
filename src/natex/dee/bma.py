@@ -13,9 +13,11 @@ Weighting strategies:
   GPs are refit within each spatially buffered fold (train centers within
   ``buffer`` of any held-out center are excluded), and the mixture weight is
   chosen on a 101-point grid over [0, 1] maximizing the summed held-out log
-  mixture density. Deterministic 1-D optimization -- NOT softmax-PLP and NOT
-  the paper's unseeded 1-MC "random dist" strategy (audit section 3; repo
-  risk 8). The paper's Theorem 1 says why the neighbors of a held-out center have
+  mixture density. Deterministic 1-D optimization, not a softmax of two scores
+  (audit section 3). It takes the place of both buffered scores of the paper: the
+  quick one with one random buffer per center (1-MC, drawn without a seed in the
+  released code, repo risk 8) and the exact one, which the paper uses for its road
+  data. The paper's Theorem 1 says why the neighbors of a held-out center have
   to go, too: the denser the centers, the better both GPs predict one from the
   next, until no score can tell them apart. It is about this comparison only and
   bounds no error of an effect. ``buffer`` is the median distance between

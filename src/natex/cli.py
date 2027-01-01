@@ -1475,9 +1475,11 @@ def debias(
     q_null: int = typer.Option(None, "--q-null", min=0, help="scan: tables without a jump behind "
                                                              "the test of its places (19)"),
     k_prime: int = typer.Option(
-        None, "--k-prime", min=1, help="scan: rows around a place (250; the paper takes 400)"),
-    t_side: int = typer.Option(None, "--t-side", min=1, help="scan: fewest rows on a side of a "
-                                                             "place (15; the paper takes 30)"),
+        None, "--k-prime", min=1, help="scan: rows around a place (250; the paper takes 400 or "
+                                       "1,000)"),
+    t_side: int = typer.Option(
+        None, "--t-side", min=1, help="scan: fewest rows on a side of a place (15; the paper takes "
+                                      "30 or 40)"),
     weighting: str = typer.Option("stacking", help="stacking|loo|mll"),
     seed: int = typer.Option(
         0, min=0, help="RNG seed (converted once to the run's single numpy Generator)"),

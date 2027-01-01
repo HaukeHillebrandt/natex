@@ -1,8 +1,10 @@
 """Scaled DEE simulation-1 DGP (Jakubowski et al., JMLR 2023) with an exact
 closed-form conditional-bias construction.
 
-Corrected reconstruction of the paper's simulation 1 (the paper's exact
-complier-shift calibration is repo code, not printed math — phase-4 plan task 7):
+Reconstruction of the paper's simulation 1. The paper prints group shifts that make
+the bias exactly beta(x) for its own group shares, .1/.4/.4/.1 (Appendix D.1); the
+formula below does so for any shares. The paper has variance 5, noise 1 and cutoffs
+.25 and .65; the defaults here differ. The construction:
 
 - ``X ~ U[0, 1]^2``; nested corner instruments ``Z_j = 1[x0 >= b_j and x1 >= b_j]``
   for thresholds ``b1 < b2`` (two square-corner RDs, the repo's step 1).

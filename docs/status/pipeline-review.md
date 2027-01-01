@@ -84,6 +84,10 @@ What mattered most, and what became of it:
 | All columns and rows are searched together | pairs of the first four columns, 5,000 rows | all pairs of up to ten columns, and up to 100,000 rows if few such searches are needed. What is left out is named |
 | DEE uses all places where the treatment jumps to correct the comparison of everybody | the cutoffs along one column, and one smooth correction | all usable cutoffs, and each side of a cutoff is corrected by its own error. In 40 tables with cutoffs in two columns the interval held the truth in 36 of 38 answers, with the best cutoff alone in 12 |
 
+natex's documents were wrong about the papers, too. They listed errors that the DEE paper does not
+have, and told some of LoRD3's tests and experiments wrongly. The
+[release notes](../release_notes/v0.4.0.md) name what was corrected.
+
 ## The same tables, before and after
 
 Fresh draws of the reviewers' cases, each put through the whole survey: 42 kinds of tables, 6
