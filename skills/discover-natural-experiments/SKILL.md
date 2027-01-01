@@ -12,9 +12,11 @@ regression discontinuities (RDD), difference-in-differences (DiD) events, instru
 and synthetic-control donor pools — and puts every candidate through a validation
 battery before it may be called a finding. Three hard guarantees hold everywhere:
 
-- **The scans for a treatment never read the outcome variable** — search runs on treatment and
-  covariates only, so discovered designs are not fit to the outcome. (`natex sweep` reads every
-  column. There the column that located a break is never the evidence for what else changed.)
+- **The scans for a treatment never read a declared outcome** — search runs on treatment and
+  covariates only, so discovered designs are not fit to the outcome. So declare it (`--outcome`, or
+  `column_roles` in the prep plan): an undeclared one is searched like any other column.
+  (`natex sweep` reads every column. There the column that located a break is never the evidence
+  for what else changed.)
 - **Guidance is advisory only.** Your answers choose which columns play which role, how
   they are prepared and what is tested first. They never compute or change a statistic: the
   same test gives the same numbers with and without guidance, and a veto is recorded as a

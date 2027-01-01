@@ -608,7 +608,7 @@ def _neighbourhoods(
         norm = np.sqrt((new**2).sum(axis=1, keepdims=True))
         q = np.concatenate([q, np.where(norm > 1e-6, new / np.maximum(norm, 1e-300), 0.0)
                             [:, :, None]], axis=2)
-    # some of the paper's splits: across the direction to a neighbour; and across each axis
+    # across the direction to a neighbour, as in the paper, but to twelve only; and across each axis
     far = w[:, np.linspace(m // 2, m - 1, DIRECTIONS).astype(int), :]
     far = far / np.maximum(np.sqrt((far**2).sum(axis=2)), 1e-300)[:, :, None]
     normal = np.concatenate([np.broadcast_to(np.eye(d), (count, d, d)), far], axis=1)

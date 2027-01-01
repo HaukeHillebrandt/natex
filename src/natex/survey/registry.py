@@ -81,7 +81,7 @@ class Requirement:
 @dataclass(frozen=True)
 class MethodFamily:
     name: str  # "rdd"|"did"|"kink"|"iv"|"sc"|"bunching"|"dee"
-    title: str  # e.g. "Regression discontinuity (LoRD3 scan)"
+    title: str  # e.g. "Regression discontinuity"
     description: str  # ONE plain-language paragraph, reused verbatim in the report
     caveat: str  # honest-inference caveat line (phrasing pulled from the method cards)
     requirements: tuple[Requirement, ...]
@@ -239,11 +239,12 @@ _FAMILY_LIST: tuple[MethodFamily, ...] = (
             "above and just below it are alike except for the treatment, so a jump in an outcome "
             "at that point is the effect of the treatment. natex looks along every number that "
             "measures something, alone and in combination, for places where the share of treated "
-            "rows jumps. This search never reads an outcome, and its p-values are corrected for "
-            "all places tried. Of every place it then asks whether rows could have chosen their "
-            "side and whether columns that were fixed before the treatment jump there too, and it "
-            "measures how far every outcome jumps. A credible verdict means that the treatment "
-            "jumps, that no check speaks against the place, and that an outcome clearly moved."
+            "rows jumps. This search never reads a declared outcome, and its p-values are "
+            "corrected for all places tried. Of every place it then asks whether rows could have "
+            "chosen their side and whether columns that were fixed before the treatment jump "
+            "there too, and it measures how far every outcome jumps. A credible verdict means "
+            "that the treatment jumps, that no check speaks against the place, and that an "
+            "outcome clearly moved."
         ),
         caveat=(
             "The comparison holds only close to the cutoff. Something else may change at the same "

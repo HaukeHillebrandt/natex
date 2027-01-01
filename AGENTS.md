@@ -11,9 +11,10 @@ sharp/fuzzy regression-kink and difference-in-kinks designs are evaluated at kno
 policy cutoffs. Every discovered candidate passes a validation battery before it may
 be called a finding. The implementation follows the corrections in
 `docs/math_audit_final.md`, and three guarantees hold everywhere: the scans for a
-treatment (LoRD3, SuDDDS, DEE) never read the outcome, and in the sweep, which reads
-every column, the column that located a break is never the evidence for what else
-changed there; every stochastic step is driven by one
+treatment (LoRD3, SuDDDS, DEE) never read a declared outcome (`--outcome`, or
+`column_roles` in the prep plan; an undeclared one is searched like any other column),
+and in the sweep, which reads every column, the column that located a break is never the
+evidence for what else changed there; every stochastic step is driven by one
 seeded `numpy.random.Generator` (identical seed, identical output); and a
 failed or underpowered computation is reported as `null`/`NaN`, never as 0.
 

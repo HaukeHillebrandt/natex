@@ -1020,7 +1020,7 @@ review of version 0.3.0 showed to fail on real tables. LoRD3 leaves the choice o
 to the user, and its p-value covers all places along all running variables of one named treatment.
 The sweep chooses among curves of all shapes, so a smooth relation is not a discontinuity. Its
 correction also covers the choice of the background, of the column and of the design. The
-experiments of the paper use windows of 50 or 100 rows; those of the sweep grow with the table, and
+experiments with LoRD3 use windows of 50 or 100 rows; those of the sweep grow with the table, and
 so does the precision. Of the boundaries that depend on several variables at once the search finds
 those that a person would write down: a limit in each of two columns, a limit for every group, a
 sum or a ratio. A boundary of any other shape is searched only in a treatment, by `natex survey` and

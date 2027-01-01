@@ -199,9 +199,9 @@ through the treatment and moved nobody the other way.
 
 Columns declared as fixed before the treatment are held constant for the outcome and for the
 treatment (Calonico et al. 2019), which narrows the interval as far as they explain the outcome. The
-verdict and the tables say which ones. In simulated tables of 1,000 rows the interval was 30%
-narrower for a column that explains half of the outcome, and 69% for one that explains nine tenths.
-It covered the truth in .955 to .960 of 200 tables.
+verdict and the tables say which ones. In simulated tables of 1,000 rows the interval was 28 to 30%
+narrower for a column that explains half of the outcome, and 67 to 69% for one that explains nine
+tenths. It covered the truth in .955 to .960 of 200 tables, and with 300 rows in .895 to .935.
 
 **Unknown values.** Wages are known for people with a job. A training that gives people a job
 changes the mean of the known wages, although nobody's wage has to change. So the share of
@@ -288,12 +288,12 @@ minute.
 * **Many variables at once.** The search over all variables together needs more rows with every
   further variable, like the scan of the paper (thesis, Fig 5.5). In 12 tables of 1,000 rows each,
   an oblique line in two of 2, 4, 6 and 8 variables (treated share 10 to 90%) was found in 12, 9, 9
-  and 1. So with eight variables an empty result of this search says nothing. Every pair of up to
-  ten variables is searched by itself as well.
+  and 1. So with 1,000 rows and eight variables an empty result of this search says nothing. Every
+  pair of up to ten variables is searched by itself as well.
 * **Cutoffs that differ between groups** (another threshold in every state) are not found in
-  the pooled table. Search each group by itself. `natex sweep` does that for groups of at least 100
-  rows, and it finds a yes/no column that follows a threshold of its own in every group without
-  exception.
+  the pooled table. Search each group by itself. `natex sweep` does that for columns with 2 to 12
+  groups of at least 100 rows. It also finds a yes/no column that follows a threshold of its own in
+  every group without exception, in up to 200 groups.
 * **Columns that nobody declared.** An outcome can then be searched as a running variable. The
   check for this needs rows: it doubts an honest rule in all tables with fewer than 60 rows (or
   schools, if whole schools are treated), in up to 31% with 60, 19% with 100 and 6% with 200,
@@ -316,10 +316,11 @@ minute.
 
 `lord3_scan` with `randomization_test`, `local_2sls` and `wald_estimate` uses the statistic, the
 neighbourhoods and the simulation of the paper, with the corrections below. It serves the
-replications in `tests/backtests/`, DEE, and `natex discover --design lord3` (with `--degree`,
-`--coarse`, `--n-coarse`). The command joins the neighbourhoods that score above 95% of the drawn
-tables into places that share no row, checks and measures each of them, and gives the plain average
-of those that pass their checks. Three things differ from the paper:
+replications in `tests/backtests/`, the scan route of `natex debias`, and
+`natex discover --design lord3` (with `--degree`, `--coarse`, `--n-coarse`). Of the neighbourhoods
+that score above 95% of the drawn tables this command keeps the best one of each place, so that no
+two share a row. It checks and measures each of them and gives the plain average of those that pass
+their checks. Three things differ from the paper:
 
 * The paper runs over all sizes. `lord3_scan` takes one neighbourhood size k that you choose, and
   with a fixed size more rows do not show smaller jumps.

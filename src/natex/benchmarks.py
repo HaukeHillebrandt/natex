@@ -1,4 +1,4 @@
-"""Synthetic benchmark harness reproducing the KDD-2018 ch.5 evaluation curves.
+"""Synthetic benchmark harness after the evaluation curves of the LoRD3 paper (thesis ch. 5).
 
 ``nig_power_curve`` sweeps the planted discontinuity strength zeta and reports,
 per (zeta, degree, model) cell: NIG of the top-scoring neighborhood against the

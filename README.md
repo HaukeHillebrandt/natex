@@ -39,7 +39,7 @@ It is not a port. A mathematical audit of the source papers and their released c
 ([docs/math_audit_final.md](docs/math_audit_final.md)) found design-level errors, and natex
 implements the corrected versions throughout (see
 [Corrections vs the papers](#corrections-vs-the-papers)). Three rules hold everywhere: where
-a treatment is named, the search for its cutoff never reads an outcome (without one, the
+a treatment is named, the search for its cutoff never reads a declared outcome (in the sweep, the
 column that located a break is never the evidence for what else changed there), every
 stochastic step consumes one explicit `numpy.random.Generator`, and a failed computation
 returns `NaN`, never `0.0`.
