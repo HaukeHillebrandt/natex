@@ -180,7 +180,8 @@ def test_answers_to_four_questions_beside_a_year_are_no_quarters():
         f"Q{k}": rng.integers(1, 6, 300) for k in range(1, 5)}})
     once = people.assign(person_id=np.arange(300))
     born = people.rename(columns={"year": "birth_year"}).head(8).assign(birth_year=range(1970, 1978))
-    for df in (people, once, born, once.assign(year=2001)):
+    hours = pd.DataFrame(rng.normal(size=(12, 12)), columns=[f"H{k}" for k in range(1, 13)])
+    for df in (people, once, born, once.assign(year=2001), hours.assign(year=range(2001, 2013))):
         same, note = longer(df)
         assert same is df and note is None
 

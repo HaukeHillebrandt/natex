@@ -157,7 +157,7 @@ def _beside_year(df: pd.DataFrame) -> tuple[object, str, dict[str, dict[object, 
         said, (a, b) = parts[0][0], parts[0].span()
         number = re.search(r"\d+$", said)
         kind = "month" if number is None else {"m": "month", "q": "quarter", "w": "week"}.get(
-            said[0].lower(), "month" if said == str(c).strip() else None)
+            said[0].lower(), "month" if str(c).strip().isdigit() else None)  # H1 to H12 are hours
         if kind is not None:
             k = int(number[0]) if number else _NAMED_PERIODS[said[:3].lower()]
             found[kind].setdefault(_measure(str(c)[:a], str(c)[b:], said), {}).setdefault(k, c)
