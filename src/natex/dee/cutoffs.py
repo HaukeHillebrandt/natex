@@ -446,8 +446,8 @@ def _axis(d: Design) -> _Axis:
 
 def _by_column(designs: list[Design], t: np.ndarray) -> tuple[list[Design], dict[str, str]]:
     """Two cutoffs in a column hide each other, so the search may see one only along a line in
-    several columns. A line that runs across one of them alone is a cutoff in it like the others
-    there, or one of these once more: then it is named, and why it is not used."""
+    several columns. If the line runs across that column alone, it is a cutoff in it like the
+    others there. Close to one of these it is the same once more, and named as not used."""
     known, out, repeats = [d for d in designs if len(d.running) == 1], [], {}
     for d in designs:
         one = _in_one_column(d, t)
