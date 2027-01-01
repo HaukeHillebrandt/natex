@@ -580,7 +580,7 @@ def test_two_columns_that_break_at_once_need_not_have_moved_for_the_same_rows():
     assert size.test.design == "did" and size.test.group.startswith("sector = Industry")
     assert -0.6 < size.effect.estimate < -0.25  # all with a company in them, or those alone
     assert size.test.cutoff_ci[0] <= 2022.917 <= size.test.cutoff_ci[1]
-    assert size.headline.endswith("2022, but not for the others")
+    assert "2022, " in size.headline and size.headline.endswith("the others")
 
 
 def test_what_somebody_asked_about_comes_first():

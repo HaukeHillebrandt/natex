@@ -485,6 +485,8 @@ def parse_dates(s: pd.Series, day_first: bool | None = None) -> np.ndarray | Non
     are no accident. ``day_first`` says what 04/05/2023 is, if the column need not tell
     (:func:`_day_first`).
     """
+    if pd.api.types.is_datetime64_any_dtype(s):
+        return None if s.isna().all() else dates_to_decimal_years(s)
     s = s.mask(s.isin(_NO_DAY))
     if s.isna().all():
         return None

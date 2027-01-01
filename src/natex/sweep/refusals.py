@@ -172,7 +172,7 @@ def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None,
                           *unused[:3]))
     if named:
         return f"{NOTHING} with {any_of(list(designs))}: " + "; ".join(
-            n.partition(": ")[2] for n in named)
+            n.removeprefix(f"{NO_ANSWER} for ") for n in named)
     needs = [f"{'it' if len(designs) == 1 else d} needs {NEEDS[d]}" if d in NEEDS else
              no_design(d) for d in designs]
     other = [f" For a jump along {v.key} ask for {TWIN[d]}" for d in designs if d in TWIN

@@ -15,6 +15,7 @@ from natex.data.parse import (
     dates_to_decimal_years,
     decimal_year_to_date,
     is_calendar_counter,
+    parse_dates,
     parse_numbers,
     plain_columns,
     read_value,
@@ -1132,3 +1133,10 @@ def test_a_year_with_two_digits_and_its_month_are_one_clock(month, first):
                        "deaths": np.arange(36.0)})
     clock = joined_clocks(df)[f"yr + {month}"]
     assert clock[0] == 1981 and clock[13] == pytest.approx(1982 + 31 / 365)
+
+
+@pytest.mark.parametrize("zone", [None, "UTC"])
+def test_a_column_of_timestamps_is_one_of_dates(zone):
+    days = pd.Series(pd.to_datetime(["2020-01-01", None, "2021-07-02"])).dt.tz_localize(zone)
+    assert parse_dates(days)[[0, 2]].tolist() == [2020.0, pytest.approx(2021 + 182 / 365)]
+    assert np.isnan(parse_dates(days)[1]) and parse_dates(days[1:2]) is None

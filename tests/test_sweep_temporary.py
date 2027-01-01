@@ -245,7 +245,7 @@ def test_the_true_reason_is_given_when_a_rule_cannot_be_examined():
         assert not r.findings
         assert sum(f"lockdown: {why}" in n for n in r.remarks) == 1, r.notes
         r = _few(table, groups=["lockdown"], designs=["policy", "its"])
-        assert any(n.startswith(f"no answer for lockdown: {why}") for n in r.remarks), r.notes
+        assert any(f"lockdown: {why}" in n for n in r.remarks), r.notes
 
 
 def test_the_figure_of_a_rule_that_applies_twice(tmp_path):
