@@ -103,7 +103,7 @@ def _timed(f: Finding) -> bool:
 
 
 def _design(f: Finding) -> str:
-    name = DESIGN_NAMES[f.test.design, f.test.kind]
+    name = DESIGN_NAMES["its" if f.evidence.get("alone") else f.test.design, f.test.kind]
     return name if _timed(f) else name.replace("two periods", "two settings")
 
 
@@ -252,7 +252,8 @@ def lead_figure(
     draw = {"did": _draw_did, "policy": _draw_policy, "dose": draw_amount, "waves": _draw_waves,
             "trial": _draw_trial, "feast": _draw_feast, "density": _draw_counts,
             "arrivals": _draw_counts, "exposure": draw_exposure}.get(f.test.design, _draw_along)
-    draw = _draw_pile if f.test.kind == "pile" else draw
+    draw = _draw_pile if f.test.kind == "pile" else _draw_along if f.evidence.get(
+        "alone") else draw  # the last: a group without others to compare with
     if f.test.kind == SPELL:
         from natex.sweep.spell_figures import draw  # it is drawn with the tools of this module
     return _drawn(draw, table, f, out_dir, stem)
@@ -280,7 +281,7 @@ def _on(line, u: np.ndarray) -> np.ndarray:
 def _draw_along(plt, table, f: Finding):
     t, others, whole = f.test, None, table
     limited = t.design == "within" and isinstance(table[t.group], Cut)
-    if t.design == "within":
+    if t.design == "within" or f.evidence.get("alone"):
         outside = table[t.group].values == 0
         others = t.group, *(table[k].values[outside] for k in (t.running, t.target))
         table = table.within(t.group)

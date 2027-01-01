@@ -26,7 +26,7 @@ looks like people who stay below a limit.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -35,6 +35,7 @@ from natex.data.parse import decimal_year_to_date, name_parts, name_words, tells
 from natex.estimate.bunching import ExcessMass, excess_mass, widest_pile
 from natex.sweep.breaks import SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, steps_at
+from natex.sweep.comparable import nobody_else
 from natex.sweep.corners import Made
 from natex.sweep.cuts import Cut
 from natex.sweep.designs import (
@@ -1036,6 +1037,19 @@ def _stay_calm(w: Sides, many: Restless, whose: str, kind: str, rows: str, size:
         f"too few periods to see what {others} do")
 
 
+def _in_percent(v: Variable, effect: float, in_logs: Callable[[np.ndarray], float]) -> list[Check]:
+    """Of two sides with different levels the one may gain more, and the other more in percent.
+    Then nobody can say which of them rose: that is said where it happens."""
+    y = v.values[np.isfinite(v.values)]
+    if v.kind != "numeric" or logs_of(v) is not None or not y.size or y.min() <= 0:
+        return []
+    ratio = in_logs(np.log10(v.values))
+    if not np.isfinite(ratio) or ratio * effect >= 0:
+        return []
+    return [Check("in percent, too", False, "in percent it is the other way round: which side "
+                  "changes more depends on how one counts", decisive=True)]
+
+
 def _others(name: str, ratios: dict[str, float], what: str) -> tuple[Check, str | None]:
     """Does the effect survive comparing rows that are alike in something else? And if it does
     not: which column explains it best?"""
@@ -1205,6 +1219,9 @@ def measured_again(f: Finding, v: Variable | None) -> str:
 def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: bool,
                treatment: Sequence[str]) -> Finding:
     r = table[test.running]
+    if test.design == "did" and (
+            why := nobody_else(table, test.running, test.group, test.target)):
+        return _by_itself(table, test, r, rng, why)
     if test.kind == SPELL:
         from natex.sweep.spell_findings import tell  # it is written with the words of this module
 
@@ -1345,6 +1362,19 @@ def _along(
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "lines": dict(left=fit.lines[0], right=fit.lines[1]), "values": v,
                              "season": v.season, "groups": each, "mix": kept})
+
+
+def _by_itself(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator, why: str
+               ) -> Finding:
+    """A group that cannot be compared with anybody: its own course is all there is, and a
+    headline must not say what the others do."""
+    f = _by_design(table.within(t.group), replace(t, design="its", group=None), rng, False, ())
+    g, where = table[t.group], _where(r, t)
+    f.test, f.evidence["alone"] = t, True
+    f.headline = f"{f.headline.removesuffix(f' {where}')} for {who(g)} {where}"
+    f.sentence = (f"For {called(g)}, {f.sentence[0].lower()}{f.sentence[1:]} There is nobody to "
+                  f"compare with: {why}.")
+    return f
 
 
 def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[Check, LocalFit]:
@@ -1572,6 +1602,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         return float("nan") if part is None else gap_effect(
             part, c, t.kind, drift=drift).estimate
 
+    def in_logs(z: np.ndarray) -> float:
+        q = group_series(x, z, flag, split=borders(t, c), panel=panel)
+        return float("nan") if q is None else gap_effect(q, c, t.kind, drift=drift).estimate
+
     everyone = np.isfinite(x) & np.isfinite(y) & np.isfinite(flag)
     others = {k: a for k, a in table.categories.items() if k not in (r.source, v.source, g.source)}
     if own is not None:
@@ -1604,6 +1638,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
         _held_out(held.confirmed, held.n_halves, held.effect),
         _one_group(drop), _size(gap.ci),
+        *_in_percent(v, gap.estimate, in_logs),
     ]
     treated = local_fit(s.center, s.treated, c, t.kind, weight=s.n_treated, rho=t.rho)
     right = treated.right
@@ -2055,6 +2090,8 @@ def _waves(table: ColumnTable, t: Test) -> Finding:
         _one_group(drop),
         same,
         _size(e.ci),
+        *_in_percent(v, e.estimate, lambda z: two_periods(
+            z, a, on, table.pairs, towns).estimate),
     ]
     m = e.means
     eff = Effect(e.estimate, e.se, e.ci, float(m[1, 1] - e.estimate), float(m[1, 1]))
