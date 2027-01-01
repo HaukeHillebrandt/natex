@@ -41,6 +41,12 @@ def group_columns(df: pd.DataFrame, columns: list[str], time: str, unit: str | N
     return [c for c in columns if c in (time, unit) or c not in no_group and df[c].notna().all()]
 
 
+def measurements(df: pd.DataFrame, columns: list[str]) -> list[str]:
+    """The columns that measure something: numbers with more than two values, and no ids."""
+    return [c for c in columns if pd.api.types.is_numeric_dtype(df[c]) and df[c].nunique() > 2
+            and not is_code(c, df[c].to_numpy(dtype=float, na_value=np.nan))]
+
+
 class DatasetSpec(BaseModel):
     """Column-role mapping bound to a :class:`Dataset`.
 
@@ -182,8 +188,7 @@ class Dataset:
             if time is not None and not forcing:
                 covariates = group_columns(df, covariates, time, unit)
         if forcing is None:
-            forcing = [c for c in covariates if pd.api.types.is_numeric_dtype(df[c])
-                       and df[c].nunique() > 2 and not is_code(c, df[c].to_numpy(dtype=float))]
+            forcing = measurements(df, covariates)
         spec = DatasetSpec(
             treatment=treatment,
             outcome=outcome,

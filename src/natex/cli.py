@@ -20,7 +20,7 @@ from natex.data.files import read_table
 from natex.data.levels import in_numbers
 from natex.data.parse import read_value, typed_frame
 from natex.data.registry import REGISTRY, data_root, verify
-from natex.data.spec import FEWEST_VALUES, Dataset, DatasetSpec
+from natex.data.spec import FEWEST_VALUES, Dataset, DatasetSpec, measurements
 from natex.dee.checks import check_places
 from natex.dee.cutoffs import (
     MIN_PLACES,
@@ -1174,6 +1174,9 @@ def kink(
         raise typer.Exit(code=1)
 
 
+NOT_YES_NO = "rows with and without treatment are compared, but {} is not either on or off"
+
+
 @dataclass
 class _Places:
     """Where ``natex debias`` measures, and what a reader has to know about it."""
@@ -1202,11 +1205,12 @@ def _places_at_cutoffs(
     at = _Places(treatment, outcome, {"places": "search"}, [])
     usable = [d for d in rep.designs if d.status in USABLE]
     if not usable or not usable[0].yes_no:
-        at.why_not = rep.reason if not usable else (
-            f"rows with and without treatment are compared, but {treatment} is not either on or off")
+        at.why_not = NOT_YES_NO.format(treatment) if usable else rep.reason
         return at
     roles = {} if intake is None else intake.prep_plan.column_roles
-    others = forcing or rep.searched["role_space"]["forcing"]
+    others = rep.searched["role_space"]["forcing"] if not forcing else forcing
+    if len(forcing) == 1:  # it says where to look; any other number may divide what is found
+        others = [*forcing, *measurements(ds.df_input, list(ds.df_input.columns))]
     p = at.pool = pool_cutoffs(
         ds.df_input, usable, others=[c for c in others if c not in (treatment, outcome)],
         outcomes=[outcome], ignored=[c for c, role in roles.items() if role == "ignore"], rng=rng)
@@ -1240,6 +1244,9 @@ def _places_of_a_scan(
     if q_null is None:  # a number of candidates is what the test would choose
         q_null = 19 if m_prime is None else 0
     m_prime = m_prime or 25
+    if not ds.treatment_is_binary:
+        return _Places(treatment, ds.spec.outcome, {"places": "scan"}, [],
+                       why_not=NOT_YES_NO.format(treatment))
     found = honest_experiments(ds, k=k, degree=degree, m_prime=m_prime, q_null=q_null,
                                k_prime=k_prime, t_side=t_side, rng=rng)
     clear = strong_experiments(ds, found)
@@ -1247,8 +1254,9 @@ def _places_of_a_scan(
         "places": "scan", "k": k, "degree": degree, "m_prime": m_prime, "q_null": q_null,
         "m_prime_used": int(found.accepted.size + found.rejected.size),  # both halves together
         "k_prime": k_prime, "t_side": t_side, "spread": list(ds.spread)}, [
-        f"The scan found {found.n_places} places; {treatment} clearly jumps at {clear.n_places}."],
-        ds, clear, axes=ds.spec.forcing)
+        f"The scan found {found.n_places} place{'s' * (found.n_places != 1)}; {treatment} clearly "
+        f"jumps at {clear.n_places}."], ds, clear, axes=ds.spec.forcing,
+        tested=[c for c in ds.spec.covariates if c not in ds.excluded])  # names and ids tell nothing
     if len(clear.experiments) > clear.n_places:
         at.said.append("Each half of the rows finds places for the other, so most are listed twice.")
     where = ds.recorded.Z  # as in the table, not moved apart
@@ -1274,24 +1282,26 @@ def debias(
         None, help="comma-separated columns to keep besides these; default: all. Leave out what "
                    "the treatment may have changed"),
     grid: int = typer.Option(
-        None, help="points per forcing column at which the effect is predicted; default: at "
-                   "500 rows of the table"),
+        None, min=1, help="points per forcing column at which the effect is predicted; default: at "
+                          "500 rows of the table"),
     over: str = typer.Option(
         None, "--map", help="comma-separated columns on which the effect may depend, of those that "
                             "cross a cutoff or tell its places apart; default: all of these"),
-    k: int = typer.Option(None, help="scan: rows in a neighborhood (50; the paper takes 200)"),
-    degree: int = typer.Option(
-        None, help="scan: degree of the background model of the treatment (1; the paper takes 4)"),
-    m_prime: int = typer.Option(
-        None, "--m-prime", help="scan: take this many candidates of each half without a test"),
-    q_null: int = typer.Option(
-        None, "--q-null", help="scan: tables without a jump behind the test of its places (19)"),
+    k: int = typer.Option(
+        None, min=2, help="scan: rows in a neighborhood (50; the paper takes 200)"),
+    degree: int = typer.Option(None, min=1, help="scan: degree of the background model of the "
+                                                 "treatment (1; the paper takes 4)"),
+    m_prime: int = typer.Option(None, "--m-prime", min=1, help="scan: take this many candidates of "
+                                                               "each half without a test"),
+    q_null: int = typer.Option(None, "--q-null", min=0, help="scan: tables without a jump behind "
+                                                             "the test of its places (19)"),
     k_prime: int = typer.Option(
-        None, "--k-prime", help="scan: rows around a place (250; the paper takes 400)"),
-    t_side: int = typer.Option(
-        None, "--t-side", help="scan: fewest rows on a side of a place (15; the paper takes 30)"),
+        None, "--k-prime", min=1, help="scan: rows around a place (250; the paper takes 400)"),
+    t_side: int = typer.Option(None, "--t-side", min=1, help="scan: fewest rows on a side of a "
+                                                             "place (15; the paper takes 30)"),
     weighting: str = typer.Option("stacking", help="stacking|loo|mll"),
-    seed: int = typer.Option(0, help="RNG seed (converted once to the run's single numpy Generator)"),
+    seed: int = typer.Option(
+        0, min=0, help="RNG seed (converted once to the run's single numpy Generator)"),
     out: Path = typer.Option(Path("out"), help="output directory"),
 ):
     """DEE debiasing: correct the plain comparison by what happens at cutoffs.
@@ -1315,6 +1325,9 @@ def debias(
     if outcome is None:
         typer.echo("debias requires --outcome COLUMN (the effect being debiased)")
         raise typer.Exit(code=2)
+    if weighting not in ("stacking", "loo", "mll"):
+        typer.echo(f"--weighting must be stacking, loo or mll, got {weighting!r}")
+        raise typer.Exit(code=2)
     named, kept = (c.split(",") if c else [] for c in (forcing, covariates))
     scan = {name: value for name, value in (
         ("k", k), ("degree", degree), ("m_prime", m_prime), ("q_null", q_null),
@@ -1326,7 +1339,8 @@ def debias(
     # --- are the two sides of every place alike? -------------------------------------
     res = on_map = None
     why, said, p = at.why_not, at.said, at.pool
-    mapped = over.split(",") if over else at.axes
+    mapped = list(dict.fromkeys(over.split(","))) if over else at.axes
+    in_units = p.in_units if p else np.asarray
     diagnostics: dict = {"places_dropped": []}
     if at.data is not None:
         tested = check_places(at.data, at.found, rng, at.tested, at.label, p.also if p else ())
@@ -1379,6 +1393,8 @@ def debias(
         if p and (also := [c for c in p.moved if c in p.recorded]):
             result.append(f"Rows were not made alike in {listed(also)}, because that may be a result "
                           f"of {at.treatment}.")
+        if p:
+            result.append(p.said_by_rule(at.outcome))
         if p is None:
             result.append("A scan finds places, not whole cutoffs. So rows could only be counted "
                           "place by place, and both sides of a place were corrected by the same "
@@ -1406,10 +1422,11 @@ def debias(
     if res is not None:
         payload["weights"] = {"w_debias": res.weights.w_debias, "strategy": res.weights.strategy,
                               "detail": res.weights.detail}
+        centers = in_units(at.data.recorded.Z)
         payload["experiments"] = [
             {
                 "place": label,
-                "center_z": at.data.recorded.Z[e.center_index].tolist(),
+                "center_z": centers[e.center_index].tolist(),
                 "llr": e.llr,
                 "n_members": int(len(e.members)),
                 "tau": eff.tau,
@@ -1428,7 +1445,7 @@ def debias(
         ]
         mix = on_map.mixture
         payload["grid"] |= {
-            "query": on_map.query,
+            "query": in_units(on_map.query),
             "cate_raw": on_map.cate_raw,
             "cate_debiased": _mean_sd(on_map.cate_debiased, mix and mix.post_a),
             "cate_direct": _mean_sd(on_map.cate_direct, mix and mix.post_b),

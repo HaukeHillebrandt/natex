@@ -145,7 +145,7 @@ def test_the_columns_of_the_map_and_what_they_assume(tmp_path):
     assert ("All places lie at x0 = 0: if the effect depends on x0, the average is off and its "
             "interval too narrow. Only another cutoff could show that.") in said
     second = every["grid"]["columns"][1]
-    said, one = debias(rule(), tmp_path, "--map", second)
+    said, one = debias(rule(), tmp_path, "--map", f"{second},{second}")
     assert (f"The effect was mapped over {second} alone, assuming that it does not depend on x0 "
             f"among rows alike in {second}. If it does, the average is off and its interval too "
             "narrow.") in said
@@ -179,3 +179,74 @@ def test_two_cutoffs_in_two_columns_are_compared(tmp_path):
     assert "All places lie at" not in said
     assert len(found["cutoffs"]) == 2 and found["cutoffs"][0]["places"] >= 3
     assert found["average"]["ci_low"] < 0.94 < found["average"]["ci_high"] + 0.1
+
+
+@pytest.mark.parametrize("option", [
+    ("--grid", "0"), ("--k", "1"), ("--degree", "0"), ("--m-prime", "0"), ("--q-null", "-1"),
+    ("--k-prime", "0"), ("--t-side", "0"), ("--seed", "-1"), ("--weighting", "none")])
+def test_an_impossible_value_is_refused(option, tmp_path):
+    """Before: an error from deep inside, and --q-null -1 tested nothing without saying so."""
+    rule(50).to_csv(tmp_path / "table.csv", index=False)
+    done = CliRunner().invoke(app, ["debias", str(tmp_path / "table.csv"), "--treatment", "T",
+                                    "--outcome", "y", "--out", str(tmp_path), *option])
+    assert done.exit_code == 2 and option[0] in done.output
+    assert not (tmp_path / "dee_result.json").exists()
+
+
+@pytest.mark.parametrize("options", [[], SCAN])
+def test_an_amount_is_not_compared_with_nothing(options, tmp_path):
+    """The scan ended in "TLearner requires a binary treatment"."""
+    df = rule(800)
+    df["T"] *= np.random.default_rng(3).integers(1, 6, len(df))
+    said, found = debias(df, tmp_path, *options)
+    assert ("no corrected effect: rows with and without treatment are compared, but T is not either "
+            "on or off") in said
+    assert found["average"]["effect"] is None and found["experiments"] == []
+
+
+def test_who_is_eligible_is_the_rule_and_no_other_cause(tmp_path):
+    """Before: 8 of 8 places were left out, because "eligible jumps, too"."""
+    df = rule()
+    df["eligible"] = (df.x0 >= 0).astype(int)
+    said, found = debias(df, tmp_path)
+    assert found["average"]["ci_low"] < 1 < found["average"]["ci_high"]
+    assert ("eligible only tells on which side of x0 = 0 a row lies, so nothing can be compared in "
+            "it. If it is more than the rule, such as another benefit from the same point on, that "
+            "may be what moves y.") in said
+    assert "eligible" not in found["params"]["alike_in"] and "eligible jumps" not in said
+
+
+def test_forcing_says_where_to_look_not_what_divides_the_places(tmp_path):
+    """Before: "no second running variable is left along which to divide it"."""
+    df = rule()
+    df["x0 in feet"] = 3.28 * df.x0  # the same column once more divides nothing
+    said, found = debias(df, tmp_path, "--forcing", "x0")
+    assert found["params"]["cutoffs"] == ["x0 = 0"]
+    assert found["grid"]["columns"] in (["x0", "x1"], ["x0", "trait"])
+    assert found["average"]["ci_low"] < 1 < found["average"]["ci_high"]
+
+
+def test_amounts_are_written_in_their_units(tmp_path):
+    """An amount that spans powers of ten is searched by its logarithm, and the file held 4.6 for
+    40,000."""
+    df = rule()
+    df["x0"] = 40_000 * np.exp(3 * df.x0)
+    said, found = debias(df, tmp_path, "--grid", "3")
+    assert "Cutoffs of T: x0 = 40,000." in said
+    low, high = df.x0.min(), df.x0.max()
+    asked = sorted({q[0] for q in found["grid"]["query"]})
+    assert asked == pytest.approx([low, np.sqrt(low * high), high])
+    assert all(5_000 < e["center_z"][0] < 320_000 for e in found["experiments"])
+
+
+def test_the_scan_does_not_compare_names_of_rows(tmp_path):
+    """Before: "at 1 person jumps, too". Five rows of one person lie at one place."""
+    df = rule(500)
+    df = df.loc[np.repeat(np.arange(500), 5)].reset_index(drop=True)
+    df.insert(0, "person", [f"p{i // 5}" for i in range(len(df))])
+    df.insert(0, "code", df["T"].rank(method="first").astype(int) + 10_000)
+    said, found = debias(df, tmp_path, *SCAN)
+    assert found["experiments"] or found["diagnostics"]["places_dropped"]
+    assert "person jumps" not in said and "code jumps" not in said
+    assert not any("person" in d["reason"] or "code" in d["reason"]
+                   for d in found["diagnostics"]["places_dropped"])
