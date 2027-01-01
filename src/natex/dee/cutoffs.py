@@ -31,9 +31,10 @@ from natex.dee.vknn import (
 )
 from natex.estimate.local2sls import local_2sls
 from natex.rdd.evidence import Design
-from natex.rdd.roles import groupings, steady, units
+from natex.rdd.roles import determined, groupings, not_measured, numbers_rows, steady, units
 from natex.sweep.columns import ColumnTable
 from natex.sweep.local import pick_bandwidth
+from natex.validate.placebo import perfect_split
 from natex.words import format_number
 
 USABLE = ("credible", "design")  # what the search calls a cutoff without an objection
@@ -41,6 +42,7 @@ MOST_ROWS = 20_000  # the places use the 3,200 rows nearest to a cutoff
 MOST_GAPS = 0.1  # share of the rows that a further cutoff may cost
 MOST_ALIKE = 0.9  # correlation of two axes; from 0.97 on, the effects at both went wrong by 0.4
 FEWEST_GROUPS = 3  # places along a cutoff
+BESIDE = 30  # rows on each side of a cutoff that show whether a column changes with the rule
 STRAIGHT = 0.7  # part of the widest window without a visible bend that the places use
 MIN_PLACES = 3  # fewer cannot tell how the error of the plain comparison varies
 MIN_COMPARABLE = 1 / 3  # share of the rows with a counterpart, below which nothing is compared
@@ -74,7 +76,9 @@ class Pool:
     along: list[_Axis | None]  # what tells the places of every cutoff apart
     alike: list[str]  # columns in which treated and untreated rows are compared
     moved: list[str]  # columns that jump at a cutoff as well, so not among these
-    recorded: list[str]  # all columns but the treatment in any wording, the outcomes and ids
+    recorded: list[str]  # all columns but outcomes, ids, the treatment in any wording, and what
+    # follows from where a row lies, like the logarithm of a score
+    by_rule: dict[str, str]  # columns that only tell the side of a row -> the cutoff
     not_used: dict[str, str]  # further cutoffs, and why they are left out
     lost: float  # share of the rows with a gap in one of the forcing columns after the first
 
@@ -101,6 +105,27 @@ class Pool:
     def also(self) -> list[tuple[str, list[str]]]:
         """Every cutoff and the other columns, outcomes aside, that jump along it."""
         return [(_short(d), [c for c in self.recorded if c in changes(d)]) for d in self.designs]
+
+    def said_by_rule(self, outcome: str) -> str | None:
+        """A column like "eligible" is the rule itself, or a second thing that comes with it. No
+        table tells which, so the reader has to."""
+        if not self.by_rule:
+            return None
+        names, places = listed(list(self.by_rule)), set(self.by_rule.values())
+        one, where = len(self.by_rule) == 1, places.pop() if len(places) == 1 else "a cutoff"
+        return (f"{names} only tell{'s' * one} on which side of {where} a row lies, so nothing can "
+                f"be compared in {'it' if one else 'them'}. If {'it' if one else 'one of them'} is "
+                "more than the rule, such as another benefit from the same point on, that may be "
+                f"what moves {outcome}.")
+
+    def in_units(self, Z: np.ndarray) -> np.ndarray:
+        """Places in the forcing columns in the units of the table: amounts that were searched by
+        their logarithm as amounts."""
+        out = np.array(Z, dtype=float)
+        for c, d in zip(self.cutoffs, self.designs, strict=True):
+            if len(d.running) == 1 and d.boundary.running[0].transform == "log10":
+                out[:, c.across] = 10.0 ** Z[:, c.across]
+        return out
 
     def assumes(self, res: DEEResult) -> str | None:
         """What an average over all rows takes for granted when all places lie along one cutoff."""
@@ -245,12 +270,23 @@ def pool(
     axes = {_key(d): _axis(d) for d in cuts}
     first = axes[_key(cuts[0])]
 
-    # every column was tested at the cutoffs: what jumps there may be an effect of the treatment
-    moved = {name for d in cuts for name in changes(d)}
-    recorded = [c for c in dict.fromkeys((*(v for d in cuts for v in d.running), *others,
-                                          *frame.columns))
+    # what follows from the place of a row cannot tell whether the two sides are alike
+    running = [v for d in cuts for v in d.running]
+    recorded = [c for c in dict.fromkeys((*running, *others, *frame.columns))
                 if c not in {treatment, unit, *outcomes, *ignored}
+                and (c in running or not _names_rows(frame[c]))
                 and in_other_words(frame[c], frame[treatment], treatment) is None]
+    same = units(groupings(ColumnTable(len(frame), [], {}, []), frame.drop(columns=outcomes), t,
+                           unit), t, [a.values for a in axes.values()])
+    by_rule = {c: _short(d) for d in cuts for c in _by_rule(
+        d, frame[[c for c in recorded if c not in running]])}
+    some = slice(None, None, 1 + len(frame) // MOST_ROWS)  # enough to recognize a formula
+    recorded = [c for c in recorded if c in running or c not in by_rule and not any(
+        determined(d.boundary.position[some], _codes(frame[c].iloc[some]), d.boundary.cutoff,
+                   None if same is None else same[some],
+                   names=not pd.api.types.is_numeric_dtype(frame[c])) for d in cuts)]
+    # every column was tested at the cutoffs: what jumps there may be an effect of the treatment
+    moved = {name for d in cuts for name in changes(d)} - set(by_rule)
     controls = [c for c in recorded if c not in moved]
 
     # --- what tells the places along every cutoff apart --------------------------------
@@ -272,7 +308,10 @@ def pool(
     if rows.size > MOST_ROWS:
         rows = np.sort(rng.choice(rows, MOST_ROWS, replace=False))
 
-    columns = {a.name if a.name in controls and i >= len(axes) else f"position across {a.name}":
+    position = "position across"
+    while any(str(c).startswith(position) for c in frame.columns):  # a name that is still free
+        position += " "
+    columns = {a.name if a.name in controls and i >= len(axes) else f"{position} {a.name}":
                a.values for i, a in enumerate(space)}
     data = Dataset(frame.assign(**columns).iloc[rows], DatasetSpec(
         treatment=treatment, forcing=list(columns), covariates=controls))
@@ -287,12 +326,46 @@ def pool(
     owner[~np.array(mine)[owner, np.arange(rows.size)]] = -1
     unusable = data.excluded  # names, ids, free text
     return Pool(data, [a.name for a in space], cuts, cutoffs, owner, beside,
-                [c for c in controls if c not in unusable], sorted(moved), recorded, not_used,
-                float(1 - known.sum() / max(whole.sum(), 1)))
+                [c for c in controls if c not in unusable], sorted(moved), recorded, by_rule,
+                not_used, float(1 - known.sum() / max(whole.sum(), 1)))
 
 
 def numbers(frame: pd.DataFrame, name: str) -> np.ndarray:
     return pd.to_numeric(frame[name], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+
+
+def _codes(column: pd.Series) -> np.ndarray:
+    """A column in numbers, NaN for a gap; the numbers of names only tell them apart."""
+    if pd.api.types.is_numeric_dtype(column):
+        return column.to_numpy(dtype=float, na_value=np.nan)
+    codes = pd.factorize(column)[0].astype(float)
+    return np.where(codes < 0, np.nan, codes)
+
+
+def _names_rows(column: pd.Series) -> bool:
+    """Is it an id in numbers, or the number of the row?"""
+    if not pd.api.types.is_numeric_dtype(column):
+        return False
+    x = _codes(column)
+    return not_measured(str(column.name), x) is not None or numbers_rows(x)
+
+
+def _by_rule(d: Design, frame: pd.DataFrame) -> list[str]:
+    """The columns with one value just below the cutoff and another one just above, without any
+    exception, like "eligible" or a grade. Rows between which the cutoff may lie do not count:
+    where the treatment follows its rule with exceptions, the search finds it a few rows off."""
+    b, out = d.boundary, []
+    low, high = np.fmin(b.cutoff, b.interval[0]), np.fmax(b.cutoff, b.interval[1])
+    order = np.argsort(b.position, kind="stable")
+    order = order[np.isfinite(b.position[order])]
+    below, above = (order[side] for side in (b.position[order] < low, b.position[order] >= high))
+    for name in frame.columns:
+        y = _codes(frame[name])
+        near = np.r_[below[np.isfinite(y[below])][-BESIDE:], above[np.isfinite(y[above])][:BESIDE]]
+        split = perfect_split(b.position[near], y[near], b.cutoff)
+        if split is not None and split[2] < 0.001:
+            out.append(name)
+    return out
 
 
 def changes(d: Design) -> set[str]:

@@ -53,7 +53,7 @@ def _given(df, cutoffs=(0.2,), also=(), running=None, p_values=None, outcome="in
         outcomes=[SimpleNamespace(outcome=o, p_value=p, moved=p < 0.05)
                   for o, p in (p_values or {}).items()],
         boundary=SimpleNamespace(
-            position=np.where((x >= low) & (x < high), x, np.nan), cutoff=c,
+            position=np.where((x >= low) & (x < high), x, np.nan), cutoff=c, interval=(c, c),
             running=(Variable("score", "score", "numeric", x),)),
     ) for low, c, high in zip(
         (-np.inf, *cutoffs[:-1]), cutoffs, (*cutoffs[1:], np.inf), strict=True)]
@@ -222,6 +222,19 @@ def test_nobody_is_made_alike_in_something_that_the_grant_moves():
     assert ("Rows were not made alike in training, because that may be an effect of grant. If it is "
             "not, it may be what moves income.") in r.reason
     assert r.diagnostics["alike_in"] == ["score", "distance", "mood", "region"]
+
+
+def test_who_is_eligible_is_the_rule_and_no_effect_of_the_grant():
+    df = _table(np.random.default_rng(1))
+    df["eligible"] = np.where(df.score >= 0.2, "yes", "no")
+    df = typed_frame(df)[0]
+    r, _ = _run(df, _given(df, also=["eligible"]), treatment="grant", outcomes=["income"])
+    assert r.status == "design" and "Rows were not made alike" not in r.reason, r.reason
+    assert ("eligible only tells on which side of score = 0.2 a row lies, so nothing can be compared "
+            "in it. If it is more than the rule, such as another benefit from the same point on, that "
+            "may be what moves income.") in r.reason
+    assert r.diagnostics["alike_in"] == ["score", "distance", "mood"]
+    assert r.key_numbers["ci_low"] < 1.0 < r.key_numbers["ci_high"]
 
 
 def test_the_plain_comparison_uses_every_column_on_record():
@@ -419,7 +432,7 @@ def test_a_rule_in_two_columns_is_followed_along_its_whole_line():
     away = np.linalg.norm(df[["score", "distance"]] - point, axis=1)
     design.running, design.where = ["score", "distance"], "score + distance = 0.3"
     design.boundary = SimpleNamespace(
-        position=np.where(away <= np.sort(away)[500], across, np.nan), cutoff=0.0,
+        position=np.where(away <= np.sort(away)[500], across, np.nan), cutoff=0.0, interval=(0, 0),
         running=[Variable(c, c, "numeric", df[c].to_numpy()) for c in ("score", "distance")],
         normal=np.full(2, 0.5**0.5), center=point, scale=np.ones(2))
     r, _ = _run(df, given, treatment="grant", outcomes=["income"])
@@ -514,8 +527,9 @@ def _at(design, df, column, cutoff):
     """The same design for a cutoff in another column."""
     x = df[column].to_numpy(dtype=float)
     return SimpleNamespace(**{**vars(design), "running": [column], "where": f"{column} = {cutoff:g}",
-                              "boundary": SimpleNamespace(position=x, cutoff=cutoff, running=(
-                                  Variable(column, column, "numeric", x),))})
+                              "boundary": SimpleNamespace(
+                                  position=x, cutoff=cutoff, interval=(cutoff, cutoff),
+                                  running=(Variable(column, column, "numeric", x),))})
 
 
 def test_cutoffs_in_two_columns_are_used_together():

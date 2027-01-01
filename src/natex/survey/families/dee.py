@@ -137,7 +137,7 @@ def run_dee(
     key_numbers |= {"n_rows": data.n, "n_outcomes": len(outcomes)}
     diagnostics |= {"treatment": treatment, "cutoffs": [d.where for d in p.designs],
                     "not_used": p.not_used, "places_along": divided[0], "alike_in": p.alike,
-                    "left_out": p.moved}
+                    "left_out": p.moved, "only_tell_the_side": p.by_rule}
     share, why = p.comparable(fam_rng)
     key_numbers["share_comparable"] = share
     if why is not None:
@@ -206,6 +206,8 @@ def run_dee(
     if also := [c for c in p.moved if c not in outcomes]:
         reason += (f" Rows were not made alike in {listed(also)}, because that may be an "
                    f"effect of {treatment}. If it is not, it may be what moves {outcome}.")
+    if rule := p.said_by_rule(outcome):
+        reason += f" {rule}"
     return FamilyResult(
         family="dee", status="design", reason=with_codes(reason, intake.read_as),
         key_numbers=key_numbers, diagnostics=diagnostics)

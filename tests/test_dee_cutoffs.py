@@ -1,10 +1,14 @@
-"""What DEE says about each place and each cutoff, and whether they agree."""
+"""Which cutoffs, rows and columns DEE uses, and whether the effects it measures agree."""
+
+from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import stats
 
-from natex.dee.cutoffs import agreement
+from natex.dee.cutoffs import agreement, pool
+from natex.sweep.columns import Variable
 
 
 def test_agreement_is_the_chance_of_such_a_spread_around_one_effect():
@@ -14,3 +18,73 @@ def test_agreement_is_the_chance_of_such_a_spread_around_one_effect():
     assert agreement(apart) == pytest.approx(2 * stats.norm.sf(0.8 / np.sqrt(0.08)))
     assert np.isnan(agreement(apart[:1]))  # one effect has nothing to agree with
     assert np.isnan(agreement([*apart[:1], {"effect": np.nan, "se": np.nan}]))
+
+
+def table(n=2000):
+    """A grant is likelier from a score of 0.2 on."""
+    rng = np.random.default_rng(3)
+    score, distance, u = rng.normal(size=(3, n))
+    grant = (np.where(score >= 0.2, 1.2, -1.2) + u > 0).astype(int)
+    return pd.DataFrame({"score": score, "distance": distance, "grant": grant,
+                         "income": grant + u + rng.normal(size=n)})
+
+
+def pooled(frame, cutoff=0.2, interval=(0.2, 0.2), also=(), others=("score", "distance")):
+    """The pool of one cutoff in the score, as the search hands it over."""
+    x = frame["score"].to_numpy(dtype=float)
+    design = SimpleNamespace(
+        treatment="grant", running=["score"], where=f"score = {cutoff:g}", status="credible",
+        yes_no=True, also_changes=[{"column": c} for c in also], outcomes=[],
+        boundary=SimpleNamespace(position=x, cutoff=cutoff, interval=interval,
+                                 running=(Variable("score", "score", "numeric", x),)))
+    return pool(frame, [design], others=others, outcomes=["income"], rng=np.random.default_rng(0))
+
+
+def test_a_column_may_have_the_name_of_the_position():
+    """Both columns of the surfaces got this name, so one was lost: "index 1 is out of bounds"."""
+    frame = table().rename(columns={"distance": "position across score"})
+    p = pooled(frame, others=["score", "position across score"])
+    assert p.axes == ["score", "position across score"] and p.data.Z.shape[1] == 2
+    assert np.array_equal(p.data.Z, frame[p.axes].to_numpy())
+
+
+@pytest.mark.parametrize("found", [
+    {}, {"cutoff": 0.19, "interval": (0.17, 0.23)}, {"cutoff": 0.21, "interval": (0.18, 0.22)}])
+def test_what_only_states_the_rule_is_not_compared(found):
+    """Before: 8 of 8 places left out because "eligible jumps, too". The search finds the cutoff
+    of a rule with exceptions a few rows off."""
+    frame = table()
+    score = frame.score
+    frame["eligible"] = (score >= 0.2).astype(int)
+    frame["told"] = np.where(score >= 0.2, "accepted", "refused")
+    frame["grade"] = np.select([score >= 1, score >= 0.2, score >= -0.6], ["A", "B", "C"], "D")
+    frame["log score"] = np.log(score + 9).round(6)
+    frame["trait"] = 0.9 * score + 0.1 * np.random.default_rng(4).normal(size=len(score))
+    p = pooled(frame, also=["eligible", "told", "grade"], others=["score", "log score"], **found)
+    assert p.by_rule == {"eligible": p.where, "told": p.where, "grade": p.where}
+    assert p.recorded == ["score", "distance", "trait"] == p.alike and p.moved == []
+    assert p.also == [(p.where, [])]
+    assert p.along == [None]  # a logarithm of the score tells no places apart
+    assert p.said_by_rule("income") == (
+        f"eligible, told and grade only tell on which side of {p.where} a row lies, so nothing can "
+        "be compared in them. If one of them is more than the rule, such as another benefit from "
+        "the same point on, that may be what moves income.")
+    assert pooled(frame[["score", "distance", "trait", "grant", "income"]]).said_by_rule("y") is None
+
+
+def test_columns_that_only_name_the_rows_are_not_compared():
+    frame = table()
+    frame["person id"] = np.arange(10_000, 10_000 + len(frame))
+    frame["row"] = np.arange(1, len(frame) + 1)
+    assert pooled(frame).recorded == ["score", "distance"]
+
+
+def test_a_trait_of_a_person_does_not_follow_from_a_score_that_hardly_moves():
+    """Neighbours along the score are then rows of one person, and agree in everything."""
+    frame = table(600)
+    frame["sex"] = np.random.default_rng(5).integers(0, 2, 600)
+    frame = frame.loc[np.repeat(np.arange(600), 5)].reset_index(drop=True)
+    frame["person"] = np.repeat([f"p{i}" for i in range(600)], 5)
+    frame["score"] += np.random.default_rng(6).normal(size=3000) * 1e-4
+    p = pooled(frame)
+    assert "sex" in p.recorded and p.data.n == 600
