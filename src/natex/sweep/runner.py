@@ -1027,9 +1027,9 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
             if left and len(left) < len(e.members):
                 e.lead, e.members = min(left, key=lambda m: m.p_value), left
             drop = not left
-        if t.design in ("within", "its", "did", "policy", "dose"):
+        if t.design in ("within", "its", "did", *LAWS):
             mine = np.ones(table.n, dtype=bool) if t.group is None else _leavers(table, t)
-            for o in [o for o in kept if o.lead.design in ("within", "did", "policy", "dose")
+            for o in [o for o in kept if o.lead.design in ("within", "did", *LAWS)
                       and o.lead.running == t.running]:
                 known = {m.target for m in o.members}
                 if known.isdisjoint(m.target for m in e.members):
@@ -1045,11 +1045,16 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
 
                     def lives(m: Test) -> bool:
                         """Is the break still there without their rows? It is not gone where
-                        too little is left to tell, but it is where nobody else is left."""
+                        too little is left to tell, but it is where nobody else is left. Of two
+                        laws the less clear one is asked again by ``_second_laws`` then."""
+                        if m.target not in known:
+                            return True
                         alone = m.group is not None and not np.any(
                             (table[m.group].values == 0) & ~theirs)
-                        return m.target not in known or not alone and not _ask_at(table.blank(
-                            m.target, theirs), m, rng.spawn(1)[0], 99).p_value > 0.05
+                        p = float("nan") if alone else _ask_at(table.blank(
+                            m.target, theirs), m, rng.spawn(1)[0], 99).p_value
+                        both = m.design in LAWS and o.lead.design in LAWS
+                        return p <= 0.05 or np.isnan(p) and not alone and not both
 
                     left = e.members if not larger and e.lead.target in known and lives(
                         e.lead) else [m for m in e.members if lives(m)]
@@ -1084,16 +1089,16 @@ def _second_laws(table: ColumnTable, events: list[Event], kept: list[Event], rng
     them, and without them nobody is left to compare. So such a law is asked about once more, while
     the minimum wage of a state stays as it is. Every variable is judged by itself. A law that
     shows nothing then becomes a part of the other one."""
-    laws, back = ("policy", "dose"), []
+    back = []
     for o in kept:  # which laws are a part of another one is settled here
-        if o.lead.design in laws:
-            o.parts = [t for t in o.parts if t.design not in laws]
+        if o.lead.design in LAWS:
+            o.parts = [t for t in o.parts if t.design not in LAWS]
     for e in sorted(events, key=lambda e: e.lead.p_value):
-        if e.lead.design not in laws or any(e is o for o in kept):
+        if e.lead.design not in LAWS or any(e is o for o in kept):
             continue
         told = [(o, {m.target for m in o.members}) for o in (*kept, *back)
-                if o.lead.design in ("did", *laws) and o.lead.running == e.lead.running]
-        if not any(o.lead.design in laws and known & {m.target for m in e.members}
+                if o.lead.design in ("did", *LAWS) and o.lead.running == e.lead.running]
+        if not any(o.lead.design in LAWS and known & {m.target for m in e.members}
                    for o, known in told):
             continue
 
@@ -1101,7 +1106,7 @@ def _second_laws(table: ColumnTable, events: list[Event], kept: list[Event], rng
             """Without which group that moved, or while which other law stays, is it gone?"""
             for o in [o for o, known in told if m.target in known]:
                 rest = table.while_it_stays(o.lead.group, m.unit, m.running) if (
-                    o.lead.design in laws) else table.blank(m.target, _leavers(table, o.lead))
+                    o.lead.design in LAWS) else table.blank(m.target, _leavers(table, o.lead))
                 if not _ask_at(rest, m, rng.spawn(1)[0], 99).p_value <= 0.05:
                     return o
             return None
@@ -1132,7 +1137,7 @@ def _other_laws(table: ColumnTable, lead: Test, laws: list[Test]) -> list[str]:
     def words(t: Test) -> str:
         what = f"{t.group} changes" if t.design == "dose" else " ".join(
             policy_words(table[t.group]))
-        if lead.design not in ("policy", "dose"):
+        if lead.design not in LAWS:
             return f"{what} there"
         alone = moves(table.while_it_stays(lead.group, t.unit, t.running), t)
         return f"{what} as well, and these data cannot tell the two apart" if (
@@ -1431,7 +1436,7 @@ def sweep(
                                  if j.design != "corner"], rng, replicas, workers),
                     lambda t: "natural", level) if natural else []
     searched = _with_q(_run(table, jobs, rng, replicas, workers),
-                       lambda t: t.design if t.design in ("policy", "dose", "trial", "corner") else
+                       lambda t: t.design if t.design in (*LAWS, "trial", "corner") else
                        "search" if t.design != "feast" else f"feast, {t.target in table}", level)
     searched = back_after_all(searched)
     if fdr >= 1:  # every answer is wanted, also why there is none
@@ -1790,7 +1795,7 @@ def _nobody_knows(table: ColumnTable, t: Test) -> str | None:
 def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:
     """The break of ``t``, looked for in the notes, links and sources at the same place."""
     design = {"arrivals": "its", "density": "rd"}.get(t.design, t.design)
-    if design not in ("its", *ALONG, "did", "exposure", "policy", "dose", "waves") or t.kind == "pile":
+    if design not in ("its", *ALONG, "did", "exposure", *LAWS, "waves") or t.kind == "pile":
         return []
     group = None if t.group is None else table[t.group].source
     rows = table.within(t.group) if design == "within" else table
@@ -2107,8 +2112,8 @@ def _listed(table: ColumnTable, target: str) -> str:
 
 def _also(table: ColumnTable, e: Event, lead: Finding, rest: list[Finding],
           switch: Finding | None) -> list[str]:
-    laws = [t for t in e.parts if t.design in ("policy", "dose")]
-    e = replace(e, parts=[t for t in e.parts if t.design not in ("policy", "dose")])
+    laws = [t for t in e.parts if t.design in LAWS]
+    e = replace(e, parts=[t for t in e.parts if t.design not in LAWS])
     out = [f.headline for f in rest]
     if e.calendars:
         out.append("the same along " + " and ".join(dict.fromkeys(e.calendars)))
