@@ -324,11 +324,11 @@ A worked application is the [Epoch kinks case study](docs/case_studies/epoch-kin
 
 ### DEE, IV and synthetic control
 
-Debias an observational CATE estimator with the discovered discontinuities
-([docs/method_cards/dee.md](docs/method_cards/dee.md)):
+Correct the plain comparison of treated and untreated rows by what happens at the cutoffs of the
+treatment ([docs/method_cards/dee.md](docs/method_cards/dee.md)):
 
 ```bash
-uv run natex debias data.csv --treatment T --outcome y --m-prime 25 --out out/
+uv run natex debias data.csv --treatment T --outcome y --out out/
 ```
 
 Belloni-style instrument search with an honest discovery/estimation split and

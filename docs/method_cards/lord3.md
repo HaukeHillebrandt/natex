@@ -45,9 +45,10 @@ the others are listed, so a bad design never hides a good one.
 | fixed before the treatment | role `covariate` | none, so nothing can reject a design for this reason |
 
 Not searched, and listed with the reason under `searched.excluded`: declared outcomes; rounded
-or rescaled copies of another running variable; and, unless declared as running variable,
-ids and calendar time (everything before a date is compared with everything after it, which is
-the interrupted time series of `natex sweep`).
+or rescaled copies of another running variable (two traits that go together only because every
+person has several rows are none); and, unless declared as running variable, ids and calendar
+time (everything before a date is compared with everything after it, which is the interrupted
+time series of `natex sweep`).
 
 A column that counts 1, 2, 3 ... from the first row to the last may be a rank, or the number of
 the row in a file that was sorted by treatment. It is searched, but a cutoff along it is
@@ -109,7 +110,9 @@ result of it: both are `inconclusive` until one is declared as running variable.
 
 **What counts as one observation.** Ten rows of a firm with one treatment are one firm, not
 ten rows, and a row that was copied is still one row. The unit is the declared one, else the
-column of names or codes that the treatment follows. Clinics that merely differ in how often
+column of names or codes that the treatment follows, in any order of the rows. In a file without
+such a column, neighbouring rows with the same treatment and nearly the same position stand in
+for the unit, unless the file is merely sorted. Clinics that merely differ in how often
 they treat are respected to the degree to which their patients are alike, wherever a
 neighbourhood would hold a few clinics only; so are larger units around smaller ones, like
 the villages of households. When no column names the units, rows with the same value of the
@@ -268,21 +271,22 @@ minute.
 
 `lord3_scan` with `randomization_test`, `local_2sls` and `wald_estimate` is the method as
 published, with the corrections below. It serves the replications in `tests/backtests/`,
-DEE, and `natex discover --design lord3` (with `--degree`, `--coarse`, `--n-coarse`). It
-uses one neighbourhood size k and one global model of the treatment. Therefore more rows do
-not show smaller jumps, and a wavy background can pass for a cutoff. The logistic background
-is shrunk (ridge penalty): without that it would follow a rule without exceptions exactly, so
-that every drawn table would be a copy of the data. The price is a gap that can look like a
-cutoff when selection is steep.
+the scan route of `natex debias`, and `natex discover --design lord3` (with `--degree`,
+`--coarse`, `--n-coarse`). It uses one neighbourhood size k and one global model of the
+treatment. Therefore more rows do not show smaller jumps, and a wavy background can pass
+for a cutoff. The logistic background is shrunk (ridge penalty): without that it would
+follow a rule without exceptions exactly, so that every drawn table would be a copy of the
+data. The price is a gap that can look like a cutoff when selection is steep.
 
 The scan cuts between rows. Where many rows share a value of the running variable (age in
-years, exam marks) there is little to cut, and the cutoff stays hidden. This command and
-`natex debias` therefore move equal values apart at random, by less than half a step, so that
-14 stays below 15. In Python, call `Dataset.spread_ties` once before `lord3_scan` and give its
-copy to every step. A column with fewer than ten different values stays as it is: its few steps
-make a smooth rise look like a jump (7 of 40 tables with six values, 1 of 40 with ten). Places
-are reported by the recorded value. Where one side of a place has a single recorded value, 2SLS
-stays empty and says why: no slope was recorded there.
+years, exam marks) there is little to cut, and the cutoff stays hidden. This command and the
+scan route of `natex debias` therefore move equal values apart at random, by less than half
+a step, so that 14 stays below 15. In Python, call `Dataset.spread_ties` once before
+`lord3_scan` and give its copy to every step. A column with fewer than ten different values
+stays as it is: its few steps make a smooth rise look like a jump (7 of 40 tables with six
+values, 1 of 40 with ten). Places are reported by the recorded value. Where one side of a
+place has a single recorded value, 2SLS stays empty and says why: no slope was recorded
+there.
 
 ### Corrected math (audit items in parentheses)
 

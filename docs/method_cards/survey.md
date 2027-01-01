@@ -86,8 +86,8 @@ one and the same test gives the same result with and without an analyst. But wha
 differ, and with it the correction for the number of tests. `--context` reaches an analyst
 only; with the default backend nobody reads it, and the page says so.
 
-DEE runs after a `credible` or `design` verdict of rdd, along the running variables of the best
-place. Without one it is `skipped`.
+DEE runs after a `credible` or `design` verdict of rdd, along every clear cutoff of the best
+place's treatment. Without one it is `skipped`.
 
 ## Coverage
 

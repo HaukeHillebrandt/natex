@@ -19,16 +19,19 @@ between the two answers is the error of the plain comparison at that place. With
 places DEE draws a smooth surface through the errors and subtracts it from the comparison
 everywhere else.
 
-1. **Places** where treatment jumps. The survey takes the cutoff of its discontinuity result and
-   cuts the rows around it into groups along a second column: the score of 50 among the young, the
-   middle-aged, the old. `natex debias` knows no cutoff; it finds places with the LoRD3 scan and
-   makes them disjoint (Voronoi–KNN, Algorithm 1). Neither reads `y`.
+1. **Places** where treatment jumps. The survey takes every clear cutoff of its discontinuity
+   result, `natex debias` those of the same search, and both cut the rows around each of them into
+   groups along a second column: the score of 50 among the young, the middle-aged, the old. With one
+   of the options `--k`, `--degree`, `--m-prime`, `--q-null`, `--k-prime` or `--t-side` the command
+   finds its places with the LoRD3 scan of the paper instead and makes them disjoint (Voronoi–KNN,
+   Algorithm 1). Neither reads `y`.
 2. **Measure** the effect at each place from the jumps: `tau_hat_u` by frozen-side 2SLS, HC1.
 3. **Compare** with what a learner reads off rows that are alike in the other columns, fitted
    without the rows of the place: `bias_u = cate_obs_u − tau_hat_u`.
 4. **Carry over**: one Gaussian-process surface through the errors ("debias": the comparison minus
    its error) and one through the effects themselves ("direct"), mixed by how well each predicts
-   places it has not seen.
+   places it has not seen. At a cutoff the error may jump, because other people are treated on its
+   two sides; every row is then corrected by the error of its own side.
 
 In `natex survey` this is a check of a discontinuity result, not evidence of its own: it uses the
 same jumps.
@@ -37,12 +40,21 @@ same jumps.
 
 ```
 natex survey                                    natex debias
-  the designs of the discontinuity family         honest_experiments: one half of the rows
-  one row per person                                finds, the other measures, both ways
-  places_along: up to 8 groups along a              lord3_scan (at most 1,000 centers per half)
-      second column, around every cutoff            --m-prime best scores, or select_m_prime
-  strong_experiments: treatment clearly             voronoi_knn_repair (k′-NN ∩ Voronoi cell)
-      jumps (t² ≥ 10)                             balance_filter: no covariate jumps (Holm)
+  the designs of the discontinuity family         the designs of natex discover
+      └──────────────────────┬──────────────────────────┘
+  pool: every clear cutoff of the treatment; each row serves the nearest; one row per person
+  places_along: up to 8 groups along a second column, around every cutoff
+  strong_experiments: treatment clearly jumps (t² ≥ 10)
+      │                                           check_places: neither the number of rows nor
+      │                                             any other column jumps there (Holm), nor
+      │                                             along the whole cutoff
+      │                                           with --m-prime, --q-null, ...: instead one row
+      │                                             per person and the places of
+      │                                             honest_experiments (lord3_scan, select_m_prime,
+      │                                             voronoi_knn_repair); check_places counts all
+      │                                             rows along the column in which the treatment
+      │                                             changes, and tests the places that passed once
+      │                                             more together
       └──────────────────────┬──────────────────────────┘   up to here y at most sets the width
                              ▼
 experiment_effects: frozen-side 2SLS, HC1 ──► tau_hat_u, SE_u
@@ -71,10 +83,26 @@ the 50 nearest rows along five columns lie far apart. The discontinuity family h
 already, with all rows. A cutoff is one number on which all rows agree, so the rows at a place
 along it were not picked for a lucky jump, and halves are not needed.
 
-* **Which cutoffs.** That of the best design, and every other usable one of the same treatment
-  along the same running variable. A rule in several columns (score + need of at least 100) is
-  found around one point of its line; here it is followed along the whole line, because the
-  treatment has to jump anew at every place.
+* **Which cutoffs.** Those of all usable designs of the same treatment, whatever column they lie in.
+  A row measures at the cutoff to which it is nearest (in standard deviations), so no row counts
+  twice. A cutoff in the score shows the effect at one score only; a cutoff in the age crosses all
+  scores and shows it at the others. In 40 tables of 6,000 rows with an effect that rises along the
+  column of the best cutoff (average 0.93), that cutoff alone gave 1.47 and was right in 12 of 38
+  tables; together with a cutoff in a second column the answer was 1.05, and right in 36 of 38. A
+  rule in several columns (score + need of at least 100) is found around one point of its line; here
+  it is followed along the whole line, because the treatment has to jump anew at every place. A line
+  that runs across one of its columns alone is a cutoff in that column, pooled with the others
+  there: two cutoffs in a column hide each other, and the search then sees one of them only beside a
+  second column.
+* **Which not.** The page names every usable cutoff that is left out, and why: its column itself
+  changes at another cutoff, or the other way round; its column goes along with that of another one
+  (correlation above 0.9); more than a tenth of the rows do not report it; rows with the same value
+  are one observation there, like the pupils of a school at a cutoff in the size of the school; or
+  it is only just clear (p above 0.001 after the correction) and no clear one lies in its column (if
+  none is clear, the best is used). The search lets one in twenty of the places it names be chance,
+  and at such a place the effect looks like the plain comparison. Of 22 tables with ten columns 2
+  had one; without it their answers go from 1.38 (0.51 to 2.25) and 1.08 (0.31 to 1.85) to 1.07
+  (0.82 to 1.32) and 0.83 (0.55 to 1.10), where the truth is 1.
 * **Which second column.** Of the running variables that the treatment leaves alone, the one that
   tells most about who is treated beyond the score. There the plain comparison may go wrong in
   different ways, which is what the places are to show. Rows with a gap in it are lost. A column
@@ -91,14 +119,28 @@ along it were not picked for a lucky jump, and halves are not needed.
 * **One row per person.** Five visits of a patient whose treatment never changes are one
   observation. Otherwise the comparison "without the rows of the place" has seen the same people,
   and the interval contained the truth in 40% of tables. People are recognised by the declared unit,
-  by a finely measured score that repeats to the last digit, or by an id. Scores of which most lie
-  one step apart (points, months of birth, incomes in round sums) repeat among strangers, who stay
-  different people.
+  by a finely measured score that repeats to the last digit, or by an id, in whatever order the rows
+  are listed. Scores of which most lie one step apart (points, months of birth, incomes in round
+  sums and their logarithms) repeat among strangers, who stay different people. The page and the
+  command say how many rows are left. The scan route of `natex debias` keeps one row per person,
+  too.
 * **In what rows are alike.** In every column on record, not only the running variables, so that
   the plain comparison is as good as the table allows. Left out, and named in the reason, are the
-  columns that jump at the cutoff as well: they may be effects of the treatment. The discontinuity
-  family has tested every column there with all rows, and refutes the design when something jumps
-  that was declared as settled before; DEE then does not run.
+  columns that jump at the cutoff as well: they may be effects of the treatment. If one is not, it
+  may be what moves the outcome, and the page says that, too. Left out as well is a column that only
+  tells on which side of the cutoff a row lies, like "eligible": nothing can be compared in it, and
+  the page names it, because it may stand for a second benefit from the same point on. Names, ids
+  and whatever is computed from the running variable are left out silently. The discontinuity family
+  has tested every column there with all rows, and refutes the design when something jumps that was
+  declared as settled before; DEE then does not run. `natex debias` is stricter: it uses no cutoff
+  along which another column jumps, until `--covariates` leaves that column out.
+* **Do separate cutoffs agree?** The page and the command list the effect at every place and at
+  every cutoff, and test whether they differ by more than chance (Cochran's Q). With a single effect
+  the test between cutoffs called them different in 5 of 122 tables. A difference means that the
+  effect depends on where a row lies, or that something else changes at one of the cutoffs. The test
+  is weak: cutoffs whose effects differ by 0.6 were told apart in 10 of 28 tables. With a single
+  cutoff its places are compared: they were called different in 37 of 691 tables with one effect,
+  and in 44 of 48 where the effect rises by half per standard deviation of the second column.
 
 ## Halves, for places that a scan has found
 
@@ -137,7 +179,23 @@ was 32,768 points for five columns, and their covariance matrix 8.6 GB. Only var
 `HeteroskedasticGP.average` gives the variance of an average without storing the matrix.
 
 What the interval leaves out: the error of the learner itself, and whether the correction holds far
-from the places. The latter is an assumption no table can test.
+from the places. Only a second cutoff in another column can test the latter. When all places lie
+along one cutoff, nothing shows whether the effect, or the error of the plain comparison, depends on
+the running variable itself, and the page and the command say so. With a cutoff one standard
+deviation off the middle, the interval was right in 23 of 30 tables when the effect rises by 0.6 per
+standard deviation, and in 14 of 24 when the confounding grows by half of its size per standard
+deviation.
+
+**The error may jump at the cutoff.** Below it only those are treated who break the rule, above it
+only those are untreated who break it, so the plain comparison may be wrong by different amounts on
+the two sides. A smooth surface of errors cannot follow that. The learner is therefore told on which
+side a row lies, the surface goes through the middle between the two errors, and every row is
+corrected by the error of its own side. In 30 tables each, of 12,000 rows and with a true effect of
+1, this turned 1.27 (right in 22) into 1.01 (right in all) and 0.89 (right in 24) into 1.04 (right
+in all); in 30 other tables each the intervals were right in 25 of 29 and 28 of 28. The page names
+both errors where a regression shows that they clearly differ (in all 127 such tables, and in 6 of
+835 others), and none for a side on which nobody, or everybody, is treated. A scan of the paper
+knows no whole cutoff, so there both sides still share one error, and the command says so.
 
 **Whose effect.** A jump shows the effect for those who follow the rule. The paper assumes that it
 is the same for everybody alike in the columns (its Assumption 4). Where half decline and those
@@ -158,42 +216,74 @@ searches nothing itself. Every outcome is answered, with intervals that hold for
 together; with more than 10, those that move most clearly at the cutoff. Tables beyond 20,000 rows
 are sampled. The computation needs numpy only, and 1 to 2 seconds for an outcome.
 
-**Measured rates.** 60 tables each, 2,000 rows unless said. Treatment starts at a cutoff in one of
-two columns; 7% on either side break the rule, and an unrecorded trait drives both this and the
-outcome, so that the plain difference is 2.7 where the effect is 1, and 1.7 where it is 0. "Before"
-is the number the survey reported originally: the debiasing model alone, whatever its weight.
+**Measured rates.** Up to 90 tables each, 2,000 rows unless said. Treatment starts at a cutoff in
+one of two columns; 7% on either side break the rule, and an unrecorded trait drives both this and
+the outcome, so that the plain difference is 2.7 where the effect is 1, and 1.7 where it is 0.
+"Before" is the number the survey reported originally: the debiasing model alone, whatever its
+weight. Of the 16 tables with an effect of 1 that got no answer now, 8 lost the cutoff because the
+number of rows jumps there by chance, and 8 the second column because that jumps there by chance; in
+all 1,071 sound tables that were measured, these two tests cost 4% and 5% of the answers.
 
 | table | answered | average answer | intervals that contain the truth |
 |-------|---------:|---------------:|---------------------------------:|
 | effect 1, before (20 tables) | 1.00 | 1.89 | 0.00 |
 | effect 0, before (12 tables) | 1.00 | 1.00 | 0.00 |
-| effect 1 | 1.00 | 1.05 | 0.97 |
-| effect 0 | 0.97 | 0.02 | 1.00 |
-| effect 0, 1,000 rows | 0.95 | 0.08 | 1.00 |
-| the share treated jumps by 0.61 instead of 0.86, 3,000 rows | 1.00 | 1.02 | 0.98 |
-| … by 0.47 | 0.92 | 1.04 | 1.00 |
-| ten columns | 0.97 | 1.02 | 0.98 |
-| five rows per person, 1,200 people | 0.97 | 1.00 | 1.00 |
-| whole-number score | 1.00 | 0.99 | 0.98 |
-| three cutoffs in the score | 1.00 | 1.06 | 0.97 |
-| the rule holds in one half of the table only | 0.82 | 1.04 | 0.98 |
-| the outcome bends along the score (exponential, square, cube, wave; 40 tables each) | 0.95–0.97 | 0.98–1.13 | 0.95–1.00 |
-| the effect differs along the second column | 0.98 | 1.05 | 0.98 |
-| the confounding differs along the second column | 0.98 | 1.03 | 1.00 |
-| a rule in two columns (score + distance; 40 tables) | 1.00 | 0.97 | 1.00 |
-| no cutoff, five rows per person, 1,200 people | 0.00 | | |
+| effect 1 | 74 of 90 | 1.03 | 71 of 74 |
+| effect 0 | 72 of 88 | 0.02 | 69 of 72 |
+| effect 0, 1,000 rows | 50 of 60 | 0.02 | 49 of 50 |
+| the share treated jumps by 0.61 instead of 0.86, 3,000 rows | 14 of 14 | 1.00 | 14 of 14 |
+| … by 0.47 | 36 of 41 | 1.03 | 36 of 36 |
+| ten columns | 22 of 22 | 1.00 | 22 of 22 |
+| five rows per person, 1,200 people | 31 of 33 | 0.97 | 31 of 31 |
+| points from 0 to 100 and ages in whole years, some missing, and a town, 3,000 rows | 88 of 90 | 1.01 | 86 of 88 |
+| three cutoffs in the score, 3,000 rows | 53 of 55 | 1.02 | 49 of 53 |
+| the rule holds in one half of the table only | 15 of 27 | 1.06 | 15 of 15 |
+| the outcome swings along the score and bends along the distance, 4,000 rows | 83 of 90 | 1.03 | 82 of 83 |
+| the effect differs along the second column | 48 of 60 | 1.03 | 47 of 48 |
+| the confounding differs along the second column | 47 of 60 | 1.02 | 45 of 47 |
+| a rule in two columns (score + distance) | 26 of 27 | 1.00 | 26 of 26 |
+| no cutoff, five rows per person, 1,200 people | 0 of 60 | | |
+| cutoffs in two columns, 6,000 rows; the effect rises along the first column (0.93 on average) | 68 of 70 | 1.03 | 65 of 68 |
+| a rule in two columns and a cutoff in a third, 6,000 rows | 53 of 54 | 1.05 | 50 of 53 |
+| the plain comparison is wrong by 3.1 just below the cutoff and right just above it, 12,000 rows | 69 of 70 | 1.04 | 65 of 69 |
+| the same, and the cutoff lies below the middle of the score | 58 of 60 | 1.01 | 58 of 58 |
 
 **When it stays silent.** One cutoff in one column is one place, so a table with a single running
 variable needs three cutoffs. A second column that by chance jumps at the cutoff as well (5% of
 them) cannot be used either. And three places have to be clear: a jump of 0.86 in the share treated
 is from about 600 rows on (93% of tables), one of 0.25 to 0.4 not even with 1,500.
 
-`natex debias` runs with a fixed number of candidates per half (`--m-prime`) unless `--q-null` is
-given. It leaves out places where a covariate jumps too, keeps those with a weak jump of the
-treatment, counts the clear ones, and warns below three. Its scan cuts between rows, so equal
-values of a running variable, like the age in years, are first moved apart by less than half a
-step (`Dataset.spread_ties`; see the LoRD3 card). Without that a table of whole numbers had no
-place at all.
+**`natex debias`** takes its places from the calibrated search of `natex discover`. The scan of the
+paper with a fixed number of candidates, its only route before, took steep smooth rises for jumps
+and answered all of 66 tables without any cutoff. At every place the command tests whether the
+number of rows jumps and whether another column jumps, leaves out the places that fail, counts them
+and those that could not be tested, and gives a reason instead of an answer when fewer than three
+are left. A column is compared only as far from the cutoff as it follows straight lines, because one
+that bends seems to jump otherwise. A cutoff counts for nothing when most of its places fail, or
+when another column jumps along the whole of it: a small jump is missed at single places. If that
+column is a result of the treatment, `--covariates` leaves it out.
+
+In tables of 3,000 rows with an effect of 1 and a plain comparison of 3.5 to 3.8 it answered 28 of
+36 tables when the share treated jumps by 0.47 (right in all), 35 of 40 at 0.61 (right in all) and
+38 of 40 at 0.77 (right in all). It answered none of 120 smooth tables, none of 80 in which 40% or
+80% of the rows just below the cutoff had moved above it, none of 40 in which another trait jumps by
+1.5 standard deviations, 3 of 40 at half a standard deviation, and 16 of 40 at 0.3: so small a jump
+is often missed, and the answer was then 0.3 too high.
+
+Any option of the scan (`--k`, `--degree`, `--m-prime`, `--q-null`, `--k-prime`, `--t-side`) takes
+the places from the scan instead: one half of the rows finds them for the other (50 rows, degree 1,
+19 replicas; the paper takes 200 rows and degree 4). It answered none of 40 smooth tables either
+(`--m-prime 25`). It follows borders with bends and corners, but it is weaker. Its places hold few
+rows, so luck in who is treated is a good part of the jump that is measured, and draws the answer
+towards the plain comparison: in 45 sound tables with a jump of 0.77 and `--m-prime 25` it answered
+39, 0.35 too high where the plain comparison was 2.8 too high, and the interval was right in 37.
+Small places also miss other columns that jump, so those that passed are tested once more together.
+And they miss a jump in the number of rows, so all rows of the table are counted along the column in
+which the treatment of the place changes. Without that the scan route answered 26 of 45 tables in
+which 80% of the rows just below the cutoff had moved above it, 1.5 too high, and now none. A rule
+in two columns at once is not counted along one of them; there the command says that it could not
+tell. The scan cuts between rows, so equal values of a running variable, like the age in years, are
+first moved apart by less than half a step (`Dataset.spread_ties`; see the LoRD3 card).
 
 ## Corrected Algorithm 1 (Voronoi–KNN repair)
 
@@ -232,14 +322,14 @@ CATE; a flipped convention fails loudly.
 
 ## Audit corrections implemented
 
-### Item 7 — Theorem 1 / Lemmas 1–2 (identification-error bound)
+### Item 7 — Theorem 1 / Lemmas 1–2 (why the neighbours of a left-out place are left out, too)
 
-The printed Lemma 1 misses cross terms and Lemma 2's step `Z₁ ≤ E[q]` is false. The repaired
-route (sphere geometry) gives `E[q²] ≤ 2ρ²`, so the implication carries a **√2 factor** and
-holds only along **fixed-shape scaling** of the experiment. natex therefore **never computes
-the paper's printed bound**: `experiment_radius` reports each experiment's Z_std radius ρ as a
-diagnostic (`DEEResult.diagnostics["radii"]`), and any bound a user forms from it must carry
-the √2 factor and the fixed-shape caveat.
+Theorem 1 explains why the neighbours of a left-out place must be left out too when the two surfaces
+are compared. One step of Lemma 2 (`Z₁ ≤ E[q]`) is false but can be repaired (`E[q²] ≤ 2ρ²`), and
+the best buffer is √2 times the printed one. Lemma 1 is exact for evenly spread places. The theorem
+says nothing about the error of an effect; the radii that natex reports
+(`DEEResult.diagnostics["radii"]`) only describe how large the places are. natex uses the median
+distance between neighbouring places as the buffer, not the formula.
 
 ### Item 8 — mixture posterior
 
@@ -279,9 +369,10 @@ the two stages and contaminates the bias observations. Repairs:
 ### Item 10 — first-stage relevance after repair
 
 Every experiment carries `first_stage_t` / `weak_instrument` diagnostics. `dee_debias` **keeps**
-weak experiments, whose large SE² downweights them in the heteroskedastic GP. The survey leaves
-them out beforehand (`strong_experiments`): in the old survey runs 52 to 58% of the experiments were
-weak in the harder simulated tables, and together they pulled the answer to the plain comparison.
+weak experiments, whose large SE² downweights them in the heteroskedastic GP. The survey and
+`natex debias` leave them out beforehand (`strong_experiments`): in the old survey runs 52 to 58% of
+the experiments were weak in the harder simulated tables, and together they pulled the answer to the
+plain comparison.
 
 ## Model weighting: buffered stacking replaces softmax-PLP
 
@@ -310,8 +401,16 @@ was near zero.
 - **Features = Z_std**: the scan, the VKNN geometry, the GP inputs and, with a `query`, the
   observational estimator (causal-forest features included) live in the space of the standardized
   forcing columns; query points arrive in raw forcing units and are standardized once via
-  `Dataset.standardize` (bitwise consistent with `Z_std`). Without a `query`, as in the survey, the
-  estimator learns from all covariates (`Dataset.X`).
+  `Dataset.standardize` (bitwise consistent with `Z_std`). Without a `query`, as for the average
+  effect in the survey and in `natex debias`, the estimator learns from all covariates
+  (`Dataset.X`).
+* **Columns of the effect map.** Both surfaces depend on all forcing columns, in the survey and by
+  default in `natex debias` on the columns of the cutoffs and those that tell the places apart. The
+  paper maps roads by longitude and latitude only and assumes that the effect does not depend on the
+  population that decided about them (Assumption 5). `natex debias --map COLUMNS`
+  (`dee_debias(over=...)`) does the same for the effect and for the error of the plain comparison,
+  and prints the assumption. Where it holds, the interval is narrower (by 12% in 30 tables); where
+  it is wrong, the average is off and nothing in the table shows it.
 - Aggregation across experiments assumes **disjointness by construction** (VKNN). The audit's
   alternative — influence-function-based aggregation that tolerates overlap — was considered
   and **deferred**: disjointness is the simple default and the repair already enforces it.
@@ -376,9 +475,13 @@ as known, so its intervals are too narrow in the way described under "The interv
 7. **Weighted-BLOOCV mixture weights**: the paper's weighted-BLOOCV scoring drops the mixture
    weights from the predictive density; natex's stacking objective scores the full two-model
    mixture density directly.
-8. **Places**: the paper finds and measures places in the same rows. `natex debias` uses halves,
-   and the survey places along a cutoff that is known (see above). The benchmark replicates the
-   paper and keeps its procedure.
+8. **Places**: the paper finds and measures places in the same rows. The survey and `natex debias`
+   use places along cutoffs that the calibrated search has found with all rows; the scan route of
+   `natex debias` uses halves (see above). The paper tests every neighbourhood for a jump in the
+   covariates before it measures; natex tests the whole cutoff, and the command every place as well.
+   Places of a scan belong to no cutoff, so those that passed are taken together instead, and the
+   rows are counted along one column of the whole table. The benchmark replicates the paper and
+   keeps its procedure.
 9. **One number for the table**: the paper reports surfaces; natex adds the average over the
    observed rows with a counterpart, because a reader wants to know whether the plain comparison
    can be trusted, and a surface from six places does not say more than that.

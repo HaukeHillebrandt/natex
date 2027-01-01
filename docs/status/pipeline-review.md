@@ -81,7 +81,7 @@ and one does not, and 15 things had been missed. What mattered most, and what be
 | The treatment can be a number: a dose, a price | yes or no | `dose` for amounts that units change in steps, `exposure` for amounts that were there before |
 | Every column may explain the treatment before the search begins | the running variables only | `natex discover` also takes out what the columns say that were declared as fixed before the treatment |
 | All columns and rows are searched together | pairs of the first four columns, 5,000 rows | all pairs of up to ten columns, and up to 100,000 rows if few such searches are needed. What is left out is named |
-| DEE uses all places where the treatment jumps to correct the comparison of everybody | the cutoffs along one column, and one smooth correction | all usable cutoffs, and each side of a cutoff is corrected by its own error. In 20 tables with two cutoffs the interval held the truth in 15 of 19 answers instead of 7 |
+| DEE uses all places where the treatment jumps to correct the comparison of everybody | the cutoffs along one column, and one smooth correction | all usable cutoffs, and each side of a cutoff is corrected by its own error. In 40 tables with cutoffs in two columns the interval held the truth in 36 of 38 answers, with the best cutoff alone in 12 |
 
 ## The same tables, before and after
 

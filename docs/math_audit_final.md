@@ -56,7 +56,12 @@ in its §1 table (which softens ~14 items without overturning them — read both
 7. **DEE Theorem 1 / Lemmas 1–2**: finite-N variance formula missing cross terms (Lemma 1);
    Z₁ ≤ E[q] step false (Lemma 2) — repairable via sphere geometry E[q²] ≤ 2ρ² (Codex's cleaner
    route, no extra assumption); implication 3 needs the √2 factor and holds only along
-   fixed-shape scaling. Also Var-difference sign inconsistency (Codex #32).
+   fixed-shape scaling. Also Var-difference sign inconsistency (Codex #32). The theorem compares
+   how well the two surfaces are told apart when one place is predicted from places at distance ρ;
+   it is the reason for the buffer in cross-validation. It does not bound the error of an effect,
+   and the radius of an experiment is not its ρ. The best buffer is √2 times the printed one
+   (checked: 1.4142 in three cases); Lemma 1 is exact when the rows of the kernel matrix have equal
+   sums, as for evenly spread places.
 8. **DEE mixture intervals** (Codex new #28, high impact): rural-roads code draws an independent
    model indicator per prediction point instead of one per posterior draw, destroying
    between-model covariance — aggregate CIs can be far too narrow. natex: draw the model label
