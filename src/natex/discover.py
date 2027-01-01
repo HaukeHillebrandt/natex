@@ -240,7 +240,9 @@ class DiscoverReport:
                 out += ["| outcome | below | above | jump | 95% interval | corrected p |",
                         "|---|---|---|---|---|---|"]
                 out += [f"| {o.outcome} | {o.below:.3g} | {o.above:.3g} | {o.estimate:.3g} | "
-                        f"{o.low:.3g} to {o.high:.3g} | {o.p_corrected:.2g} |"
+                        f"{o.low:.3g} to {o.high:.3g} | "
+                        # a place that repeats a better one is not counted, nor corrected
+                        + ("|" if np.isnan(o.p_corrected) else f"{o.p_corrected:.2g} |")
                         if o.reason is None else f"| {o.outcome} | | | {o.reason} | | |"
                         for o in d.outcomes]
                 out.append("")

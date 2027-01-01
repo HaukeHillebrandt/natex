@@ -988,3 +988,16 @@ def test_a_table_without_units_is_asked_whether_the_mix_of_the_group_jumps():
                      budget={"q": 19}).best().summary
     assert found["subset_values"] == {"region": ["north"]} and found["placebo_passed"] is False
     assert "rows with sex = f jumps" in found["check_notes"]["placebo"]
+
+
+def test_the_report_has_no_nan_for_a_place_that_repeats_another():
+    """It is not corrected, because it is not counted as a second place."""
+    rng = np.random.default_rng(0)
+    born = np.floor(rng.uniform(1930, 1980, 800))
+    pension = (born < 1955).astype(int)
+    df = pd.DataFrame({"born": born, "month": 12 * born + rng.integers(0, 12, 800),
+                       "pension": pension, "health": 2 * pension + rng.normal(size=800)})
+    spec = DatasetSpec(treatment="pension", outcome="health", forcing=["born", "month"],
+                       covariates=[])
+    said = discover(Dataset(df, spec), design="rdd", rng=rng).to_markdown()
+    assert "once more" in said and "| health |" in said and "nan" not in said
