@@ -331,7 +331,7 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         f"{CAUSAL} nothing else was different at that time; there is no comparison group.",
         comparison=False,
         evidence=seen.evidence | {"held_out": held.cutoffs, "held_out_effect": held.effect,
-                                  "values": v, "season": v.season})
+                                  "values": v, "season": v.season, "mix": kept})
 
 
 def _rise(e: Effect, told) -> str:

@@ -97,6 +97,7 @@ NONE = "none"  # what is printed in place of a grade when the answer is no
 CLEAR = 0.01  # share of false alarms among findings this clear that "strong" allows
 SEARCHED, RULE, SIZE = "clear after the search", "known rule", "clear size"
 KEPT, FILLED = "table kept alike", "the world, not the table"
+SAME_NUMBER = "same number of rows"
 CAUSAL = "This is causal if"  # how the assumption of a finding begins
 NO_CAUSE = "As an answer about cause and effect this holds if"
 NARROW = " and rule out larger changes."  # how the sentence goes on that says what they allow
@@ -1043,6 +1044,8 @@ def examine(
     nothing is left of what the benefit does.
     """
     found = _by_design(part_of(table, test), test, rng, rule, treatment)
+    if test.clear and test.design in ("its", "did"):
+        _same_number(table, found, rng.spawn(1)[0])
     found.effect = _on_a_scale(table, found)
     found.sentence += _left_aside(table, test)
     if not test.clear:  # the checks ask what else could explain a change: there is none
@@ -1240,7 +1243,7 @@ def _along(
         checks.append(in_most_groups(r, each, fit.estimate))
         others.setdefault(r.by, r.groups())
     checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others)))
-    raw = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan))
+    raw, kept = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan)), {}
     if timed:
         kept = {k: _over(with_categories(x, y, c, t.kind, h, a), raw) for k, a in others.items()
                 if np.unique([str(q) for q in a[near]]).size > 1}
@@ -1300,7 +1303,7 @@ def _along(
                              "widths": width.estimates | {1.0: e.estimate},
                              "held_out": held.cutoffs, "held_out_effect": held.effect,
                              "lines": dict(left=fit.lines[0], right=fit.lines[1]), "values": v,
-                             "season": v.season, "groups": each})
+                             "season": v.season, "groups": each, "mix": kept})
 
 
 def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[Check, LocalFit]:
@@ -1443,6 +1446,60 @@ def _sorting(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator)
         f"the number of rows itself jumps at the cutoff (p = {p:.2g}): rows may choose their side",
         "the cutoff is too close to the edge to count rows on both sides",
     )
+
+
+def _same_number(table: ColumnTable, f: Finding, rng: np.random.Generator) -> None:
+    """Do more or fewer rows come in when their average changes? Then others may be recorded since
+    that day, and the average moves although none of them has changed. A few rows more do not
+    explain much: they would have to lie far away from all others."""
+    t, r, rows, spell = f.test, table[f.test.running], table.rows_are, f.test.kind == SPELL
+    if table.series is not None or table.panel is not None or table.cells or r.kind != "time" or (
+            tells_age(r.key)):
+        return  # a row is a period, a cell or a person then, and nothing that happened that day
+    places = [t.cutoff]
+    if not spell:  # the day is known up to an interval, and the rows may tell it better
+        edges = count_grid(r.values[np.isfinite(r.values)], True)
+        edges = edges[(edges > t.cutoff_ci[0]) & (edges < t.cutoff_ci[1])]
+        places += edges[np.unique(np.linspace(0, edges.size - 1, min(edges.size, 5)).astype(int))
+                        ].tolist()
+    job = Job("arrivals", r.key, (ROWS,) if t.group is None else (f"{ROWS}: {t.group}", ROWS),
+              end=t.end if spell else None, between=t.between, outside=t.outside,
+              only=(t.kind,) if t.kind != "kink" else ("jump", "kink"))
+    tests = [n for c in places for n in count_tests(table, replace(job, at=c), rng, replicas=199)
+             if np.isfinite(n.p_value)]
+    moment = "at that time" if spell else "at that moment"
+    if not tests:
+        return f.add(Check(SAME_NUMBER, None, f"too few periods to count {rows} before and after"))
+    n = min(tests, key=lambda n: n.p_value)
+    p = min(1.0, len(tests) * n.p_value)
+    if p > 0.05:
+        return f.add(Check(SAME_NUMBER, True, f"the number of {rows} does not change {moment} "
+                           f"(p = {p:.2g})"))
+    of = rows if n.target == ROWS else f"{rows} with {t.group}"
+    counted = _by_design(table, n, rng, False, ())
+    told, (a, b) = _told(None, counted.effect), count_of(
+        np.array([counted.effect.left, counted.effect.right]))
+    share, v = abs(b - a) / max(a, b), f.evidence["values"].values
+    spread = np.nanstd(v if t.group is None else v[table[t.group].values == 1])
+    if "kink" not in (t.kind, n.kind) and 3 * share * spread < abs(f.effect.estimate):
+        return f.add(Check(SAME_NUMBER, True, f"the number of {of} changes by {100 * share:.0f}% "
+                           f"{moment}, which is too little to move the average that far"))
+    step = counted.evidence["edges"]
+    step = step_name(float(step[1] - step[0]), r)
+    change = "changes" if n.kind == "kink" else "is different" if spell else (
+        "jumps" if b > a else "drops")
+    numbers = "" if n.kind == "kink" else f", {told.right} instead of {told.left} per {step}"
+    since = (f"other {rows} than usual may be recorded then" if spell else
+             f"other {rows} than before may be recorded since then")
+    f.sentence += f" The number of {of} {change} {moment} as well{numbers}, so {since}."
+    if kept := {k: q for k, q in f.evidence.get("mix", {}).items() if np.isfinite(q)}:
+        least = min(kept, key=kept.get)
+        left = "all" if kept[least] > 0.995 else f"{100 * max(kept[least], 0):.0f}%"
+        f.sentence += f" With the mix of {least} held fixed, {left} of the change is left."
+    f.assumption = f.assumption.replace("nothing else changed at that moment", "nothing else "
+                                        f"changed at that moment, not even which {rows} are recorded")
+    f.add(Check(SAME_NUMBER, False, f"the number of {of} {change} {moment} as well (p = {p:.2g}): "
+                f"{since}"))
 
 
 def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:

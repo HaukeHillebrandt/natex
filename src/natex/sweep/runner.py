@@ -107,6 +107,7 @@ from natex.sweep.findings import (
     FILLED_IN,
     GRADES,
     RULE,
+    SAME_NUMBER,
     SETTLED,
     Finding,
     _where,
@@ -1464,8 +1465,43 @@ def _examine_events(
         add_per_unit(table, rel, lead, e.rule, e.given, switch if moved else None, e.members)
         lead.also = _also(table, e, lead, mine[1:], switch if moved else None)
         findings.append(lead)
+    findings = _with_their_number(table, findings)
     return sorted(findings, key=lambda f: (  # of the same grade, what somebody asked about is first
         not f.test.clear, GRADES.index(f.grade), np.isnan(f.test.named), f.test.p_value))[:most]
+
+
+def _with_their_number(table: ColumnTable, findings: list[Finding]) -> list[Finding]:
+    """An average and the number of the rows behind it that change at the same time are one event.
+    The average is told, since a check of it says that other rows may be the reason; if too little
+    speaks for it then, the number is. The share of a group and the number of its rows are one
+    event in any case."""
+    def others(f: Finding) -> bool:
+        return any(c.name == SAME_NUMBER and c.passed is False for c in f.checks)
+
+    def same_event(f: Finding, n: Finding) -> bool:
+        t, of = f.test, n.test.target.removeprefix(f"{ROWS}: ")
+        if t.design not in ("its", "did") or t.running != n.test.running or not _same_time(t, n.test):
+            return False
+        share = t.target in table and of in table and table[t.target].source == table[of].source
+        return share or others(f) and (t.group is None or of in (ROWS, t.group))
+
+    gone: set[int] = set()
+    for n in findings:
+        if n.test.design != "arrivals" or n.grade == "weak" or np.isfinite(n.test.named):
+            continue
+        mine = [f for f in findings if same_event(f, n)]
+        home = next((f for f in mine if f.grade != "weak"), None)
+        if home is not None:
+            home.also = list(dict.fromkeys([*home.also, n.headline, *n.also]))
+            gone.add(id(n))
+            continue
+        for f in mine:  # nothing else speaks against these
+            if others(f) and np.isnan(f.test.named) and sum(
+                    c.passed is False for c in f.checks) == 1:
+                n.also.append(f"{f.headline}, perhaps because other "
+                              f"{table.rows_are} are recorded")
+                gone.add(id(f))
+    return [f for f in findings if id(f) not in gone]
 
 
 def _named_place(
