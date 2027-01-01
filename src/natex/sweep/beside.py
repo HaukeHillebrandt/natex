@@ -102,7 +102,11 @@ def in_between(table: ColumnTable, f: Finding) -> None:
     first, last, usual = x[left].max(), x[right].min(), np.median(np.diff(np.unique(x)))
     whose = "" if t.group is None else f" for {who(table[t.group])}"
     short = MONTHS if r.transform == "date" else 0.0
-    if last - first > max(FAR * usual, short):
+    far = last - first > max(FAR * usual, short)
+    if far and t.outside and ((z := _rows(table, replace(t, outside=()))[0]) > first).any() and (
+            z[z > first].min() < last):
+        return  # there are rows, but something else happened then: see ``again._since``
+    if far:
         why = (f"There are no {rows}{whose} between {r.place(first)} and {r.place(last)}: the "
                f"change may have come at any time in between.")
     else:

@@ -1068,8 +1068,12 @@ def _against(table: ColumnTable, g: Variable) -> np.ndarray | None:
     return labels
 
 
-def _stay_calm(w: Sides, many: Restless, whose: str, kind: str, rows: str, size: str) -> Check:
-    """Did the others stay calm? The headline says about them what this check finds."""
+def _stay_calm(w: Sides, many: Restless, whose: str, kind: str, rows: str, size: str,
+               found: bool) -> Check:
+    """Did the others stay calm? The headline says about them what this check finds.
+
+    ``found``: nobody named the date. Where the others clearly move then as well, and not just a
+    little, something hit everybody, and a group that feels more of it is no experiment."""
     name, others, story = CALM, f"all other {rows}", w.story
     change, size = ("change", f" ({size})") if kind == "jump" else ("change course", "")
     if many.many:
@@ -1082,6 +1086,9 @@ def _stay_calm(w: Sides, many: Restless, whose: str, kind: str, rows: str, size:
         return Check(name, False, f"neither {whose} nor {others} {change} abruptly at that moment "
                      "when one looks at them alone: the distance between them may have grown slowly",
                      decisive=True)
+    if found and story == "more" and abs(w.others.estimate) >= EVERYBODY * abs(w.gap):
+        return Check(name, False, f"{others} {change} as well at that moment, but less{size}: "
+                     f"something happened to everybody, and {whose} may just feel more of it")
     return _verdict(name, w.others.p_value, story not in ("both", "others", "against"), {
         "group": f"{others} hardly {change} at that moment",
         "more": f"{others} {change} as well at that moment, but less{size}",
@@ -1703,6 +1710,7 @@ def _same_number(table: ColumnTable, f: Finding, rng: np.random.Generator) -> No
 
 
 BESIDE_THEM = {"group": "but not for the others", "more": "more than for the others"}
+EVERYBODY = 0.5  # of the gap: if the others clearly change by that much as well, it is about everybody
 
 
 def what_others_do(table: ColumnTable, t: Test, v: Variable, s: GroupSeries, gap: float,
@@ -1722,7 +1730,8 @@ def what_others_do(table: ColumnTable, t: Test, v: Variable, s: GroupSeries, gap
     story = sides.story
     if story == "group" and (many.many or not np.all(np.abs(rivals) < abs(gap))):
         story = "unclear"  # some other group changes by as much
-    return sides, _stay_calm(sides, many, who(g), t.kind, rows, common), story
+    found = t.label is None and not np.isfinite(t.named)  # nobody says what happened then
+    return sides, _stay_calm(sides, many, who(g), t.kind, rows, common, found), story
 
 
 def jump_of_group(t: Test, story: str, e: Effect, jump: str, the: str, whose: str, where: str) -> str:

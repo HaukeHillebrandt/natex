@@ -260,12 +260,14 @@ def test_a_new_level_begins_with_what_is_left_out_next_to_it_or_after_it(later, 
     df = pd.DataFrame({
         "month": pd.date_range("2012-01-01", periods=96, freq="MS").strftime("%Y-%m-%d"),
         "level": rng.normal(50, 1, 96) + 8 * ((t >= 40) & (t < 52)) + later * (t >= 52)})
-    told = {f.test.kind: f for f in _swept(df, "its").findings}
-    assert told["spell"].headline == "A temporary rise in level from May 2015 to Apr 2016"
-    f = told["jump"]
-    assert f.headline.endswith(f" in level in {since}") and f.effect.ci[0] < size < f.effect.ci[1]
-    assert f.sentence.endswith("The values from May 2015 to Apr 2016 are left out: what was "
-                               "different then ended again.")
+    (f,) = _swept(df, "its").findings  # both begin or end at one date: one story
+    lasting = f"A {'jump' if later > 0 else 'drop'} in level in {since}"
+    assert {f.headline, *f.also} == {
+        "A temporary rise in level from May 2015 to Apr 2016", lasting}
+    if f.headline == lasting:
+        assert f.effect.ci[0] < size < f.effect.ci[1]
+        assert f.sentence.endswith("The values from May 2015 to Apr 2016 are left out: what was "
+                                   "different then ended again.")
 
 
 def test_one_month_that_stands_out_does_not_hide_what_lasts():

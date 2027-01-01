@@ -29,6 +29,7 @@ MANY = 0.2  # of the other groups have their largest jump at this date
 RESTLESS = 0.001  # p-value of so many at one date
 LARGE = 0.1  # jumps of other groups count from this share of the gap on
 FEWEST = 8  # dates to compare with
+STEPS = 4  # other steps that say how large the one at the date is, where no line can be drawn
 
 
 def calm(side: LocalFit | GroupEffect, gap: float) -> bool:
@@ -73,9 +74,27 @@ def _alone(s: GroupSeries, y: np.ndarray, n: np.ndarray, c: float, kind: str,
     fit = local_fit(s.center, y, c, kind, weight=n)
     if np.ptp(y) == 0:  # it always stays what it is
         return replace(fit, estimate=0.0, ci=(0.0, 0.0), p_value=1.0), 1.0
+    if kind == "jump" and np.isnan(fit.p_value):
+        fit = _one_step(s, y, c, fit)
+        return fit, fit.p_value
     p = BreakScanner(s.center, s.start, n, end=s.end, weights=n, serial=True, kinds=(kind,), at=c
                      ).scan(y, rng, replicas=replicas)[kind].p_value
     return fit, float(p)
+
+
+def _one_step(s: GroupSeries, y: np.ndarray, c: float, fit: LocalFit) -> LocalFit:
+    """With too few periods on one side for a line: the step at the date, next to those between
+    all other neighbouring periods."""
+    at, steps = int(np.searchsorted(s.start, c - 1e-9)) - 1, np.diff(y)
+    if not 0 <= at < steps.size or steps.size < STEPS + 1:
+        return fit
+    usual = np.delete(steps, at)
+    size, df = float(steps[at] - usual.mean()), usual.size - 1
+    se = float(usual.std(ddof=1)) * np.sqrt(1 + 1 / usual.size)
+    reach = float(stats.t.ppf(0.975, df)) * se
+    p = 2 * float(stats.t.sf(abs(size) / se, df)) if se > 0 else float(size == 0)
+    return replace(fit, estimate=size, se=se, ci=(size - reach, size + reach), p_value=p,
+                   left=float(y[at]), right=float(y[at] + size))
 
 
 def who_moved(s: GroupSeries, c: float, kind: str, gap: float, rng: np.random.Generator, *,

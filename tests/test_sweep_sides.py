@@ -10,7 +10,9 @@ import pytest
 
 from natex.sweep.columns import build_table
 from natex.sweep.designs import Job, run_job
+from natex.sweep.did import GroupSeries
 from natex.sweep.findings import examine
+from natex.sweep.sides import who_moved
 
 
 def _states(own: float, others: float, *, states: int = 20, years: int = 30, seed: int = 0,
@@ -56,11 +58,39 @@ def test_only_others_that_do_nothing_are_called_calm():
 
 def test_others_that_change_less_are_said_to_change():
     # an amount that matters from a date on: nearly everybody falls, one county falls most
-    f = _examined(_states(-5.0, -1.8))
+    f = _examined(_states(-8.0, -2.0))
     assert f.headline == "A drop in y for state = S00 in 1985, more than for the others"
     calm = _check(f, "others stay calm")
     assert calm.passed and "change as well at that moment, but less (" in calm.detail
     assert "lower)" in calm.detail
+
+
+def test_a_group_that_feels_more_of_what_hits_everybody_is_no_experiment():
+    """All states count in another way since 1985, and one gains 10 points instead of 4. Somebody
+    who knows what happened in that state may still ask."""
+    f = _examined(_states(10.0, 4.0))
+    calm = _check(f, "others stay calm")
+    assert f.grade == "weak" and calm.passed is False
+    assert "something happened to everybody, and state = S00 may just feel more of it" in calm.detail
+    table = build_table(_states(10.0, 4.0))
+    test = next(t for t in run_job(table, Job("did", "year", ("y",), group="state = S00", at=1985.0),
+                                   np.random.default_rng(0), replicas=199) if t.kind == "jump")
+    named = replace(test, q_value=0.001, label="a law", named=1985.0)
+    assert _check(examine(table, named, np.random.default_rng(0)), "others stay calm").passed
+
+
+def test_two_periods_after_the_date_are_enough_to_see_a_step_of_everybody():
+    """No line can be drawn through two values. The step between two neighbouring periods can be
+    compared with those between all others."""
+    y = np.r_[50 + np.random.default_rng(0).normal(0, 0.3, 7), 58.1, 57.9]
+    s = GroupSeries(**{k: np.arange(9.0) + d for k, d in (("center", 0.5), ("start", 0), ("end", 1))},
+                    treated=y - 5 * (np.arange(9) >= 7), control=y, n_treated=np.full(9, 6.0),
+                    n_control=np.full(9, 54.0))
+    sides = who_moved(s, 7.0, "jump", -5.0, np.random.default_rng(0))
+    assert sides.story == "both" and sides.others.estimate == pytest.approx(8, abs=1)
+    calm = who_moved(replace(s, control=y - 8 * (np.arange(9) >= 7), treated=y), 7.0, "jump", 8.0,
+                     np.random.default_rng(0))
+    assert calm.story == "group"
 
 
 def test_others_that_go_the_other_way_are_said_to():

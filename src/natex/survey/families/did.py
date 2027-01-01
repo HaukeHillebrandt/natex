@@ -81,8 +81,10 @@ from natex.sweep.findings import (
     same_place,
     than,
 )
+from natex.sweep.nearest import steps_of
 from natex.sweep.runner import SweepResult, sweep
 from natex.sweep.spells import SPELL
+from natex.sweep.story import mirrored
 
 UNRECORDED = "(none recorded)"
 LONG = 10  # periods the sweep needs to tell a break from ordinary movement
@@ -575,6 +577,7 @@ class Pair:
     checks: str = ""
     reason: str | None = None
     asked: bool = True  # False for a second answer to one question
+    mirrored: bool = False  # mothers among those who work, where work among mothers is the answer
     test: Test | None = None
     table: ColumnTable | None = None  # the rows it was estimated from, if not all
     rng: np.random.Generator | None = None
@@ -603,13 +606,19 @@ class Pair:
     def rank(self) -> tuple[bool, bool, bool, float]:
         """Which pair to show first: one that moved, against which nothing speaks, and whose
         years before could be checked at all; then the smallest p-value."""
-        unknown = self.moved and self.finding is not None and any(
-            c.name == "parallel before" and c.passed is None for c in self.finding.checks)
-        return (not self.moved, bool(self.failed), unknown,
+        unknown = self.moved and self.finding is not None and (self.alone or any(
+            c.name == "parallel before" and c.passed is None for c in self.finding.checks))
+        return (not self.moved, bool(self.failed), unknown or self.mirrored,
                 float(np.nan_to_num(self.p_value, nan=1.0)))
 
+    @property
+    def alone(self) -> bool:
+        """Is there nobody to compare the group with, so that only its own past can tell?"""
+        return self.finding is not None and bool(self.finding.evidence.get("alone"))
+
     def row(self) -> dict:
-        hidden = ("test", "table", "rng", "finding", "source", "reachable_p", "fit", "asked")
+        hidden = ("test", "table", "rng", "finding", "source", "reachable_p", "fit", "asked",
+                  "mirrored")
         return {k: v for k, v in vars(self).items() if k not in hidden}
 
 
@@ -1156,6 +1165,14 @@ def _figure_data(table: ColumnTable, df: pd.DataFrame, s: Setting, p: Pair) -> d
                 "comparison": tr["control"], "dates": tr["adoption"],
                 "event_time": e.path["event_time"], "gap": e.path["gap"], "gap_n": e.path["n"],
                 "reassigned_effects": e.placebo}
+    elif f.evidence.get("alone"):  # nobody to compare with: what it did itself before
+        own, c = steps_of(table, f, f.test), p.test.cutoff
+        level, slope = f.evidence["lines"]["left"]
+        expected = level + slope * (own.center - c)
+        out |= {"times": own.center, "treated": own.y, "expected": expected,
+                "comparison": np.full(own.y.size, np.nan), "dates": np.array([c]),
+                "event_time": own.center - c, "gap": own.y - expected, "gap_n": own.weight,
+                "reassigned_effects": f.evidence["placebo"]}
     else:
         g = f.evidence["series"]
         level = f.evidence["gap_line"][0]
@@ -1288,6 +1305,8 @@ def _verdict(
                    f"p = {best.reachable_p:.2g}")
     if best.moved and not best.failed:
         found = f"{best.finding.sentence} ({p})"
+        if best.alone:
+            return "inconclusive", found
         alike = next((c for c in best.finding.checks if c.name == "parallel before"), None)
         if alike is None or alike.passed is not None:
             return "credible", found if policies else (
@@ -1374,6 +1393,10 @@ def run_did(
         table, pairs = _breaks(df, s, fam_rng)
     if pairs:
         _look_closely(table, s, pairs)
+        other_way = mirrored(table, [p for p in pairs if p.moved and p.source is not None],
+                             lambda p: replace(p.test, group=p.source.column))
+        for p in pairs:
+            p.mirrored = id(p) in other_way
     best = _best(pairs)
     status, reason = _verdict(s, pairs, best, diagnostics["searched"])
     pairs.sort(key=lambda p: (not np.isfinite(p.p_value), p.p_value))

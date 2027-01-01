@@ -44,7 +44,7 @@ from natex.sweep.findings import (
 from natex.sweep.local import _ar
 from natex.words import apart, capitalized
 
-APART = 4.0  # standard errors that the two levels have to be apart for an average to tell them
+APART = 5.0  # standard errors that the two levels have to be apart for an average to tell them
 LONGEST = 10  # steps of a climb
 FEWEST = 3  # steps in one direction that make a climb: one value in between is half a period
 LARGEST = 0.6  # of a climb in one of its steps: with more in it that step is the jump

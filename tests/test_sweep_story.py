@@ -105,3 +105,14 @@ def test_a_sweep_tells_neighbours_once():
     out = sweep(df, designs=["its"], replicas=99)
     near = [f for f in out.findings if 2014.8 < f.test.cutoff < 2015.6]
     assert len(near) == 1
+
+
+def test_two_columns_that_change_together_are_told_once_and_the_right_way_round():
+    """From 1994 on more mothers work. Asked the other way round, those who work are mothers more
+    often. What changes among all people is how many work, and not how many are mothers."""
+    rng = np.random.default_rng(2)
+    d = pd.DataFrame({"year": rng.integers(1984, 2000, 12000), "mother": rng.integers(0, 2, 12000)})
+    d["works"] = (rng.random(12000) < 0.5 + 0.2 * d.mother * (d.year >= 1994)).astype(int)
+    found = [f for f in sweep(d, rng=np.random.default_rng(0), replicas=199).findings
+             if f.test.design == "did"]
+    assert [(f.test.group, f.test.target) for f in found] == [("mother", "works")]

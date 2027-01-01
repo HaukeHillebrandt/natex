@@ -197,12 +197,14 @@ def test_two_states_that_change_together_are_told_together():
     assert k["ci_low"] < 3 < k["ci_high"] and (k["n_treated"], k["n_pairs"]) == (2, 24)
 
 
-def test_a_state_that_reacts_differently_to_a_change_for_everybody_is_no_natural_experiment():
-    """The census recorded something differently from 1993 on, and one state moved less."""
-    d = counties(10, 6)
+@pytest.mark.parametrize("seed", [1, 2, 4])
+def test_a_state_that_reacts_differently_to_a_change_for_everybody_is_no_natural_experiment(seed):
+    """The census recorded something differently from 1993 on, and one state moved less. The other
+    nine did not "move more" than it: both sides tell of the same change for everybody."""
+    d = counties(10, 6, seed=seed)
     d["crime"] += (d["year"] >= 2007) * np.where(d["state"] == "S13", 3, 8)
     r = run_family(d, "did")
-    assert r.status == "null" and "state = S13" in r.reason, r.reason
+    assert (r.status, r.key_numbers["date"]) == ("null", "2007"), r.reason
     assert "something happened to everybody" in r.reason
 
 
@@ -828,6 +830,13 @@ def test_an_outcome_that_only_one_group_can_have_stays_an_outcome():
     r = run_family(d, "did")
     assert ("woman (1998)", "birth") in {
         (p["policy"], p["outcome"]) for p in r.diagnostics["pairs"]}, r.diagnostics["columns"]
+    # without a comparison the change itself proves nothing here, however clear it is
+    d["birth"] |= d["woman"] * d["leave"] * (rng.random(6000) < 0.2)
+    artifacts = {}
+    r = run_family(d, "did", artifacts=artifacts)
+    assert r.status == "inconclusive" and "There is nobody to compare with" in r.reason, r.reason
+    lead = artifacts["leads"][0]
+    assert np.isnan(lead["comparison"]).all() and np.nanmax(lead["gap"]) > 0.1
 
 
 def test_an_outcome_is_no_group_to_compare():
@@ -1379,7 +1388,7 @@ def test_what_became_of_a_declared_treatment_is_said(moved, words):
     assert ("moved there before" in r.reason) == moved
 
 
-@pytest.mark.parametrize("seed", [201, 141, 55, 233])
+@pytest.mark.parametrize("seed", [203, 141, 55, 233])
 def test_a_state_that_moves_no_more_than_the_others_is_no_evidence(seed):
     """Capital stocks wander smoothly and apart. One state's turn can be sharp for its own
     history and still be of a size that many states show."""

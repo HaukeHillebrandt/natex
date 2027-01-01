@@ -6,6 +6,9 @@ its start and one at its end. Nobody can tell apart what lies so close together.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+
 import numpy as np
 
 from natex.sweep.breaks import bin_series
@@ -42,7 +45,34 @@ def one_story(table: ColumnTable, findings: list[Finding]) -> list[Finding]:
         else:
             home.also = list(dict.fromkeys([*home.also, f.headline, *f.also]))
             gone.add(id(f))
-    return [f for f in findings if id(f) not in gone]
+    left = [f for f in findings if id(f) not in gone]
+    same = mirrored(table, left, lambda f: f.test)
+    return [f for f in left if id(f) not in same]
+
+
+def mirrored(table: ColumnTable, items: Sequence, test: Callable) -> set[int]:
+    """Of two yes/no columns that move together at one date both are asked about: who works among
+    mothers, and who is a mother among those who work. That is one answer, and the column whose
+    share stays what it was says who they are. The ``id`` of every item that tells it the other
+    way round; ``test(item)`` is what was asked."""
+    asked = [(f, t) for f in items if (t := test(f)) is not None and t.design == "did"]
+    out = set()
+    for i, (f, a) in enumerate(asked):
+        for g, b in asked[:i]:
+            if (a.running, a.group, a.target) == (b.running, b.target, b.group) and (
+                    a.kind == b.kind) and _next_to(table, a, replace(b, target=a.target,
+                                                                     group=a.group)):
+                moved = [_own_step(table, a.running, k, a.cutoff) for k in (a.target, a.group)]
+                out.add(id(f if moved[0] < moved[1] else g))
+    return out
+
+
+def _own_step(table: ColumnTable, running: str, key: str, c: float) -> float:
+    """How much the share of a yes/no column among all rows changes at a date."""
+    x, y = table[running].values, table[key].values
+    ok = np.isfinite(x) & np.isfinite(y)
+    left, right = ok & (x < c), ok & (x >= c)
+    return abs(float(y[right].mean() - y[left].mean())) if left.any() and right.any() else 0.0
 
 
 def _next_to(table: ColumnTable, a: Test, b: Test) -> bool:

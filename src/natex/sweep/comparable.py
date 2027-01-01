@@ -86,7 +86,7 @@ def nobody_else(table: ColumnTable, running: str, group: str, target: str) -> st
         if v.kind != "binary":
             return f"{v.key} hardly ever changes among all {rows}"
         has = f"report {v.source}" if v.transform == "reported" else f"have {v.key}"
-        return f"{'nearly ' * (known.min() < known.max())}all {rows} {has}" if (
+        return f"{'nearly ' * bool(known.min() < known.max())}all {rows} {has}" if (
             known.mean() > 0.5) else f"{'hardly any' if known.any() else 'no'} {rows} {has}"
     column = measured_by(table, v)
     if column is not None and table[group].source == column and one_unit(
