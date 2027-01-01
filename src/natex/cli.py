@@ -1528,11 +1528,11 @@ def debias(
         if p:
             result.append(p.said_by_rule(at.outcome))
         if p is None:
-            result.append("A scan finds places, not whole cutoffs. So rows could only be counted "
-                          "place by place, and both sides of a place were corrected by the same "
-                          "error: if the plain comparison is wrong by different amounts on the "
-                          "two sides, the average is off. Its places hold few rows, and luck in "
-                          "who is treated there draws the answer towards the plain comparison.")
+            result.append("A scan finds places, not whole cutoffs, so both sides of a place were "
+                          "corrected by the same error: if the plain comparison is wrong by "
+                          "different amounts on the two sides, the average is off. Its places hold "
+                          "few rows, and luck in who is treated there draws the answer towards the "
+                          "plain comparison.")
         share = diagnostics["share_comparable"]
         partly = f" that have a counterpart ({share:.0%})" if share < 0.9 else ""
         plain, effect, low, high = (size_text(average[x], yes_no) for x in (
