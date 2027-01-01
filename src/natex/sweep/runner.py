@@ -736,9 +736,8 @@ def _second_laws(table: ColumnTable, events: list[Event], kept: list[Event], rng
 
     Once every state has raised its minimum wage, the states with any other law are a part of
     them, and without them nobody is left to compare. So such a law is asked about once more, while
-    the minimum wage of a state stays as it is. Every variable is judged by itself, and corrected
-    for the number of them: all that the wage moves seem to move with a law that often came with
-    it. A law that shows nothing then becomes a part of the other one."""
+    the minimum wage of a state stays as it is. Every variable is judged by itself. A law that
+    shows nothing then becomes a part of the other one."""
     laws, back = ("policy", "dose"), []
     for o in kept:  # which laws are a part of another one is settled here
         if o.lead.design in laws:
@@ -753,23 +752,23 @@ def _second_laws(table: ColumnTable, events: list[Event], kept: list[Event], rng
             continue
 
         def behind(m: Test) -> tuple[Event | None, float]:
-            """Without which group that moved, or while which other law stays, is it least clear,
-            and how clear is it then?"""
-            least = None, 0.0
+            """Without which group that moved, or while which other law stays, is it gone, or least
+            clear, and how clear is it then? All that a tax moves seem to move with a law that often
+            came with it. One in twenty of them says yes again by chance, so p is corrected."""
+            least = None, float("nan")
             for o in [o for o, known in told if m.target in known]:
                 rest = table.while_it_stays(o.lead.group, m.unit, m.running) if (
                     o.lead.design in laws) else table.blank(m.target, _leavers(table, o.lead))
-                p = _ask_at(rest, m, rng.spawn(1)[0], 99 if len(e.members) <= 5 else 199).p_value
-                least = (o, p) if not p <= least[1] else least
-                if not p <= 0.05:
-                    break
+                if not _ask_at(rest, m, rng.spawn(1)[0], 99).p_value <= 0.05:
+                    return o, 1.0
+                if len(e.members) > 1:
+                    p = _ask_at(rest, m, rng.spawn(1)[0]).p_value
+                    least = least if p <= least[1] else (o, p)
             return least
 
         why, p = zip(*map(behind, e.members), strict=True)
-        rival = np.array([o is not None for o in why])
-        q = np.zeros(rival.size)
-        q[rival] = benjamini_hochberg(np.array(p)[rival])
-        own = [m for m, x in zip(e.members, q, strict=True) if x <= 0.05]
+        own = [m for m, q in zip(e.members, benjamini_hochberg(np.array(p)), strict=True)
+               if not q > 0.05]
         mine = {id(t) for t in (e.lead, *e.parts)}
         for o, _ in told:
             o.parts = [t for t in o.parts if id(t) not in mine]

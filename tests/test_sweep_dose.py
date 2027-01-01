@@ -598,8 +598,9 @@ def test_a_second_law_that_comes_with_the_first_is_the_same_story(later, told, t
 def test_a_second_law_is_asked_about_many_outcomes_and_corrected_for_it(p, told, monkeypatch):
     """Eight outcomes move with the tax, so they seem to move with a licence that often came with
     it. Each of them is asked about again, and one in twenty says yes by chance."""
-    runner, answers = sys.modules["natex.sweep.runner"], iter(p)
-    monkeypatch.setattr(runner, "_ask_at", lambda *a, **b: SimpleNamespace(p_value=next(answers)))
+    runner = sys.modules["natex.sweep.runner"]
+    monkeypatch.setattr(runner, "_ask_at", lambda table, m, *a: SimpleNamespace(
+        p_value=p[int(m.target[1:])]))
 
     def event(group):
         members = [SimpleNamespace(design="policy", running="year", unit="state", group=group,
