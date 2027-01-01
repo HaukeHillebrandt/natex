@@ -73,6 +73,7 @@ from natex.sweep.findings import (
     in_averages,
 )
 from natex.sweep.local import ITSELF, HeldOut, drop_groups
+from natex.sweep.sides import MOVED, calm
 from natex.sweep.spells import (
     SPELL,
     Course,
@@ -425,6 +426,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
     together = both.p_value <= 0.01 and abs(both.estimate) >= abs(n.estimate)
     common = _change(v, Effect(both.estimate, both.se, both.ci, 0.0, both.estimate))[0]
     rows, time = table.rows_are, when(r, t)
+    still, as_well = calm(both, n.estimate), both.p_value <= MOVED and both.estimate * n.estimate > 0
     checks = [
         _verdict("parallel before", gap.course_p, gap.course_p > 0.05,
                  "the gap to the others was drifting before and after, but steadily, and that "
@@ -437,7 +439,10 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
                  f"{gap.pretrend_p:.2g})", "", "too few other periods to check the trend"),
         replace(_placebo(p_space, rivals.size, "groups"), decisive=True),
         _verdict("others stay calm", both.p_value, not together,
-                 f"all other {rows} change less at that time, or not at all",
+                 f"all other {rows} " + (
+                     f"change as well at that time, but less ({common})" if as_well else
+                     "hardly change at that time" if still else
+                     "change less at that time, or not at all"),
                  f"all other {rows} change at the same time ({common}): something happened to "
                  "everybody", f"too few periods to see what all other {rows} do"),
         _sharp(t, True), *seen.checks,
@@ -453,8 +458,10 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
     e = Effect(n.estimate, n.se, n.ci, level - n.estimate, level, bandwidth=n.width)
     told, whom = _told(v, e), who(g)
     the, average = _the(v, rows), f"{_average(v, rows)} for {called(g)}"
-    headline = _title(t, f"A temporary {_rise(e, told)} in {the} for {whom} {time}, but not for "
-                      "the others", f"{WHAT} in {the} for {whom} {time}, compared with the others")
+    beside = "more than for the others" if as_well else "but not for the others" if (
+        still and np.all(np.abs(rivals) < abs(n.estimate))) else "compared with the others"
+    headline = _title(t, f"A temporary {_rise(e, told)} in {the} for {whom} {time}, {beside}",
+                      f"{WHAT} in {the} for {whom} {time}, compared with the others")
     if together and t.clear:
         more = "more" if both.estimate * n.estimate > 0 else "less"
         headline = (f"A temporary {'rise' if both.estimate > 0 else 'drop'} in {the} {time}, and "

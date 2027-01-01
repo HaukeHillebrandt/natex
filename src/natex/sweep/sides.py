@@ -19,7 +19,7 @@ import numpy as np
 from scipy import stats
 
 from natex.sweep.breaks import BreakScanner
-from natex.sweep.did import GroupSeries
+from natex.sweep.did import GroupEffect, GroupSeries
 from natex.sweep.local import LocalFit, local_fit
 
 MOVED = 0.05  # p-value up to which a side breaks when it is looked at alone
@@ -29,6 +29,11 @@ MANY = 0.2  # of the other groups have their largest jump at this date
 RESTLESS = 0.01  # p-value of so many at one date
 LARGE = 0.25  # jumps of other groups count from this share of the gap on
 FEWEST = 8  # dates to compare with
+
+
+def calm(side: LocalFit | GroupEffect, gap: float) -> bool:
+    """Does one side stay what it was, and certainly so, next to a ``gap`` of this size?"""
+    return max(map(abs, side.ci)) <= SURELY * abs(gap) and abs(side.estimate) <= CALM * abs(gap)
 
 
 @dataclass(frozen=True)
@@ -42,11 +47,6 @@ class Sides:
     gap: float
     shared: bool  # good and bad years of both, so that only the gap shows a break
 
-    def calm(self, side: LocalFit) -> bool:
-        """Does this side stay what it was, and certainly so?"""
-        return max(map(abs, side.ci)) <= SURELY * abs(self.gap) and (
-            abs(side.estimate) <= CALM * abs(self.gap))
-
     @property
     def story(self) -> str:
         """Who moved: the "group", all "others", "both" (the others at least as much as the gap),
@@ -54,11 +54,11 @@ class Sides:
         "unclear"."""
         own, other, gap = self.group.estimate, self.others.estimate, self.gap
         breaks = self.p_others <= MOVED
-        if breaks and self.calm(self.group) and other * gap < 0:
+        if breaks and calm(self.group, gap) and other * gap < 0:
             return "others"
         if self.others.p_value <= 0.01 and abs(other) >= abs(gap):
             return "both"
-        if self.calm(self.others) and own * gap > 0 and (
+        if calm(self.others, gap) and own * gap > 0 and (
                 self.p_group <= MOVED or abs(own) >= SURELY * abs(gap)):
             return "group"
         if self.p_group <= MOVED and own * gap > 0:

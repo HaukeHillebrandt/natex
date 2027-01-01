@@ -146,3 +146,19 @@ def test_one_of_thirty_others_with_as_large_a_change_is_one_too_many():
     places = _check(f, "placebo groups")
     assert places.passed is False and "p = 0.065" in places.detail
     assert "but not for the others" not in f.headline
+
+
+@pytest.mark.parametrize("others, words", [
+    (0.0, "but not for the others"), (2.0, "more than for the others")])
+def test_a_temporary_change_says_what_the_others_did_at_that_time(others, words):
+    df = _states(0.0, 0.0, seed=4)
+    inside = df["year"].between(1985, 1989)
+    df.loc[inside, "y"] += np.where(df["state"][inside] == "S00", 8.0, others)
+    table, rng = build_table(df), np.random.default_rng(0)
+    test = next(t for t in run_job(table, Job("did", "year", ("y",), group="state = S00",
+                                              at=1985.0, end=1990.0), rng, replicas=199)
+                if t.kind == "spell")
+    f = examine(table, replace(test, q_value=0.001), rng)
+    assert f.headline.startswith("A temporary rise in y for state = S00 ")
+    assert f.headline.endswith(words)
+    assert ("but less" in _check(f, "others stay calm").detail) == (others > 0)
