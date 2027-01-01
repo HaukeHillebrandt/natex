@@ -292,7 +292,9 @@ def _draw_along(plt, table, f: Finding):
         title=f.headline, method=_design(f), cut=cut_label(r, cut_words(r, t)),
         rows=table.rows_are, jump=t.kind == "jump", place=cut_place(r, t),
         others=None if limited else others, between=t.between or EVERYWHERE, outside=t.outside,
-        whose=f" with {whole[t.group].among}" if limited else "")
+        whose=f" with {whole[t.group].among}" if limited else "", way=f.evidence.get("climb"))
+    if "climb" in f.evidence:
+        _on_the_way(ax, r.values, table[t.target].values, v.values, f.evidence["climb"])
     if t.kind == "kink":
         _placebo_panel(side, f, "slope change", v)
     if limited:
@@ -302,18 +304,26 @@ def _draw_along(plt, table, f: Finding):
     return fig
 
 
+def _on_the_way(ax, x: np.ndarray, y: np.ndarray, used: np.ndarray, way: tuple) -> None:
+    """The values of a change that takes several steps. They belong to neither line."""
+    ok, on = np.isfinite(used), np.isfinite(y) & (x >= way[0]) & (x < way[1])
+    if on.any() and np.allclose(used[ok], y[ok]):  # else the season was taken out of the others
+        b = bin_series(x[on], 20)
+        dots(ax, b.center, b.mean(y[on]), SOFT_INK)
+
+
 def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, lines, title: str,
                 method: str, cut: str, rows: str, jump: bool = True, place: float | None = None,
                 others: tuple[str, np.ndarray, np.ndarray] | None = None, whose: str = "",
                 between: tuple[float, float] = EVERYWHERE,
-                outside: tuple[tuple[float, float], ...] = ()):
+                outside: tuple[tuple[float, float], ...] = (), way: tuple | None = None):
     """Binned means and the fitted lines; for a jump also both sides, slid to the cutoff.
 
     ``cutoff`` is where the lines were fitted, the first row on the right side; ``place`` is
     where the cutoff is drawn, such as at 21 when that row is 21.04 years old. ``others`` are
     the name of the group that is shown, and x and y of the rows that are not in it. ``between``
     is where the same values break as well: what lies beyond was not used, and neither was what
-    happened ``outside``.
+    happened ``outside``, or on the ``way`` of a change that takes several steps.
     """
     x, y, c, h = r.values, v.values, cutoff, width
     ok = np.isfinite(x) & np.isfinite(y)
@@ -349,7 +359,7 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
                 for line, color in zip(((left_x, left_y), (right_x, right_y)), SIDES))
     theirs = [] if others is None else _draw_others(ax, *others, own, c, binary, rows)
     cut_line(ax, place, cut)
-    not_used(ax, between, outside)
+    not_used(ax, between, outside, way)
     ax.set_ylim(*limits(mean if binary or single else y, mean, left_y, right_y, *theirs,
                         share=binary))
     pad = 0.02 * np.ptp(x)
@@ -380,9 +390,10 @@ def _draw_break(plt, r: Variable, v: Variable, *, cutoff: float, width: float, l
 
 
 def not_used(ax, between: tuple[float, float] | None,
-             outside: tuple[tuple[float, float], ...] = ()) -> None:
+             outside: tuple[tuple[float, float], ...] = (), way: tuple | None = None) -> None:
     """Thin lines where the same values break as well, and what lies beyond them was not used;
-    grey bands where they were left out, because what was different then ended again."""
+    grey bands where they were left out, because what was different then ended again, and where a
+    change takes several steps."""
     from matplotlib.patheffects import withStroke
 
     def words(what: str, x: float, side: int) -> None:
@@ -395,9 +406,10 @@ def not_used(ax, between: tuple[float, float] | None,
         if np.isfinite(x):
             ax.axvline(x, color=MUTED, linewidth=1, dashes=(1, 2), zorder=1)
             words("breaks here too", x, side)
-    for a, b in outside:
-        ax.axvspan(a, b, color=MUTED, alpha=0.18, linewidth=0, zorder=0)
-        words("left out", (a + b) / 2, 0)
+    for what, bands in (("left out", outside), ("step by step", [way] if way else [])):
+        for a, b in bands:
+            ax.axvspan(a, b, color=MUTED, alpha=0.18, linewidth=0, zorder=0)
+            words(what, (a + b) / 2, 0)
 
 
 def _draw_others(ax, group: str, x: np.ndarray, y: np.ndarray, own: tuple, c: float,
@@ -564,7 +576,7 @@ def _draw_did(plt, table, f: Finding):
             zorder=4, label=f"{who(g)}, if " + (
                 "it had drifted on as before" if drift else "parallel to the others"))
     cut_line(ax, cut_place(r, t), cut_words(r, t))
-    not_used(ax, t.between, t.outside)
+    not_used(ax, t.between, t.outside, f.evidence.get("climb"))
     ax.set_ylim(*limits(np.r_[s.treated, s.control, beyond], expected, actual, share=share))
     ax.grid(True, axis="y")
     _legend_below(ax)
@@ -836,7 +848,7 @@ def _draw_counts(plt, table, f: Finding):
     for x, line, spread, color in zip((left_x, right_x), _lines(f), f.evidence["spread"], SIDES):
         ax.plot(x, _rows_to_count(_on(line, x - c), spread), color=color, linewidth=2.4)
     cut_line(ax, c, cut_words(r, t))
-    not_used(ax, t.between, t.outside)
+    not_used(ax, t.between, t.outside, f.evidence.get("climb"))
     ax.grid(True, axis="y")
     format_axis(ax.xaxis, r, r.key)
     format_axis(ax.yaxis, None, _measured(f"number of {what} per {step}",

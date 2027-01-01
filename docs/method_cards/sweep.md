@@ -796,10 +796,9 @@ the 20 nearest rows if they lie far from the lines. Where the interval of the si
 change, the two levels are left out. A share comes with its counts ("0 of 38 rows before and 8 of
 11 in the 12 months after"). Where one side has none of them, or all, the finding says what begins
 or ends there, from its first or last row on, and no jump. If no row lies near the date, or if the
-date hangs on the rows of one day, both ends are named between which the change lies. No date cuts
-through a run of rows that belong together. If a series goes back later and most of its jump is
-gone, the sentence says by when. Breaks of one series next to each other are told once (`beside.py`,
-`nearest.py`, `lasts.py`, `story.py`).
+date hangs on the rows of one day, both ends are named between which the change lies. If a series
+goes back later and most of its jump is gone, the sentence says by when. Breaks of one series next
+to each other are told once (`beside.py`, `nearest.py`, `lasts.py`, `story.py`).
 
 **In the files.** `findings.json` has every finding with its numbers. `effect.scale` names their
 scale; `effect.levels` and `effect.percent` give them as rows, dollars or percent. `test.counts`
