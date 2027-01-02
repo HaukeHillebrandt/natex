@@ -38,7 +38,7 @@ rationale recorded by the final review (docs/status/final-review.md §D).
 # What the blind search of January 2027 left open
 
 Two checkers went through what `natex sweep` graded strong or moderate in 287 tables of Epoch AI
-([review](pipeline-review.md)). Sixteen of the last 24 finds did not hold up. Each idea below would
+([review](pipeline-review.md)). Sixteen of the last 26 finds did not hold up. Each idea below would
 have caught one of them or told a real one better. None is built: each can also hide a real effect,
 so its error rates have to be measured first. The last three rows are about things that the search
 does not know at all.
@@ -55,6 +55,11 @@ does not know at all.
 | Move the largest rows after a break back by some months, where the date is that of a paper or an entry | The compute for training "jumps" in September 2019. Five of the systems had been shown weeks or months before their papers, and by those days hardly any jump is left |
 | Hold out whole families of rows together | A step in training epochs was the upper end of one family of papers with one recipe |
 | Split a rise in rows into units under way and rows per unit | Entries on data centres tripled: twice as many sites, each looked at more often |
+| Look at the last values before a jump. Do they lie far below the level before, it is the end of a dip: leave them out, and give the average since the dip began as a second size | Drug trials jump by 353 a month in December 2025, after the US government had been shut. Without the two low months it is 208, with them in the time since 126 |
+| Ask how often other groups show a jump of this size at any date, and how much is left if the product families had stayed as before | Meta's non-commercial licences end with Llama 2. They end for Llama only, and 6 of 11 firms have some label that jumps as much |
+| Count how many labels must be wrong before a change of a share is no longer clear | OpenAI keeps fewer models to itself from 2020 on. Three wrong labels would do, and six of the 37 are wrong |
+| Where nearly all rows on each side have one value, print the two values and not the ends of two fitted lines | AI chips go from 28 to 16 nanometres in April 2016. natex says from 28.2 to 17.3 |
+| Follow a column that points to other rows of the same table | Models that others built on Llama took over its new licence. The column with the base model shows it, and nobody asked |
 | Know that a column was computed when its rule is not in the table | The type of chip followed from the opening day |
 | Report what comes back every year | Governments cut the internet during exams each summer. The search takes that for the season |
 | Read three columns for three years (`pay74`, `pay75`, `pay78`) as rows | Two columns are read as before and after, and four or more as rows. Three are still three quantities, also in the best-known table on job training |

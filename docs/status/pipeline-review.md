@@ -175,27 +175,28 @@ the ChatGPT use of a survey panel, and their page lets no AI take them in withou
 |---|---|---|---|---|
 | first | 351,245 | 33 | 134 | 709 |
 | second | 255,421 | 6 | 88 | 479 |
-| last | 235,561 | 0 | 24 | 552 |
+| last | 232,486 | 0 | 26 | 551 |
 
-Sixty-six strong and moderate finds of the later passes went to two checkers, one after the other.
-They had the table, its documentation and the task to refute the find.
+Seventy-four strong and moderate finds of the later passes went to two checkers, one after the
+other. They had the table, its documentation and the task to refute the find.
 
 | What the second checker concluded | Finds |
 |---|---|
-| The table changed and not the world: another source, a list that was filled in, a new minimum size | 23 |
-| Something changed, but not what natex said, or not then | 20 |
-| Chance, or gone with a small change of the method | 9 |
+| The table changed and not the world: another source, a list that was filled in, a new minimum size | 25 |
+| Something changed, but not what natex said, or not then | 23 |
+| Chance, or gone with a small change of the method | 10 |
 | The column is computed, so the break follows from a rule | 5 |
 | Real, and the cause is open | 3 |
-| Real, and a cause is likely | 6 |
+| Real, and a cause is likely | 8 |
 
 So a break that natex grades moderate in such tables is a lead and not a result. What the
-search is good for is the other direction: 287 tables shrink to 24 places that a person can look up
-in an afternoon. Six events among them have a likely cause, and natex found them without a hint:
-mathematics papers since AI tools help with the proofs, the biology and the economics papers of the
-first lockdown, the day from which medical journals printed registered trials only, the quarter in
-which low-paid work vanished from the average of US productivity, and thirteen days on which Iran
-cut its mobile networks.
+search is good for is the other direction: 287 tables shrink to 26 finds that a person can look up
+in an afternoon. Sixteen of them did not hold up. Six events among the others have a likely cause,
+and natex found them without a hint: mathematics papers since AI tools help with the proofs, the
+biology and the economics papers of the first lockdown, the day from which medical journals printed
+registered trials only, the quarter in which low-paid work vanished from the average of US
+productivity, and thirteen days on which Iran cut its mobile networks. A seventh is an event and no
+effect of one: the spring in which NVIDIA's chips moved to a finer process.
 
 Most sharp changes in these tables come from how they were made. Rows of a dashboard are cells and
 no events, so "more rows from June on" means that somebody added cities. A source changes, a minimum
@@ -272,6 +273,14 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
 - A law that moves shares of one whole (the market shares of ten firms) is compared with nobody
   when natex finds the date, but still with the other shares when the law is a column.
 - If ten similar columns pile up at one round number, this counts as ten signs and not as one.
+- Products of one family often share one decision, such as a licence, but count as many rows. In the
+  list of AI models 6 of 11 firms with enough rows have a label whose share jumps by 50 points or
+  more within a year. natex gives such jumps q values that are far too small, and does not say how
+  common they are. In the last pass it graded none of them strong.
+- The end of a dip is told as a jump that lasts. The US register of trials took in few drug trials
+  while the government was shut in autumn 2025. natex names the return in December, with a rise of
+  353 a month. Without the two low months it is 208, and with them counted as part of the time since
+  it is 126.
 - A change that takes weeks in a daily series is not always told as a slow one. Of 12 made-up
   series that fell over 25 days, 8 were told as two bends and 4 as a drop on one day.
 - In a short series in which every value depends strongly on the last one, a date named beforehand
