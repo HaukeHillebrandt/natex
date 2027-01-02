@@ -49,7 +49,10 @@ does not know at all.
 | Ask whether the last values of a series lie where the years before let one expect them | Serious software vulnerabilities stay near 210 a month for four years and climb to 1,175 within five months. A smooth curve that begins late does nearly as well as a bend, so natex says nothing |
 | See two kinds of rows behind one average | The speed of AI chips "jumps" because the slow kind leaves the list |
 | Ask whether a label changed its company | "Speech" models sold through an interface were chat models that can also hear |
-| Count launches, not rows, when one firm's share is compared | Two launches made Google DeepMind the only maker for two weeks |
+| Count launches, not rows, when one firm's share is compared | Three models of one launch made Alibaba the only maker for three days. Fewer than five rows are weak now, but a launch can have twenty |
+| Hold the values of a group fixed that the search put together | Chat models are no picture models, and image classifiers are. As one group their share of picture models falls from 93% to 18%, because the list gets more of the first |
+| Where a label ends, look at the other labels of the same rows | "Visual question answering" ends in September 2025, and "Image Understanding" begins |
+| Hold the number of labels per row fixed | Translation is a task of 6% of the models, and of 18% for eight months in which every model had a long list of tasks |
 | Tell the change also without the two rows near the break that matter most, and next to a column with the same unit that moves with it | The base clock of chips rose by 49 percent in spring 2016, by 32 without two boards that carry two slow chips each, and the boost clock by 26 |
 | Name the one maker that nearly all rows come from, and a column that switches completely at the same date | All chips around that date were NVIDIA's, and all later ones were made in a finer process |
 | Look at the end of a temporary change as at its start: was the table kept alike when it went back? | The share of language models fell for ten months and came back when the list stopped taking in picture and video models without a compute figure |

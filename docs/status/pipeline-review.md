@@ -293,6 +293,15 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
   natex asks whether a bend describes the series better than every smooth curve, and a curve that
   begins to climb late does nearly as well (p = 0.39). It has no test against what the years before
   let one expect.
+- A break along a measured column is dropped as the mirror image of a break in time if that one
+  moved both columns, also where it is far weaker. In six made-up tables satisfaction jumps at 50
+  sales, and both rise a little in March 2020. In two of them natex tells the rise and not the jump.
+  In the last pass it dropped 52 breaks in ten tables as mirror images, and how many of them for this
+  reason is not known.
+- Where a count takes off from almost nothing, natex tells the slope at the bend and not the rise
+  since then. In the list of AI models the number of multimodal ones a year grows by 1.4 every year
+  if one believes natex, and from 2020 to 2025 it grew by 7.7. The bend is also dated to January
+  2020, a year before the first such model.
 - A pile of rows at a limit that is no round number is only found once somebody names it. With a
   limit at 10,347 natex says that rows pile up around 10,000, or just above it.
 - A slanted boundary across two variables is found at one spot; joining the spots would make it
