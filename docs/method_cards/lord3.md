@@ -205,7 +205,9 @@ Columns declared as fixed before the treatment are held constant for the outcome
 treatment (Calonico et al. 2019), which narrows the interval as far as they explain the outcome. The
 verdict and the tables say which ones. In simulated tables of 1,000 rows the interval was 28 to 30%
 narrower for a column that explains half of the outcome, and 67 to 69% for one that explains nine
-tenths. It covered the truth in .955 to .960 of 200 tables, and with 300 rows in .895 to .935.
+tenths. It covered the truth in .955 to .960 of 200 tables, and with 300 rows in .895 to .935. In
+600 other tables of 300 rows it was .93 to .94, and the same with the true slopes: the columns are
+not the reason.
 
 **Unknown values.** Wages are known for people with a job. A training that gives people a job
 changes the mean of the known wages, although nobody's wage has to change. So the share of
@@ -276,16 +278,23 @@ deviation noticed in 5 of 15 tables with 150 rows, 9 of 15 with 200 and 13 of 15
 In panels of 200 firms over five years, 2 to 4% of the honest tables are accused; with 500
 firms and more it is 1 to 5%. Firms that got over the cutoff are noticed in all of them.
 
-A table of 600 rows takes about a second, one of 100,000 rows with 48 configurations about a
-minute.
+A table of 600 rows takes about a second, one of 100,000 rows with 48 configurations about a minute,
+and one of 150,000 rows with only two running variables a minute and a half, because their joint
+search then looks at 100,000 rows.
 
 ## Where it is weak
 
 * **Very steep smooth selection.** When the chance of treatment climbs from 20 to 80% within
   15% of the range of the only running variable, 12 to 18% of tables get a cutoff; within 10%
   of the range 16% of tables with 300 rows and 47% with 1500. Look at the figure.
-* **Small jumps in small tables**, two moderate steps in one variable, and corners need about
-  1000 rows. Many are then reported as `inconclusive`: a slope may describe them.
+* **A treatment that is an amount.** Where it rises gently along the running variable, `p_value` of
+  a place is too small: it was at most .05 in 8 to 21% of 200 tables of 400 rows without a cutoff.
+  `p_sharp`, the comparison with steep smooth curves, holds back all but 1% of them, and no place is
+  usable without it.
+* **Small jumps in small tables**, two moderate steps in one variable, and corners need about 1000
+  rows. Many are then reported as `inconclusive`: a slope may describe them. Random draws decide
+  doubtful places: with another seed, or with the columns in another order, 0 to 3 of 12 tables with
+  an oblique cutoff got another verdict.
 * **Few units.** A rule for whole schools that raises results by two standard deviations of
   the school means is noticed in 22, 59 and 87% of tables with 40, 80 and 160 schools; with
   fewer than 60 schools only if the running variable is declared (see below).

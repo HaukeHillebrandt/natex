@@ -270,6 +270,11 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
   With eight regions and one figure a month, natex answers for a named date from 4 months after it
   on in a table of 5 years, from 10 months on in one of 10 years, and from 19 months on in one of
   20 years. Before that it says what is missing.
+- The search for the group that adopted something (`natex discover --design did`) is weak in small
+  panels: of 14 states with 15 people a year, four whose take-up rises from 30 to 50% are found in
+  22% of the tables. One state alone is named but never tested. And the check whether the group had
+  moved before the date misses half of the jump one period early in six of ten tables; it says how
+  large a move it may have missed.
 - A law that moves shares of one whole (the market shares of ten firms) is compared with nobody
   when natex finds the date, but still with the other shares when the law is a column.
 - If ten similar columns pile up at one round number, this counts as ten signs and not as one.

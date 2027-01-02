@@ -57,9 +57,9 @@ Version 0.3 did not ([the review](docs/status/pipeline-review.md),
   one made 58% of small tables of coin flips "credible".
 - **It shows the finding first**: a figure with a raincloud of the data behind it, then one
   short paragraph.
-- **Every method was repaired.** Among other things, a larger effect no longer makes a design
-  less credible, a textbook difference in differences is no longer always `null`, and column
-  names and their order no longer decide verdicts.
+- **Every method was repaired.** Among other things, a larger effect no longer makes a design less
+  credible, a textbook difference in differences is no longer always `null`, and column names no
+  longer decide verdicts, nor does their order decide what is searched.
 
 ## Papers
 

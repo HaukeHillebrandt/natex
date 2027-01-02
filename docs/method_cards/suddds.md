@@ -199,15 +199,15 @@ of 60, 60 of 60 and 7 of 60 tables in three simulated designs).
   strong) / (Q + 1)`. Once ten replicas have reached the observation the draws stop and the
   p-value is ten over the number drawn (Besag and Clifford 1991), equally valid and much cheaper
   where nothing happened. What the replicas keep (`null_kind`):
-  * `shifted` (default): every unit keeps its own history — level, trend and what changed for
-    everybody stay in place, the rest is moved to other dates, upside down half of the time. A
-    volatile unit stays volatile and a slow swing stays slow (audit item 18). Only the
-    coincidence of several units changing together is lost, which is what the scan looks for.
-    Share of tables without any policy at p ≤ .05: at most .08, for independent, autocorrelated,
-    wandering and drifting units. With few units or periods it can be more: .23 with eight slow
-    units, .14 with five periods at autocorrelation .5.
-    The previous default, one AR(1) process fitted to all units,
-    reached .43 for wandering and .68 for drifting units.
+  * `shifted` (default): every unit keeps its own history. Its level stays in place, and so do its
+    trend and what changed for everybody, as far as they exceed what noise alone makes of them (for
+    the trend, half of that). The rest starts at another date, turns back where it ends, and is
+    upside down half of the time. A volatile unit stays volatile and a slow swing stays slow (audit
+    item 18). Only the coincidence of several units changing together is lost, which is what the
+    scan looks for. Share of tables without any policy at p ≤ .05: .01 to .07 in 2,000 simulated
+    tables each of 35 shapes, with independent, autocorrelated, wandering, drifting and heavy-tailed
+    units, 4 to 30 of them, and 2 to 24 periods. The previous default, one AR(1) process fitted to
+    all units, reached .43 for wandering and .68 for drifting units.
   * `rows` (default in a table without units that has fewer than about three rows for each
     combination of its columns): nobody is seen twice, so there is no history to move. Every row
     keeps what is usual for its values and its period and takes the deviation of another row; a
@@ -220,32 +220,43 @@ of 60, 60 of 60 and 7 of 60 tables in three simulated designs).
   * `iid`: for comparison only.
 * **Checks answer yes, no, or "cannot tell".** `passed` is true, false, or empty when the data
   cannot answer, and `note` says why.
-* **Composition + anticipation checks replace McCrary-in-time** (audit item 18): McCrary on
-  calendar time is information-free when record times are design-determined. Composition:
-  chi-square independence of unit counts before and after, inside the group and the window; a
-  group of one unit seen on both sides passes. Anticipation: did the group move away from the other
-  units before `T0`? Its mean over the last 1, 2, 3 and 5 periods before the date is compared with
-  all earlier ones, as a difference to the same comparison in the other units, so that what hits
-  everybody cancels; Holm across the four. The yardstick is how far such differences stray among
-  the others. With fewer than four others the group's own units count as well, and a group that is
-  clearly more restless is judged by its own ups and downs. A policy that is constant before `T0`
-  leaves nobody room to move early and passes. A group without others gets no answer.
+* **Composition + anticipation checks replace McCrary-in-time** (audit item 18): McCrary on calendar
+  time is information-free when record times are design-determined. Composition: chi-square
+  independence of unit counts before and after, inside the group and the window; a group of one unit
+  seen on both sides passes. Anticipation: did the group move away from the other units before `T0`?
+  Its mean over the last 1, 2, 3 and 5 periods before the date is compared with all earlier ones, as
+  a difference to the same comparison in the other units, so that what hits everybody cancels; Holm
+  across the four. The yardstick is how far such differences stray among the others. With fewer than
+  four others the group's own units count as well, and a group that is clearly more restless is
+  judged by its own ups and downs. A policy that is constant before `T0` leaves nobody room to move
+  early and passes. A group without others gets no answer. Of groups that kept still .93 to .99 pass
+  (300 simulated tables each, 4 of 16 units treated), also when shocks hit everybody; with only four
+  units outside and slow swings .89 to .93. A rise by half of the jump is missed in .59 to .61 of
+  the tables if it came one period early, in .28 if two, in .14 to .17 if three and in .07 to .09 if
+  five, and more often with few units or if only a part of the group moved early. A pass is weak
+  evidence there, so the note of a passed check names the largest early move that it cannot rule out
+  (`possible`, the far end of a 95% interval over the looks) beside the move at the date (`change`).
+  In 200 tables each of 22 shapes the true early move lay within that bound in .96 to 1.00. In the
+  plain table the bound is .6 of the change, with a single treated unit 1.4 times the change.
 * **`side_test`**: is it clear that this group changed, and not all the others the other way round?
   The scan statistic is the same for both. The check fails when ups and downs that all units share
-  could have made the difference between how far the two sides moved.
-* **`tau_randomization_test`** (audit item 5): two-sided **studentized** statistic
-  `|tau_p / se_p|`. With a unit column the policy is handed to other sets of as many units, drawn
-  from **all** units, treated and untreated alike. If the policy did nothing, every such set was
-  equally likely, so the rank of the real one is exact for any number of treated units; drawing
-  from the untreated alone is not, and leaves nothing to draw when most units are treated.
-  Without a unit column, placebo groups are **matched in shape**: the same number of covariate
-  profiles without `s_tau` records, the same `T0`, the same constrained dimensions, `s_tau`
-  records removed. Where the group has several profiles, the placebos are widened by the ratio of a
-  t-quantile (degrees of freedom: the number of other profiles less one) to a normal one, because
-  how far such sets stray is only known from the few others.
-  Exact zero movement (`tau = 0` and `se = 0`) maps to statistic 0.0, the least
-  extreme outcome; any other undefined case stays NaN. Fewer than 5 usable placebos is a refusal
-  (`p = NaN`, reason in `extras["refusal"]`), never a fake p.
+  could have made the difference between how far the two sides moved. It is careful: where shocks or
+  a season hit all units it also doubts most of the groups that are right (.55 to 1.00 of 60
+  simulated tables each). A failed check says that the table cannot tell, not that the group is
+  wrong.
+* **`tau_randomization_test`** (audit item 5): two-sided **studentized** statistic `|tau_p / se_p|`.
+  With a unit column the policy is handed to other sets of as many units, drawn from **all** units,
+  treated and untreated alike. If the policy did nothing, every such set was equally likely, so the
+  rank of the real one is exact for any number of treated units; drawing from the untreated alone is
+  not, and leaves nothing to draw when most units are treated. Without a unit column, placebo groups
+  are **matched in shape**: the same number of covariate profiles without `s_tau` records, the same
+  `T0`, the same constrained dimensions, `s_tau` records removed. Where the group has several
+  profiles, the placebos are widened by the ratio of a t-quantile (degrees of freedom: the number of
+  other profiles less one) to a normal one, because how far such sets stray is only known from the
+  few others. Without an effect p ≤ .05 then came out in .035 to .050 of 200 simulated tables each
+  of five shapes (.045 to .070 without the widening). Exact zero movement (`tau = 0` and `se = 0`)
+  maps to statistic 0.0, the least extreme outcome; any other undefined case stays NaN. Fewer than 5
+  usable placebos is a refusal (`p = NaN`, reason in `extras["refusal"]`), never a fake p.
 * **Opt-in fallback inference** (issue #55; `fallback="permutation"` /
   `--fallback-inference permutation`): when the matched placebo pool refuses, the treated
   profile set is label-permuted over ALL profiles on the FULL panel (`s_tau` records kept),
@@ -309,14 +320,17 @@ natex decision, documented here and in docstrings.
 4. **Poisson count-treatment variant deferred** (audit 19 notes it; Bernoulli covers the
    binary case in scope).
 5. **The null keeps each unit's own history** instead of a fitted parametric process (see the
-   battery above). It costs power where take-up is fuzzy and few units are treated: a rise of 1.5
-   standard deviations in 5 units is found in .25 of tables, 3 standard deviations in 2 units in
-   .62, take-up by people within states in .67. The draws keep every change of the data and only
-   move it to another date. One unit alone, or a group beside others that changed at other dates,
-   can therefore hardly stand out, however large its change. If the p-value is above .05 and the
-   draws hardly ever reach the find once the units that clearly changed have lost their step (and a
-   single unit moves as the others do), natex says "named, not tested" with the reason and gives no
-   p-value.
+   battery above). It costs power where take-up is fuzzy and few units are treated: in 60 simulated
+   tables each of 20 units and 16 periods a rise of 1.5 standard deviations in 5 units is found in
+   .42, 3 standard deviations in 2 units in .75, in 4 of 12 units over ten periods in .78, and
+   take-up by people within states (15 a year in each of 14 states over ten years, up from .3 to .5
+   in four of them) in .22. The draws keep every change of the data and only move it to another
+   date. A group beside others that changed at other dates can therefore hardly stand out, however
+   large its change, and the p-value of one unit alone would judge the date and not the change (the
+   same jump got .025 in the middle of a table and .4 elsewhere). If the draws hardly ever reach the
+   find once the units that clearly changed have lost their step (and a single unit moves as the
+   others do), natex says "named, not tested" with the reason and gives no p-value: for one unit
+   always, for a group if its p-value is above .05.
 6. **Estimation uses the full pre/post split** at `T0` (`t < T0` / `t >= T0`), not the scan
    window — Eq 6.17/6.18 as printed. See the Prop 99 magnitude reconciliation below.
 7. **Staggered adoption** is handled where policies are recorded: by imputation, one effect per
