@@ -88,7 +88,7 @@ from natex.sweep.lots import LEAST, Arrivals, arrivals, by_event, by_the_day
 from natex.sweep.season import cycles_of, seasonal
 from natex.sweep.since import clearer, parted, since_then
 from natex.sweep.spells import SPELL, Scanners, by_counting, counted, exact_ends, in_series
-from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, subset_break
+from natex.sweep.subset import FEWEST_PERIODS, FEWEST_UNITS, Subset, subset_break
 from natex.sweep.trial import compare
 
 KINDS = ("jump", "kink")
@@ -99,6 +99,7 @@ KINDS_OF = {"policy": ("jump",), "waves": ("jump",), "trial": ("jump",), "subset
 ROWS = "number of rows"
 REFINE_BELOW = 0.05  # only breaks worth reporting get an exact position
 SMOOTH = 0.02  # p-value of "the gap to the others is a smooth curve" up to which it broke
+MOST_PLACES = 10  # dates at which that is asked, where periods were put together
 FEWEST_ROWS = 20  # of a unit whose rows are counted
 MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
 ROWS_A_STEP = 20  # that a rule has for each of its limits
@@ -1783,6 +1784,25 @@ def _waves_test(table, job, key) -> Test:
                 int(e.counts[:, 1].sum()), job.label, e.reason, rows=int(e.counts.sum()))
 
 
+def _broke_away(x, y, flag, rng, s: Subset, replicas, independent) -> tuple[float, float, float]:
+    """(p-value, last period before, first one after): did the gap between the group and the others
+    break at that date, or is it a smooth curve? Where periods were put together the change may
+    have begun in any of them. Each is asked, and the clearest answer is one of that many."""
+    def asked(at: float) -> float:
+        gap = group_break(x, y, flag, rng, at=at, kinds=("jump",), replicas=replicas,
+                          independent=independent).tests["jump"]
+        return float(np.nan_to_num(gap.p_value, nan=1.0))
+
+    if s.together == 1:
+        return asked(s.cutoff), s.around[0], s.cutoff
+    seen = np.unique(x[np.isfinite(x) & np.isfinite(y)])
+    places = seen[(seen > s.around[0]) & (seen <= s.around[1])]
+    places = places[np.unique(np.linspace(0, places.size - 1, MOST_PLACES).astype(int))]
+    p = [asked(float(at)) for at in places]
+    at = float(places[int(np.argmin(p))])
+    return min(1.0, len(p) * min(p)), float(seen[seen < at].max()), at
+
+
 def _subset_test(table, job, key, rng, replicas) -> Test:
     """Did some units change while the others did not?
 
@@ -1812,20 +1832,19 @@ def _subset_test(table, job, key, rng, replicas) -> Test:
         y = table.along(job.running, key).values
         s = subset_break(x, y, unit, rng, replicas=replicas, alone=alone)
         ok = np.isfinite(x) & np.isfinite(y) & (unit >= 0)
-    p = s.p_value
+    p, before, at = s.p_value, s.around[0], s.cutoff
     if p <= REFINE_BELOW:
         flag = np.where(unit >= 0, np.isin(unit, s.moved), np.nan)
         if rows:  # the share of the group among all rows
             scanner, b = row_scanner(x[ok], at=s.cutoff)
             gap = scanner.scan(b.mean(flag[ok]), rng, replicas=replicas, rows=flag[ok])["jump"]
+            smooth = float(np.nan_to_num(gap.p_value, nan=1.0))
         else:
-            gap = group_break(x, y, flag, rng, at=s.cutoff, kinds=("jump",), replicas=replicas,
-                              independent=table.dependent(job.running, key) is None).tests["jump"]
-        smooth = float(np.nan_to_num(gap.p_value, nan=1.0))
+            smooth, before, at = _broke_away(x, y, flag, rng, s, replicas, table.dependent(
+                job.running, key) is None)
         p = p if smooth <= SMOOTH else max(p, smooth)
-    t = BreakTest("jump", s.cutoff, s.around, (s.around[0], s.cutoff), s.score, p,
-                  float("nan"), 0.0, 0, s.n, int((x[ok] < s.cutoff).sum()),
-                  int((x[ok] >= s.cutoff).sum()), s.reason)
+    t = BreakTest("jump", at, s.around, (before, at), s.score, p, float("nan"), 0.0, 0, s.n,
+                  int((x[ok] < at).sum()), int((x[ok] >= at).sum()), s.reason)
     return replace(_record(job, key, t), moved=tuple(str(m) for m in levels[s.moved]),
                    without=job.without)
 

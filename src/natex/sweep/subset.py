@@ -45,6 +45,7 @@ FEWEST_UNITS = 6
 MOST_UNITS = 400
 FEWEST_PERIODS = 10
 EDGE = 4  # periods before and after a break, as in every comparison of groups
+CLOSEST = 2  # the same where each of them stands for several periods of the table
 MOST_PERIODS = 120
 MOST_CELLS = 4_000_000  # numbers in memory at once
 WIDTHS = (3, 6, 12, 24)
@@ -69,6 +70,7 @@ class Subset:
     around: tuple[float, float]  # last period before the cutoff, second one after it
     n: int
     reason: str | None = None
+    together: int = 1  # periods of the table that were looked at as one
 
 
 def _nothing(reason: str, n: int = 0) -> Subset:
@@ -128,14 +130,14 @@ def _step(value: np.ndarray, weight: np.ndarray) -> np.ndarray:
     return np.sqrt(_shared(_mean(d**2), n / 1.5))  # neighbouring changes share one value
 
 
-def _dates(periods: int, w: int) -> np.ndarray:
+def _dates(periods: int, w: int, edge: int = EDGE) -> np.ndarray:
     """Periods that can be the first one after a break, for windows of w periods. The size of a
     break near either end of the table cannot be measured, so nothing is looked for there."""
-    edge = max(w, EDGE)
+    edge = max(w, edge)
     return np.arange(edge, periods - edge + 1)
 
 
-def _changes(value: np.ndarray, weight: np.ndarray, w: int) -> np.ndarray:
+def _changes(value: np.ndarray, weight: np.ndarray, w: int, edge: int = EDGE) -> np.ndarray:
     """Average of the w periods from c on minus that of the w before, per unit and date c, in
     units of its noise for a weight of one. With w = 0 it is all periods from c on and before."""
     def add_up(v: np.ndarray, first: np.ndarray, end: np.ndarray) -> np.ndarray:
@@ -143,7 +145,7 @@ def _changes(value: np.ndarray, weight: np.ndarray, w: int) -> np.ndarray:
         return run[..., end] - run[..., first]
 
     periods = value.shape[-1]
-    c = _dates(periods, w)
+    c = _dates(periods, w, edge)
     few = (w + 1) // 2 or 2
     total = np.where(weight > 0, value, 0.0) * weight
     sides, noise = [], 0.0
@@ -166,15 +168,16 @@ def _widths(periods: int) -> list[int]:
     return [w for w in some if periods - 2 * w + 1 >= max(5, w)] + [0]
 
 
-def _can_be_dated(count: np.ndarray) -> bool:
+def _can_be_dated(count: np.ndarray, edge: int = EDGE) -> bool:
     """Is there a date for every width at which enough units are seen before and after it? Where
     states are surveyed every other year, half of them in even years, a window of three years knows
     nothing about anybody."""
     seen = (count > 0).astype(float)
-    return all(np.isfinite(_changes(seen, seen, w)).any() for w in _widths(count.shape[1]))
+    return all(np.isfinite(_changes(seen, seen, w, edge)).any() for w in _widths(count.shape[1]))
 
 
-def _looks(value: np.ndarray, weight: np.ndarray, typical: list[np.ndarray] | None = None):
+def _looks(value: np.ndarray, weight: np.ndarray, edge: int,
+           typical: list[np.ndarray] | None = None) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """Changes in usual changes for every width: (list of arrays, typical size at every date).
 
     ``value`` and ``weight`` have units and periods as their last two axes, and so have the
@@ -183,7 +186,7 @@ def _looks(value: np.ndarray, weight: np.ndarray, typical: list[np.ndarray] | No
     step = _step(value, weight)
     out, sizes = [], []
     for i, w in enumerate(_widths(value.shape[-1])):
-        d = _changes(value, weight, w) / step
+        d = _changes(value, weight, w, edge) / step
         if typical is None:
             known = np.isfinite(d)
             squares = (np.where(known, d, 0.0) ** 2).sum(axis=(0, 1))
@@ -368,16 +371,16 @@ def _p_value(null: np.ndarray, top: np.ndarray) -> tuple[float, int, int]:
 
 def _by_chance(
     value: np.ndarray, weight: np.ndarray, shocks: np.ndarray, r: np.ndarray, tops: Callable,
-    rng: np.random.Generator, replicas: int,
+    rng: np.random.Generator, replicas: int, edge: int,
 ) -> tuple[float, int, list[np.ndarray], np.ndarray]:
     """(p-value of the largest of ``tops``, its width, the changes per width, the usual tops)"""
     null, typical, looks, result = None, None, [], (1.0, 0, 0)
     batch = int(np.clip(MOST_CELLS // value.size, 20, 200))
     while null is None or null.shape[0] < replicas:
         b = FIRST_LOOK if null is None else min(replicas - null.shape[0], batch)
-        made, typical = _looks(_null_panels(shocks, r, weight, rng, b), weight, typical)
+        made, typical = _looks(_null_panels(shocks, r, weight, rng, b), weight, edge, typical)
         if null is None:
-            looks = _looks(value, weight, typical)[0]
+            looks = _looks(value, weight, edge, typical)[0]
         null = tops(made) if null is None else np.r_[null, tops(made)]
         result = _p_value(null, tops([z[None] for z in looks])[0])
         if result[2] > 10:
@@ -415,7 +418,9 @@ def subset_break(
         if use.size < FEWEST_UNITS:
             return _nothing(f"only {use.size} units seen often enough (need {FEWEST_UNITS})", n)
         count, total, squares = (c[use] for c in cells)
-        if _can_be_dated(count) and (together == 1 or np.median((count > 0).mean(axis=1)) > 0.7):
+        edge = max(CLOSEST, -(-EDGE // together))
+        if _can_be_dated(count, edge) and (
+                together == 1 or np.median((count > 0).mean(axis=1)) > 0.7):
             break
         periods = periods or start.size
         most = periods // (together + 1)
@@ -426,7 +431,7 @@ def subset_break(
             np.nanmax(np.abs(np.diff(_cells(value), axis=1)), axis=1)) == 0:
         return _nothing("most units never change", n)
 
-    widths, dates, even = _widths(start.size), _dates(start.size, EDGE), value
+    widths, dates, even = _widths(start.size), _dates(start.size, edge, edge), value
     for _ in range(2):  # up, and down again
         even = _levelled(even, np.arange(use.size), dates)
 
@@ -441,14 +446,14 @@ def subset_break(
                 score, sign = _score(z)
                 at = int(score.argmax())
                 who, score = _best_set(z[:, at], sign[at]), score[at]
-            return who, int(_dates(start.size, widths[best])[at]), float(score)
+            return who, int(_dates(start.size, widths[best], edge)[at]), float(score)
 
         # what may have changed, and what is usual without those shocks
         plain = _shocks(value, upper)[1]
         left, odd = value, []
         for r in (plain, _shocks(even, upper)[1]):
             _, best, looks, _ = _by_chance(
-                value, weight, _shocks(value, r=r)[0], r, tops, rng, FIRST_LOOK)
+                value, weight, _shocks(value, r=r)[0], r, tops, rng, FIRST_LOOK, edge)
             who, c, _ = place(looks, best)
             odd.append((who, c))
             left = _levelled(left, who, dates[np.abs(dates - c) <= 2])
@@ -457,7 +462,7 @@ def subset_break(
         shocks = _shocks(left, r=r)[0]
         for who, c in odd:
             shocks[who, c] = np.nan
-        p, best, looks, level = _by_chance(value, weight, shocks, r, tops, rng, replicas)
+        p, best, looks, level = _by_chance(value, weight, shocks, r, tops, rng, replicas, edge)
         return p, *place(looks, best), looks, level
 
     p, who, c, score, looks, level = clearest(_several)
@@ -475,4 +480,5 @@ def subset_break(
             _, who, c, score = one[:4]
         p = min(1.0, 2 * min(one[0], p))
     return Subset(float(start[c]), float(p), float(score), units[use[who]],
-                  (float(start[c - 1]), float(start[min(c + 1, start.size - 1)])), n)
+                  (float(start[c - 1]), float(start[min(c + 1, start.size - 1)])), n,
+                  together=together)

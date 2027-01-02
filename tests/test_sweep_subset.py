@@ -125,6 +125,36 @@ def test_states_that_are_surveyed_every_other_year_can_be_searched(moved):
     assert found.reason == "the units are seen too rarely, each in other periods"
 
 
+def test_a_change_may_begin_in_the_second_of_two_years_put_together():
+    """The search looks at two years at a time here. Whether the group broke away at once was then
+    asked for the first of the two years only. Where the change came in the second, the year
+    between spoiled the answer, and every third large change was thrown away."""
+    for seed in (0, 3, 6, 12):
+        t, y, unit = panel(np.random.default_rng(seed), units=16, periods=40, moved=(4, 7, 8, 11),
+                           at=21, effect=8)
+        seen = (t + unit) % 2 == 0
+        table = build_table(pd.DataFrame({"state": np.array(STATES)[unit[seen]],
+                                          "year": 1980 + t[seen], "rate": y[seen]}))
+        job = next(j for j in plan(table, designs=["subset"]) if "rate" in j.targets)
+        found = run_job(table, job, np.random.default_rng(0))[0]
+        assert found.p_value < 0.01, seed
+        assert set(found.moved) == {STATES[k] for k in (4, 7, 8, 11)}
+        assert found.cutoff == 2001 and found.gap == (2000, 2001)
+
+
+@pytest.mark.parametrize("at", [6, 34])
+def test_two_years_put_together_do_not_push_the_ends_further_in(at):
+    """Four periods before and after a break are needed. Where two years were put together these
+    were eight years, and every large change in the first or last of them was lost."""
+    for seed in range(4):
+        t, y, unit = panel(np.random.default_rng(seed), units=16, periods=40, moved=(4, 7, 8, 11),
+                           at=at, effect=8)
+        seen = (t + unit) % 2 == 0
+        found = subset_break(t[seen], y[seen], unit[seen], np.random.default_rng(0))
+        assert found.p_value < 0.01 and sorted(found.moved) == [4, 7, 8, 11], seed
+        assert found.cutoff == at
+
+
 @pytest.mark.filterwarnings("error")
 def test_few_units_with_many_gaps_get_a_reason():
     """Too few of twelve units are seen around the same date, in this table or in the shuffled
