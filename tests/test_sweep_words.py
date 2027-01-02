@@ -971,6 +971,19 @@ def test_an_open_search_for_the_wrong_design_names_the_right_one():
                            "distinct values. For a jump along year ask for its")
 
 
+def test_states_with_too_few_rows_each_are_no_missing_column():
+    """Eighteen states, each surveyed every third year: "a column with at least 6 units" was there,
+    but none of them had enough rows."""
+    state, year = (k.ravel() for k in np.indices((18, 27)))
+    there = (state + year) % 3 == 0
+    df = pd.DataFrame({"state": [f"S{k:02d}" for k in state], "year": 1990 + year,
+                       "score": np.random.default_rng(0).normal(size=state.size).round(3)})[there]
+    r = sweep(df, designs=["subset"], replicas=99)
+    assert r.notes[-1] == (
+        "nothing to test with subset: it needs a date with at least 10 distinct values and a "
+        "column with at least 6 units. state was not used: no category with at least 12 rows")
+
+
 def test_a_named_column_under_the_wrong_design_gets_the_right_one():
     """"Minwage: it is set aside" was said about the amount that the same table has an effect for,
     and "it needs a date with at least 10 distinct values" in a table of twenty years."""

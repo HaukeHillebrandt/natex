@@ -100,13 +100,12 @@ class _Units:
             error = sum((PRIOR * usual + q) / (PRIOR + k - 1) / k for q, k in zip(inside, n))
             size = (total[0] / n[0] - total[1] / n[1]) ** 2 / error
             gap = mean[0] - mean[1]
-            each = np.nanmean(
-                np.where(np.isfinite(gap), 1 / count[0] + 1 / count[1], np.nan), axis=1
-            )
+            both = np.isfinite(gap)  # periods with rows of both sides; there may be none
+            each = np.where(both, 1 / count[0] + 1 / count[1], 0.0).sum(axis=1) / both.sum(axis=1)
             scale = self.noise * each[:, None]
             rest, free = _left(gap, self.first, self.m)
             jump = rest / scale
-            whole = np.where(np.isfinite(gap), gap, 0.0)
+            whole = np.where(both, gap, 0.0)
             curve = (whole**2).sum(axis=1) - ((whole @ self.smooth) ** 2).sum(axis=1)
             smooth = np.maximum(curve, 0.0)[:, None] / scale
             size = size / np.maximum(1.0, jump / np.maximum(free, 1))

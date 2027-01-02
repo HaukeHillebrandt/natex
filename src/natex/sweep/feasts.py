@@ -258,12 +258,18 @@ def _sums(per_day: np.ndarray, feast: Feast) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _p_value(z: np.ndarray) -> float:
-    """Of the real calendar among the moved ones, whose spread sets the scale."""
+    """Of the real calendar among the moved ones, whose spread sets the scale. A shop that closes on
+    a few days of the year is open on nearly all of theirs: there is no such scale then, and what
+    counts is how many of them show as much."""
     null = z[1:][np.isfinite(z[1:])] ** 2
-    usual = np.median(null) / CHI2_MEDIAN if null.size else 0.0
-    if not np.isfinite(z[0]) or usual <= 0:
+    most = max(null.max(initial=0.0), z[0] ** 2)
+    if not null.size or not most > 0:  # no answer, or the same on every day
         return float("nan")
-    return tail_p_value(null / usual, float(z[0] ** 2 / usual))
+    null[null < 1e-18 * most] = 0.0  # rounding
+    usual = np.median(null) / CHI2_MEDIAN
+    if usual > 0:
+        return tail_p_value(null / usual, float(z[0] ** 2 / usual))
+    return float((1 + (null >= (1 - 1e-9) * z[0] ** 2).sum()) / (1 + null.size))
 
 
 def _spread(x: np.ndarray) -> float:
@@ -393,7 +399,7 @@ def around(
     out = _of_counts(np.minimum(rows, 1) if once else rows, cal) if values is None else _of_values(
         rows, np.bincount(at, values[use] - level, minlength=cal.size), cal)  # sums stay exact
     if out.reason is None and np.isnan(out.p_value):
-        return unanswered("almost the same on every day: nothing says what is usual")
+        return unanswered("the same on every day: nothing says what is usual")
     return out if out.reason else replace(out, left=out.left + level, right=out.right + level)
 
 

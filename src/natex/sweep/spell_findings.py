@@ -71,6 +71,7 @@ from natex.sweep.findings import (
     changed_elsewhere,
     grade_of,
     in_averages,
+    nobody_beside,
     parallel_before,
     season_words,
     step_name,
@@ -411,7 +412,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
     alone = ids is None
     s = group_series(r.values, v.values, g.values, split=borders(t, first, end), panel=panel)
     if s is None:
-        raise TooLittle("too few rows of the group or of the others next to the spell")
+        raise nobody_beside(r.values, v.values, g.values, panel, "spell")
 
     def course(q: GroupSeries, a: float = first, z: float = end) -> Course:
         return Course(q.center, q.difference, q.weights, (q.start >= a) & (q.start < z),

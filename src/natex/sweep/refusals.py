@@ -227,12 +227,12 @@ def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None,
     named. Then it is their fault and that of no other column."""
     if not named and (why := _only_steps(table, rel)) is not None:
         return f"{NOTHING}: {why}"
+    unused = [f"{c} was not used: {why}" for c, why in table.skipped.items()
+              if "ignored" not in why][:3]
     if not designs:
-        unused = [f"{c} was not used: {why}" for c, why in table.skipped.items()
-                  if "ignored" not in why]
         return "; ".join((f"{NOTHING}: a sweep needs a date or a measured variable with at least "
                           f"{AXIS} distinct values, and a second column", *_few_dates(table),
-                          *unused[:3]))
+                          *unused))
     if named:
         said = [n.removeprefix(f"{NO_ANSWER} for ") for n in named]
         return f"{NOTHING} with {any_of(list(designs))}: " + "; ".join(  # its name once is enough
@@ -251,6 +251,7 @@ def nothing_to_test(table: ColumnTable, designs: Sequence[str] | None,
         other += [
             f" {v.key}: {no_steps(table, v, named=False)}" for v in table.of_kind("numeric")[:3]
         ]
+    other += [f" {u}" for u in unused]
     return f"{NOTHING} with {any_of(list(designs))}: {'; '.join(needs)}" + (
         f".{'.'.join(other)}" if other else "")
 

@@ -1953,13 +1953,24 @@ def other_labels(table: ColumnTable, t: Test) -> tuple[list[Check], str]:
     return _other_label(table, table[t.group], x, plain(raw), edges, t, raw.source)
 
 
+def nobody_beside(x: np.ndarray, y: np.ndarray, flag: np.ndarray, panel: bool, place: str
+                  ) -> TooLittle:
+    """Why there is no course of the gap between a group and the others."""
+    known = np.isfinite(x) & np.isfinite(y)
+    both = np.intersect1d(x[known & (flag == 1)], x[known & (flag == 0)]).size
+    if panel and both < 2 * BESIDE:
+        return TooLittle("the group and the others are " + (
+            f"seen together in only {both} periods" if both else "never seen at the same time"))
+    return TooLittle(f"too few rows of the group or of the others next to the {place}")
+
+
 def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """One group leaves the path of all others."""
     v, g = table.along(r.key, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
     x, y, flag, c, panel = r.values, v.values, g.values, t.cutoff, table.periods(r.key)
     s = group_series(x, y, flag, split=borders(t, c), panel=panel, shared=2 * BESIDE)
     if s is None:
-        raise TooLittle("too few rows of the group or of the others next to the break")
+        raise nobody_beside(x, y, flag, panel, "break")
     drift = t.df > 0
     gap = gap_effect(s, c, t.kind, rho=t.rho, drift=drift, own=True)
     reach = float(max(c - s.center[0], s.center[-1] - c))

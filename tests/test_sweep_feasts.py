@@ -248,15 +248,43 @@ def test_two_years_are_too_few():
     assert tests and all(np.isnan(t.p_value) and t.reason for t in tests)
 
 
-def test_what_is_the_same_on_almost_every_day_gets_a_reason():
-    """Nearly all firms told their name. Nothing says then what is usual around a date: there was no
-    p-value, and no word about it."""
+def test_what_is_the_same_on_almost_every_day_can_be_answered():
+    """Nearly all firms told their name. Nothing says then what is usual around a date, and there
+    was no p-value. But nothing happened at the feast, and that is an answer."""
     day = np.arange(_day("2010-01-01"), _day("2020-12-31"))
     told = np.where(day == day[700], 0.0, 1.0)
     for feast in FEASTS[:2]:
-        m = around(day, calendars(feast, day, np.random.default_rng(0), 99), values=told)
+        cal = calendars(feast, day, np.random.default_rng(0), 99)
+        m = around(day, cal, values=told)
+        assert m.reason is None and m.p_value == 1.0
+        m = around(day, cal, values=np.ones(day.size))
         assert np.isnan(m.p_value)
-        assert m.reason == "almost the same on every day: nothing says what is usual"
+        assert m.reason == "the same on every day: nothing says what is usual"
+
+
+def test_rare_days_that_miss_or_meet_a_feast_by_chance_are_no_effect():
+    day, feast = np.arange(_day("2010-01-01"), _day("2020-12-31")), FEASTS[0]
+    rng, p = np.random.default_rng(0), []
+    cal = calendars(feast, day, rng, 199)
+    for k in np.tile([3, 10, 30, 60], 60):
+        odd = np.isin(np.arange(day.size), rng.choice(day.size, k, replace=False))
+        p.append(around(day, cal, values=odd.astype(float)).p_value)
+    assert np.isfinite(p).all() and np.mean(np.array(p) <= 0.05) <= 0.07
+
+
+def test_what_happens_at_one_feast_and_on_no_other_day_is_found():
+    """A shop that closed at Easter and never else was called "almost the same on every day"."""
+    day, feast = np.arange(_day("2010-01-01"), _day("2021-01-01")), FEASTS[0]
+    shut = _in_a_feast(day, feast.name, feast.days)
+    df = pd.DataFrame({"day": day.astype("datetime64[D]").astype(str),
+                       "open": np.where(shut, "no", "yes")})
+    r = sweep(df, rng=np.random.default_rng(0), designs=["feast"])
+    asked = r.tests.set_index("label")
+    assert asked.p_value[feast.name] < 0.001
+    assert [f.headline for f in r.findings] == [
+        f"A drop in the share of rows with open at {feast.name}"]
+    other = asked.drop(index=feast.name)  # nothing at all happens there
+    assert (other.p_value.isna() | (other.p_value > 0.05)).all()
 
 
 def test_a_feast_that_stays_in_its_season_cannot_be_told_from_it():
@@ -324,7 +352,7 @@ def test_three_feasts_need_rows_to_expect():
     many = _easter(np.repeat(days, np.random.default_rng(0).integers(1, 4, days.size)))[1]
     assert many.reason is None and np.isfinite(many.p_value)
     always = _easter(np.repeat(days, 2))[1]  # two rows on every day: nothing ever strays
-    assert np.isnan(always.p_value) and always.reason.startswith("almost the same on every day")
+    assert np.isnan(always.p_value) and always.reason.startswith("the same on every day")
     assert _easter(_few_launches(0, years=8, a_year=60))[1].reason is None
 
 

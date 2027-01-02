@@ -270,6 +270,23 @@ def test_a_few_years_with_most_of_the_answers_leave_enough_years(seed):
     assert found.p_value < 0.01 and sorted(found.moved) == list(moved)
 
 
+def test_a_group_that_is_never_seen_together_with_the_others_gets_the_true_reason(recwarn):
+    """Six states are surveyed in even years and ten in odd ones, and the six change. That there
+    are "too few rows of the group or of the others" was not so."""
+    rng = np.random.default_rng(7)
+    i, t = (k.ravel() for k in np.indices((16, 40)))
+    even = i < 6
+    y = 50 + rng.normal(0, 3, 16)[i] + rng.normal(size=i.size) + 5 * (even & (t >= 20))
+    there = (t % 2 == 0) == even
+    d = pd.DataFrame({"state": np.array(STATES)[i], "year": 1980 + t, "score": y.round(3)})[there]
+    r = sweep(d, rng=np.random.default_rng(0), designs=["subset"])
+    found = r.tests.sort_values("p_value").iloc[0]
+    assert found.p_value < 0.001 and sorted(found.moved) == STATES[:6]
+    assert not r.findings
+    assert "; ".join(r.notes).endswith("the group and the others are never seen at the same time")
+    assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+
+
 def test_few_units_with_many_gaps_get_a_reason():
     """Too few of twelve units are seen around the same date, in this table or in the shuffled
     ones. The search divided by a usual size of 0 there."""
