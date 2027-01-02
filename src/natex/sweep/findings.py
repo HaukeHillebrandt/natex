@@ -1869,7 +1869,7 @@ def _same_number(table: ColumnTable, f: Finding, rng: np.random.Generator) -> No
     n = min(tests, key=lambda n: n.p_value)
     p = min(1.0, len(tests) * n.p_value)
     if p > 0.05:
-        return f.add(Check(SAME_NUMBER, True, f"the number of {rows} does not change {moment} "
+        return f.add(Check(SAME_NUMBER, True, f"no clear change in the number of {rows} {moment} "
                            f"(p = {p:.2g})"))
     of = rows if n.target == ROWS else f"{rows} with {t.group}"
     counted = _by_design(table, n, rng, False, ())

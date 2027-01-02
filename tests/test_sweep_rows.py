@@ -55,7 +55,7 @@ def test_more_rows_and_another_average_since_the_same_day_are_one_event():
 def test_an_average_that_changes_alone_passes_and_so_does_a_number_of_rows():
     f, = _sweep(_register(then=60)).found
     assert f.test.target == "amount" and _number(f).passed is True
-    assert "does not change at that moment" in _number(f).detail
+    assert "no clear change in the number of rows at that moment" in _number(f).detail
     assert "not even which" not in f.assumption and "as well" not in f.sentence
     f, = _sweep(_register(rise=0)).found
     assert f.test.design == "arrivals" and _number(f) is None
