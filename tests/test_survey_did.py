@@ -1458,6 +1458,18 @@ def test_a_single_state_that_took_up_more_is_named_not_tested():
     assert "only one unit changed" in scan["not_tested"] and scan["corrected_p"] is None
 
 
+@pytest.mark.parametrize("noise, sure", [(0.02, True), (0.25, False)])
+def test_a_group_that_may_have_moved_early_is_used_with_that_caveat(noise, sure):
+    """With much noise the quiet check lets an early move of more than half of the change pass."""
+    d, rng = panel(), np.random.default_rng(3)
+    d["voucher"] = 0.5 * d["law"] + rng.normal(0, noise, len(d))
+    r = run_family(d[["state", "year", "voucher", "wage"]], "did", treatment="voucher", q=39)
+    scan, = r.diagnostics["searched"]["take_up_scans"]
+    assert scan["corrected_p"] <= 0.05 and scan["quiet_before"] is True
+    said = [c for c in r.diagnostics["caveats"] if "was quiet before 2004, but an earlier move" in c]
+    assert len(said) == (not sure), r.diagnostics["caveats"]
+
+
 def test_a_column_that_could_not_describe_who_took_up_says_so():
     d, rng = panel(effect=0.0), np.random.default_rng(1)
     d["voucher"] = 0.5 * d["law"] + rng.normal(0, 0.05, len(d))

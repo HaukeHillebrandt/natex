@@ -352,10 +352,10 @@ def _passfail(x) -> str:
 
 
 def did_check(summ: dict, name: str) -> str:
-    """Passed, failed, or that the check could not be computed, and why."""
+    """Passed, failed, or that the check could not be computed, and why or what stays open."""
     passed, note = summ.get(f"{name}_passed"), (summ.get("check_notes") or {}).get(name)
     said = "could not be computed" if passed is None else _passfail(passed)
-    return said + (f" ({note})" if note and not passed else "")
+    return said + (f" ({note})" if note else "")
 
 
 def _side_unknown(summ: dict) -> bool:

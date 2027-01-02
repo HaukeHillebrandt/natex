@@ -8,6 +8,7 @@ calibration and determinism.
 """
 
 import itertools
+import re
 
 import numpy as np
 import pandas as pd
@@ -247,6 +248,7 @@ def units_that_step(steps: list[tuple], seed: int = 0, n_units: int = 14, T: int
 
 @pytest.mark.parametrize("steps, why", [
     ([([0], 4, 8.0)], "only one unit changed"),
+    ([([0], 9, 8.0)], "only one unit changed"),  # in the middle, where every draw is smaller
     ([([0], 7, 8.0, 12)], "only one unit changed"),  # and changed back
     ([(range(4), 5, 4.0), (range(4, 8), 12, 4.0)],
      "few units changed, or not all at the same date"),
@@ -254,7 +256,8 @@ def units_that_step(steps: list[tuple], seed: int = 0, n_units: int = 14, T: int
     ([], "")])
 def test_a_change_that_stays_in_the_draws_is_named_not_tested(steps, why):
     """The draws keep every change of the data and only move it to another date. One unit that
-    jumped by eight standard deviations got p = .4 in this test, which looked like a no."""
+    jumped by eight standard deviations got p = .4 in this test, which looked like a no, and
+    p = .025 if it jumped in the middle of the table: both told the date, not the change."""
     ds = units_that_step(steps)
     res = suddds_scan(ds, rng=np.random.default_rng(0))
     rep = panel_randomization_test(ds, res, Q=39, rng=np.random.default_rng(1))
@@ -268,7 +271,7 @@ def test_a_change_that_stays_in_the_draws_is_named_not_tested(steps, why):
 
 def test_a_table_without_units_is_not_told_about_units():
     """Rows are people of nine regions, and one region changes. It is no "unit" that changed."""
-    ds = units_that_step([([0], 4, 8.0)], n_units=9)
+    ds = units_that_step([([0], 8, 12.0)])
     people = ds.df_input.loc[np.repeat(np.arange(len(ds.df_input)), 3)].reset_index(drop=True)
     people = people.rename(columns={"unit": "region"})
     ds = Dataset(people, DatasetSpec(treatment="theta", outcome=None, forcing=[],
@@ -352,6 +355,8 @@ def test_a_replica_keeps_levels_trends_and_common_changes_in_place():
         return _own_histories(build_panel(Dataset(df, spec)), rng)()
 
     np.testing.assert_allclose(draw(lines), lines, atol=1e-6)
+    for still in u / 3, u / 7, u * 0.1, 1e6 + t / 3, 0.1 * u * t:  # rounding is no move, nor NaN
+        np.testing.assert_allclose(draw(still), still, rtol=1e-9, atol=1e-9)
     size = np.repeat([1.0, 6.0], N // 2)[:, None]
     own = np.repeat(rng.normal(size=(N, T)) * size, 2, axis=1).ravel()
     moved = draw(lines + own) - lines
@@ -364,6 +369,57 @@ def test_a_replica_keeps_levels_trends_and_common_changes_in_place():
 # ---------------------------------------------------------------------------
 # +1-rank rule, determinism, bernoulli dispatch, argument validation
 # ---------------------------------------------------------------------------
+
+
+def own_noise(carry, n_units, T, rng, missing=0.0):
+    """Nothing happened; every unit takes ``carry`` of its ups and downs along."""
+    x = rng.normal(size=(n_units, T))
+    for k in range(1, T):
+        x[:, k] = carry * x[:, k - 1] + np.sqrt(1 - carry**2) * x[:, k]
+    df = pd.DataFrame({"unit": np.repeat(np.arange(n_units), T),
+                       "time": np.tile(np.arange(T, dtype=float), n_units), "theta": x.ravel()})
+    return Dataset(df[rng.random(len(df)) >= missing].reset_index(drop=True), DatasetSpec(
+        treatment="theta", outcome=None, forcing=[], covariates=[], time="time", unit="unit"))
+
+
+@pytest.mark.filterwarnings("ignore:Mean of empty slice")
+@pytest.mark.parametrize("carry, n_units, T, missing", [
+    (0.0, 6, 16, 0.0), (0.5, 14, 8, 0.0), (0.5, 14, 12, 0.3), (0.0, 14, 2, 0.0)])
+def test_steps_are_about_as_large_in_the_draws_as_without_a_change(carry, n_units, T, missing):
+    """What counts is a step beside how far its unit strays. Squared, short steps were up to 17%
+    too small in the draws and long ones up to 48% too large."""
+    rng, widths = np.random.default_rng(0), {T // 4 or 1, T // 2}
+
+    def steps(panel, theta):
+        """Squared steps within W of a date, averaged over units and dates, beside the variance."""
+        x = np.full((n_units, T), np.nan)
+        x[panel.unit_values[panel.unit], panel.t.astype(int)] = theta
+        x = x - np.nanmean(x, axis=1, keepdims=True)
+        x = x - np.nanmean(x, axis=0)
+        return [np.nanmean(np.square([np.nanmean(x[:, d:d + W], 1) - np.nanmean(x[:, d - W:d], 1)
+                                      for d in range(W, T - W + 1)])) / np.nanmean(x**2)
+                for W in widths]
+
+    data, drawn = [], []
+    for _ in range(200):
+        panel = build_panel(own_noise(carry, n_units, T, rng, missing))
+        draw = _own_histories(panel, rng)
+        data.append(steps(panel, panel.theta))
+        drawn.append(np.mean([steps(panel, draw()) for _ in range(5)], axis=0))
+    ratio = np.mean(drawn, axis=0) / np.mean(data, axis=0)
+    assert np.all((0.9 < ratio) & (ratio < 1.15)), ratio
+
+
+@pytest.mark.parametrize("carry, n_units, T", [(0.5, 14, 5), (0.5, 6, 5), (0.0, 6, 16)])
+def test_few_units_or_periods_give_no_more_false_alarms(carry, n_units, T):
+    """p <= .2 came out in 18, 21 and 25 of 60 tables in which nothing happened."""
+    p = []
+    for seed in range(60):
+        rng = np.random.default_rng(seed)
+        ds = own_noise(carry, n_units, T, rng)
+        res = suddds_scan(ds, rng=rng)
+        p.append(panel_randomization_test(ds, res, Q=19, rng=rng).p_value)
+    assert np.sum(np.array(p) <= 0.05) <= 6 and np.sum(np.array(p) <= 0.2) <= 15, p
 
 
 def test_plus_one_rank_exact_value():
@@ -803,6 +859,46 @@ def test_what_hits_everybody_is_no_early_move_of_the_group(table):
 def test_an_early_move_shows_in_the_gap_to_the_others(since, shared):
     """The group rises by half of its jump two or five periods early. Up to 39 of 100 passed."""
     assert np.mean([quiet(s, shared, early=1.5, since=since).passed for s in range(60)]) <= 0.02
+
+
+def test_a_passed_check_says_how_large_an_early_move_can_still_have_been():
+    """A fifth of the jump, one period early, passes in every second table. "Passed" alone hid
+    that, so the largest early move that is not ruled out stands beside the move at the date."""
+    early = [quiet(s, early=0.6, since=9) for s in range(100)]
+    passed = [r for r in early if r.passed]
+    assert 30 <= len(passed) <= 80  # the check alone cannot tell
+    assert np.mean([r.possible >= 0.6 for r in early]) >= 0.93
+    assert np.median([r.change for r in early]) == pytest.approx(3.0, abs=0.2)
+    for r in passed:
+        assert f"an earlier move of up to {r.possible:.3g} cannot be ruled out" in r.note
+        assert f"the move at the date was {r.change:.3g}" in r.note
+    # more units and periods rule out more
+    assert np.median([quiet(s, n_units=60, treated=20, loud=1.0).possible for s in range(20)]) < 0.5
+
+
+def test_a_failed_check_says_when_and_how_far_the_group_had_moved():
+    r = quiet(0, early=1.5, since=8)
+    assert r.passed is False
+    said = re.search(
+        r"in the last (\d) periods before the date the group had already moved by ([\d.]+)", r.note)
+    assert said and int(said[1]) in (1, 2, 3) and 0.9 < float(said[2]) < 2.1
+    alone = quiet(0, early=3.0, since=9)
+    assert alone.passed is False and "in the last period before the date" in alone.note
+
+
+def test_an_early_move_is_measured_against_what_the_others_did():
+    """A treatment without any noise: nothing is left open, so nothing has to be said."""
+    u, t = np.indices((8, 12))
+    for early in (0.0, 0.5):
+        x = np.arange(8.0)[:, None] + np.sin(t) + (u < 3) * np.where(t >= 6, 2.0, early * (t == 5))
+        df = pd.DataFrame({"unit": u.ravel(), "t": t.ravel(), "dose": x.ravel()})
+        panel = build_panel(Dataset(df, DatasetSpec(treatment="dose", outcome=None, forcing=[],
+                                                    covariates=[], time="t", unit="unit")))
+        group = panel.unit_values[panel.unit] < 3
+        r = anticipation_test(panel, make_discovery(panel.n, 6.0, 3.0, mask=group))
+        assert r.passed is (early == 0) and r.possible == pytest.approx(early, abs=1e-9)
+        assert r.note == ("" if r.passed else "in the last period before the date the group had "
+                          "already moved by 0.5; the move at the date was 1.83")
 
 
 def test_two_waves_before_the_date_are_enough_with_many_people():

@@ -2047,6 +2047,7 @@ def _discover_did(
                     "composition_p": comp.p_value,
                     "anticipation_shifts": list(antic.shifts),
                     "anticipation_p_holm": antic.p_holm.tolist(),
+                    "early_move": {"possible": antic.possible, "change": antic.change},
                     **({"placebo_p_holm": mix.p_holm} if mix else {}),
                     **checks,
                 },

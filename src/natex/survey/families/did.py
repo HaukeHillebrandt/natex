@@ -511,7 +511,7 @@ def _searched_policies(
                        f"{', '.join(not_scanned)}")
     notes = dict.fromkeys(left_out_notes(why_left_out(
         df, [c for c in describing if c not in attributes], s.time, unit)), columns)
-    scans, found = [], {}
+    scans, found, not_sure = [], {}, {}
     for column in columns:
         frame = df[[*attributes, unit, column]].assign(**{s.time: s.t})
         spec = DatasetSpec(treatment=column, outcome=None, forcing=[], covariates=attributes,
@@ -533,6 +533,9 @@ def _searched_policies(
                            f"not tested: {b['not_tested']}")
         if b["side_passed"] is False:
             caveats.append(f"{column} in {where}: {b['check_notes']['side']}")
+        early = b["check_notes"].get("anticipation")
+        if early and b["early_move"]["possible"] > 0.5 * abs(b["early_move"]["change"]):
+            not_sure[column] = f"{column} in {where} was quiet before {s.when(b['t0'])}, but {early}"
         for note in b["search_notes"]:
             notes[note] = [*notes.get(note, []), column]
         inside = np.ones(len(df), dtype=bool)
@@ -546,10 +549,11 @@ def _searched_policies(
                          for r in scans if "p_value" in r})
     for r in scans:
         r["corrected_p"] = None if "not_tested" in r else corrected.get(r["column"])
-    keep = [found[r["column"]] for r in scans if r.get("corrected_p") is not None
+    keep = [r["column"] for r in scans if r.get("corrected_p") is not None
             and r["corrected_p"] <= ALPHA and r["composition"] is not False
             and r["quiet_before"] is not False]
-    return keep, scans, caveats
+    caveats += [not_sure[c] for c in keep if c in not_sure]
+    return [found[c] for c in keep], scans, caveats
 
 
 # ---------------------------------------------------------------------------------------
