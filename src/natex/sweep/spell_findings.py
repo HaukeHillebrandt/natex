@@ -319,8 +319,12 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     ok = np.isfinite(r.values) & np.isfinite(v.values)
     x, y, (first, end) = r.values[ok], v.values[ok], (t.cutoff, t.end)
     ids = table.dependent(r.key, v.key)
-    alone = ids is None
-    b = bin_series(x, split=borders(t, first, end))
+    alone, periods = ids is None, table.periods(r.key)
+    b = bin_series(x, split=borders(t, first, end), periods=periods)
+
+    def among(rows: np.ndarray) -> np.ndarray:
+        """The values of these rows as if there were no others."""
+        return table.among(r, v, np.flatnonzero(ok)[rows])
 
     def noise(bins, rows) -> Noise | None:
         return of_rows(x[rows], bins.index, y[rows], bins.count) if alone else None
@@ -329,14 +333,14 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     s, inside = seen.size, (x >= first) & (x < end)
 
     def look(rows: np.ndarray):
-        scan, part = row_scanner(x[rows], serial=table.serial(r.key), kinds=())
+        scan, part = row_scanner(x[rows], serial=table.serial(r.key), kinds=(), periods=periods)
         known = noise(part, rows)
-        return (SpellScanner(scan), part.mean(y[rows]), part.start,
+        return (SpellScanner(scan), part.mean(among(rows)), part.start,
                 None if known is None else known.alone)
 
     def measure(rows: np.ndarray, a: float, z: float) -> SpellSize:
-        part = bin_series(x[rows], split=(a, z))
-        return spell_size(Course.of(part, y[rows], a, z, noise(part, rows)))
+        part = bin_series(x[rows], split=(a, z), periods=periods)
+        return spell_size(Course.of(part, among(rows), a, z, noise(part, rows)))
 
     panel = table.panel is not None
     held = _again(x, (first, end), ids[ok] if panel else None, alone, rng, look, measure)
@@ -344,8 +348,8 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     others = {k: a[ok] for k, a in table.categories.items() if k not in (r.source, v.source)}
 
     def without(keep: np.ndarray) -> float:
-        part = bin_series(x[keep], split=(first, end))
-        return spell_size(Course.of(part, y[keep], first, end), width=s.width).estimate
+        part = bin_series(x[keep], split=(first, end), periods=periods)
+        return spell_size(Course.of(part, among(keep), first, end), width=s.width).estimate
 
     raw = _held_fixed(x[near], y[near], first, end)
     kept = {k: _over(_held_fixed(x[near], y[near], first, end, a[near]), raw)
@@ -436,8 +440,12 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
     gap = gap_effect(s, first, SPELL, rho=t.rho, end=end)
     drifting = gap.pretrend_p <= 0.05
 
+    def among(rows: np.ndarray) -> np.ndarray:
+        """The values of these rows as if there were no others."""
+        return table.among(r, v, np.flatnonzero(everyone)[rows], g.values)
+
     def look(rows: np.ndarray):
-        q = group_series(x[rows], y[rows], flag[rows], panel=panel)
+        q = group_series(x[rows], among(rows), flag[rows], panel=panel)
         if q is None:
             return None
         known = of_gap(q, x[rows], y[rows], flag[rows]) if alone else None
@@ -445,7 +453,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
                 None if known is None else known.alone)
 
     def measure(rows: np.ndarray, a: float, z: float) -> SpellSize | None:
-        q = group_series(x[rows], y[rows], flag[rows], split=(a, z), panel=panel)
+        q = group_series(x[rows], among(rows), flag[rows], split=(a, z), panel=panel)
         return None if q is None else spell_size(course(q, a, z))
 
     held = _again(x, (first, end), ids[everyone] if panel else None, alone, rng, look, measure)
@@ -457,7 +465,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         rivals, p_space = np.array(list(space.effects.values())), space.p_value
 
     def without(keep: np.ndarray) -> float:
-        q = group_series(x[keep], y[keep], flag[keep], split=(first, end), panel=panel)
+        q = group_series(x[keep], among(keep), flag[keep], split=(first, end), panel=panel)
         return float("nan") if q is None else spell_size(course(q), width=n.width).estimate
 
     others = {k: a[everyone] for k, a in table.categories.items()

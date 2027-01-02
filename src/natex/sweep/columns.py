@@ -64,6 +64,7 @@ from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import _base_first, _step, find_copies, raw
 from natex.sweep.dose import by_shares, only_kinds, repeats, unit_of
 from natex.sweep.far import beyond_all, off_its_course
+from natex.sweep.follow import follow
 from natex.sweep.quantities import OF_ITS_OWN, take_apart
 from natex.sweep.ratios import computed_from
 from natex.sweep.season import Cycle, cycles_of, seasonal
@@ -125,7 +126,8 @@ class Variable:
     short: str | None = None  # what sentences call a group whose key names every member
     members: tuple[str, ...] = ()  # the units or categories that were put together to this group
     without: tuple[str, ...] = ()  # those that are neither in it nor compared with it
-    levelled: bool = False  # the usual level of every unit is taken out, see ``_follow``
+    single: np.ndarray | None = None  # where units come and go and ``values`` are the course of
+    # all of them, what each has by itself (see ``among``)
     stands: np.ndarray | None = None  # for how many rows each value does, where those of one
     # event count for less than one each and a few of them are left
     once: str | None = None  # 1 in the first of the periods that this yes/no column marks
@@ -177,7 +179,8 @@ class Variable:
         return replace(self, values=self.values[rows],
                        taken=None if self.taken is None else self.taken[rows],
                        stands=None if self.stands is None else self.stands[rows],
-                       far=None if self.far is None else self.far[rows])
+                       far=None if self.far is None else self.far[rows],
+                       single=None if self.single is None else self.single[rows])
 
 
 @dataclass(frozen=True)
@@ -287,8 +290,20 @@ class ColumnTable:
             else:
                 out = s.values - (_during(s.values, v.values, r.values, flag, *break_at[::2])
                                   if break_at is not None and len(break_at) > 2 else 0.0)
-                self._along[asked] = replace(v, values=v.values - out, season=s.every, taken=out)
+                self._along[asked] = replace(
+                    v, values=v.values - out, season=s.every, taken=out,
+                    single=None if v.single is None else v.single - out)
         return self._along[asked]
+
+    def among(self, r: Variable, v: Variable, rows: np.ndarray, flag: np.ndarray | None = None
+              ) -> np.ndarray:
+        """The values of ``v``, as it is compared along time ``r``, in some ``rows``, as if the
+        table had no others: where units come and go, those that are left are followed anew."""
+        if v.single is None:
+            return v.values[rows]
+        return _follow(replace(v, values=v.single, single=None).take(rows),
+                       self.units[self.panel.unit][rows], r.values[rows],
+                       None if flag is None else flag[rows]).values
 
     def dependent(self, x: str, y: str) -> np.ndarray | None:
         """Which rows hang together when ``y`` is compared along ``x`` (None: all independent).
@@ -554,33 +569,15 @@ def rows_needed(n: int) -> int:
 
 
 def _follow(v: Variable, unit: np.ndarray, t: np.ndarray, flag: np.ndarray | None) -> Variable:
-    """``v`` without what is fixed about the units, if some of them are not always there.
-
-    Level of the unit plus course of its group, by alternating projections. The average of every
-    group over all its rows stays what it is, and nothing changes in a balanced panel.
-    """
+    """``v`` without what is fixed about the units, if some of them are not always there."""
     side = np.zeros(t.size) if flag is None else flag
     ok = (unit >= 0) & np.isfinite(v.values) & np.isfinite(t) & np.isfinite(side)
-    if not ok.any():
+    values = follow(v.values[ok], unit[ok], t[ok], side[ok]) if ok.any() else None
+    if values is None:
         return v
-    y, side = v.values[ok], side[ok].astype(int)
-    u, period = (np.unique(x[ok], return_inverse=True)[1].ravel() for x in (unit, t))
-    cell = side * (period.max() + 1) + period
-    size, n = np.bincount(u), np.bincount(cell)
-    seen = np.unique(u * n.size + cell).size
-    if seen >= 0.995 * size.size * (period.max() + 1):
-        return v
-    level, scale = np.zeros(size.size), float(y.std())
-    for _ in range(200):
-        course = np.bincount(cell, y - level[u]) / np.maximum(n, 1)
-        new = np.bincount(u, y - course[cell]) / size
-        moved, level = float(np.abs(new - level).max()), new
-        if moved <= 1e-6 * scale:
-            break
-    usual = np.bincount(side, level[u]) / np.maximum(np.bincount(side), 1)
-    values = v.values.copy()
-    values[ok] = y - level[u] + usual[side]
-    return replace(v, values=values, levelled=True)
+    out = v.values.copy()
+    out[ok] = values
+    return replace(v, values=out, single=v.values)
 
 
 def _top(name: str, v: np.ndarray, signs: bool = False) -> float | None:

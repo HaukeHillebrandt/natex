@@ -47,6 +47,22 @@ def test_bins_never_split_ties_and_keep_every_row():
     np.testing.assert_allclose(b.mean(x), b.center)
 
 
+
+def test_the_periods_of_a_panel_are_put_together_by_their_number():
+    """Two days make one value, however many shops are there on each of them: where some values
+    hold one day and others two, a day on which all sell more shows here and disappears there."""
+    x = np.repeat(np.arange(200.0), np.random.default_rng(0).integers(1, 8, 200))
+    b = bin_series(x, periods=True)
+    assert b.start.size == 100 and np.all(b.end - b.start == 1)
+    assert np.unique(np.diff(np.unique(bin_series(x).start))).size > 1
+    c = bin_series(x, split=51.0, periods=True)
+    assert 51.0 in c.start and c.start.size == 101
+    few = bin_series(x[x < 120], periods=True)
+    assert np.array_equal(few.start, np.arange(120.0)) and np.array_equal(few.start, few.end)
+    three = bin_series(np.arange(301.0), 120, periods=True)
+    assert np.unique(three.count).tolist() == [3, 4] and (three.count == 4).sum() == 1
+
+
 def test_planted_jump_is_found_at_the_right_place():
     x, y = _jump()
     out = scan_breaks(x, y, np.random.default_rng(1))["jump"]

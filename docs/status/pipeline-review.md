@@ -262,11 +262,44 @@ four of 16 places rise by 6 SD, and one income of a random place and year is ten
 natex named the four in 12 of them. In eight it added places that had not moved, in three it told of
 a year in which all four were up, which was the wrong number of one of them, and in four it said
 nothing. Where eight places adopt a law at different times, it said nothing in 19 of 30 such panels,
-and its other eleven answers were too large by a third or more. Now a single value that lies far from
-everything around it counts for its own unit only, and a note names it. natex names the four in all
-30 panels and the effect of the law in all 30, with the same size as without the wrong number. In
-287 tables of Epoch it finds such values in 13 columns. In the same way three good years of one
+and its other eleven answers were too large by a third or more. Now a single value that lies far
+from everything around it counts for its own unit only, and a note names it. natex names the four in
+all 30 panels and the effect of the law in all 30, with the same size as without the wrong number.
+In 287 tables of Epoch it finds such values in 13 columns. In the same way three good years of one
 place were told of all four that had risen before. Now they are told of that place.
+
+Long tables were looked at more coarsely than short ones. Where one place is compared with the
+others, natex put three months together from the 61st month on, and in a table of ten years a change
+needed ten months on both sides. Of 20 made-up tables of six years in which one of eight places
+rises for good by 2 SD it told the rise in one, and of 20 tables of ten years in eight. Now up to
+120 periods stay as they are, and four of them on either side are enough. The rise is told in 12 and
+in 15 of the same tables, and 240 tables in which nothing happens give five finds instead of six.
+
+Units that come and go made breaks. In a table of job adverts most towns are there for some months
+only. natex took the average of each town out. But a town whose numbers wander lies far from its
+average on the day it leaves, and then all others seemed to change. Besides, days were put together
+by their rows, so that one point of the series was five days long where few towns were there and two
+days elsewhere. In 300 made-up tables 20 shops wander, most of them join late or leave early, and
+nothing else happens. Half of the shops against the other half had a jump with p ≤ 0.01 in 20 of
+these tables and a bend in 35, where it should be three each. Now it is two and three. The average
+of all shops had such points, too, in every table of more than 120 days, even where nobody comes or
+goes: of 25 tables of 200 days 14 had a bend at the 5% level, and now one has.
+
+Counting units along a value had a fault of the same kind. A shop whose sales wander is seen at one
+value after the other, so the numbers of shops at neighbouring values go up and down together. In 90
+tables of such shops without any limit 25 showed a jump at the 5% level. Now whole units show how
+uncertain these numbers are, and five tables do. Real limits have become clearer. In the textbook
+table `mathpnl` 103 school districts of Michigan got exactly $5,462 per pupil in 1998, the lowest
+grant of that year. The p-value of this limit falls from 0.0002 to 0.00002, and the lowest grant of
+1995, $4,200, is found as well. In 48 complete searches of tables in which shops come and go and
+nothing else happens, natex reported ten breaks, two of them as moderate. Now it reports four, all
+of them weak.
+
+What was over was often told as something that lasts. In 20 tables of ten years one of eight places
+rose by 3 SD for ten months and was back four to eight months before the end. natex told of a
+lasting change in ten of them, and of nothing in nine. Now 18 tell of a temporary rise, of this
+place and of these months. Where most of a jump is gone later, that stood at the end of the text
+only. Now the headline says by when.
 
 The check that finds a change in one half of a table and asks the other half said no where it could
 not know: about a change so close to the end that half of the months cannot show it, about a stretch
@@ -339,8 +372,8 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
   truth in 76 of 100 tables and not in 95. Those for steps hold it in 93 to 95.
 - A change of one group is only compared with the others once enough time has passed after it.
   With eight regions and one figure a month, natex answers for a named date from 4 months after it
-  on in a table of 5 years, from 10 months on in one of 10 years, and from 19 months on in one of
-  20 years. Before that it says what is missing.
+  on in a table of up to 10 years, and from 7 months on in one of 15 or 20 years. Before that it
+  says what is missing.
 - The search for the group that adopted something (`natex discover --design did`) is weak in small
   panels: of 14 states with 15 people a year, four whose take-up rises from 30 to 50% are found in
   22% of the tables. One state alone is named but never tested. And the check whether the group had
@@ -373,9 +406,10 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
 - The end of a dip is told as a jump that lasts. The US register of trials took in few drug trials
   while the government was shut in autumn 2025. natex names the return in December, with a rise of
   353 a month. Without the two low months it is 208, and with them counted as part of the time since
-  it is 126. In the same way a rise of one group is told as lasting when it is already over: of 36
+  it is 126. A rise of one group is also now and then told as lasting when it is already over: of 40
   made-up tables in which one of two regions rose for ten months, up to four to eight months before
-  the end, 16 tell of a jump from then on, seven of them as strong.
+  the end, 34 tell of a temporary rise and six of a jump from then on. Four of the six are strong,
+  and two of those say in the headline that most of it is gone again.
 - In a table of ten years there are few dates at which units can change together, so that those which
   change on their own often meet by chance. Of 14 places three that rise by 8 SD are then found in a
   third of the tables, and four in 87 of 100. With twelve years three are found in three quarters.

@@ -1012,7 +1012,8 @@ def _movers_of(table: ColumnTable, t: Test, rng) -> Variable | None:
         columns = [k for k in (table[t.group].source,) if k in table.units]
     mine = np.ones(table.n, dtype=bool) if t.group is None else table[t.group].values == 1
     ok = mine & np.isfinite(r.values) & np.isfinite(v.values)
-    b, end = bin_series(r.values[ok], split=at_once(t)), t.end if t.kind == SPELL else np.inf
+    b = bin_series(r.values[ok], split=at_once(t), periods=table.periods(r.key))
+    end = t.end if t.kind == SPELL else np.inf
     width = pick_width(Course.of(b, v.values[ok], t.cutoff, end), t.rho) if t.kind == SPELL else \
         pick_bandwidth(b.center, b.mean(v.values[ok]), t.cutoff, t.kind, weight=b.count, rho=t.rho)
     # units that are known to have changed at another date belong to neither side
@@ -1162,8 +1163,9 @@ def _same_time(a: Test, b: Test) -> bool:
 def _told_by(table: ColumnTable, t: Test, e: Event, rng) -> bool:
     """Is ``t``, the break of a part of the group of ``e``, told with it? A part has a second
     break of its own only if it shows among the rows on that side of the first, and without the
-    time of what ended again for the whole group. Where the search has found it among just those,
-    between two others of the same group perhaps, that is answered."""
+    time of what ended again for the whole group. The latter may be all that it was found by, so it
+    has to be clear without it. Where the search has found it among just those rows, between two
+    others of the same group perhaps, that is answered."""
     same = [m for m in e.members if m.target == t.target]
     if not same or any(_same_time(t, m) for m in (e.lead, *same)):
         return bool(same)
@@ -1180,7 +1182,7 @@ def _told_by(table: ColumnTable, t: Test, e: Event, rng) -> bool:
         return False
     rows = max(first, a), min(last, b)
     return not _still(table, t, rng, between=None if rows == EVERYWHERE else rows,
-                      outside=tuple(sorted({*out, *t.outside}))).p_value <= 0.05
+                      outside=tuple(sorted({*out, *t.outside}))).p_value <= (0.01 if out else 0.05)
 
 
 def _by_law(table: ColumnTable, t: Test, law: Test) -> bool:
@@ -2239,6 +2241,8 @@ def _notes_there(table: ColumnTable, t: Test, rng) -> list[Test]:
         return []
     job = Job(design, t.running, keys, t.group, t.unit, label="notes", between=t.between,
               outside=t.outside, **place(t))
+    if t.design == "arrivals":  # new rows are those of new units, too, and these keep their source
+        table = replace(table, panel=None, _along={})
     return [a for a in run_job(table, job, rng, replicas=199) if a.kind == t.kind]
 
 

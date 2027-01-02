@@ -67,6 +67,7 @@ MIN_GROUP = 16  # rows of either side
 SHARED = 10  # periods with rows of both sides. A unit of a panel has one row in each: these will do
 BESIDE = 4  # periods on either side of a break: two breaks of a series are not nearer
 DID_BINS = 60
+PANEL_BINS = 120  # the same where every unit has a row in each period
 MOST_GROUPS = 60  # enough for the states of the US; a table can have thousands of counties
 INSIDE_DF = 30  # rows beyond the averages that a group needs to show how noisy they are
 GAP_DF = 2  # the gap between groups may drift gently; anything wigglier is AR(1) noise
@@ -93,6 +94,7 @@ class GroupSeries:
     # if the rows are independent, and its degrees of freedom; None: too few rows per period
     lost: int = 0  # rows left out: at that time one of the two has none
     used: np.ndarray | None = None  # which rows are not, of those that the series was made from
+    panel: bool = False  # has every unit a row in each period?
 
     @property
     def difference(self) -> np.ndarray:
@@ -211,8 +213,9 @@ def group_series(
     can be put together at will, so a time at which one group has none joins the next. But prices
     of 1985 are no measure for those of 1990: rows far from all of the other group are left out.
     The periods of a ``panel``, with a row for every unit, are what they are: one in which a group
-    has no rows is left out, and a single unit needs periods, not rows. ``lost`` counts all of
-    these rows.
+    has no rows is left out, and a single unit needs periods, not rows. Only where there are more
+    than ``PANEL_BINS`` of them neighbours are put together, as many in one place as in the next.
+    ``lost`` counts all of these rows.
     """
     ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g)
     rows, t, y, g = np.flatnonzero(ok), t[ok], y[ok], g[ok] == 1
@@ -229,12 +232,16 @@ def group_series(
     if small.sum() < need:
         return None
     periods = np.unique(t)
+    if panel:
+        max_bins = periods.size // -(-periods.size // PANEL_BINS)
     if periods.size <= max_bins:
         edges = periods
     else:
         # at least three rows of the smaller group per bin keeps the gap's noise finite, and
-        # the others go where they are near to these
-        few = bin_series(t[small], int(min(max_bins, small.sum() // 3)))
+        # the others go where they are near to these. In a panel the noise is that of the gap,
+        # and where a few units are there a bin with as many rows as elsewhere would be longer
+        few = bin_series(periods, max_bins) if panel else bin_series(
+            t[small], int(min(max_bins, small.sum() // 3)))
         edges = np.r_[t.min(), (few.end[:-1] + few.start[1:]) / 2]
         points = np.zeros(0) if split is None else np.atleast_1d(split)
         edges = np.unique(np.r_[edges, points[(edges[0] < points) & (points <= t.max())]])
@@ -266,7 +273,7 @@ def group_series(
     used[rows[keep[b]]] = True
     return GroupSeries(center[keep], start[keep], end[keep], y1[keep], y0[keep],
                        n1[keep].astype(float), n0[keep].astype(float), noise,
-                       n - int(used.sum()), used)
+                       n - int(used.sum()), used, panel)
 
 
 def _gap_noise(
@@ -356,22 +363,25 @@ def independent_rows(t: np.ndarray, y: np.ndarray, places: np.ndarray, g: np.nda
     return abs(ratio - 1) <= 2 * np.sqrt(2 / df + 2 / df_inside)
 
 
-def shared_beside(small: np.ndarray) -> int:
+def shared_beside(small: np.ndarray, panel: bool) -> int:
     """How many rows of the smaller side a break needs before it and after it. ``small`` are those
-    of every period. A unit that has one row per period needs four, as many as periods."""
-    return int(np.clip(0.08 * small.sum(), BESIDE if small.max(initial=0) <= 1 else 6, 25))
+    of every period. In a ``panel`` they are no more than one value of the gap together, so that
+    the four periods do that every break needs, in a long table as in a short one."""
+    return BESIDE if panel else int(np.clip(
+        0.08 * small.sum(), BESIDE if small.max(initial=0) <= 1 else 6, 25))
 
 
 def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None, most: int = 1,
                  made: dict[tuple, BreakScanner] | None = None) -> BreakScanner:
     """``made`` are the scanners of other outcomes: those with the same rows share one."""
     small = np.minimum(s.n_treated, s.n_control)
-    same = kinds, at, most, *(v.tobytes() for v in (s.center, s.start, s.end, small, s.weights))
+    same = kinds, at, most, s.panel, *(
+        v.tobytes() for v in (s.center, s.start, s.end, small, s.weights))
     found = None if made is None else made.get(same)
     if found is None:
         found = BreakScanner(s.center, s.start, small, end=s.end, weights=s.weights, serial=True,
-                             kinds=kinds, min_side=shared_beside(small), max_df=GAP_DF, at=at,
-                             most=most)
+                             kinds=kinds, min_side=shared_beside(small, s.panel), max_df=GAP_DF,
+                             at=at, most=most)
         if made is not None:
             made[same] = found
     return found

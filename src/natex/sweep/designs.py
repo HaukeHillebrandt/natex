@@ -103,6 +103,8 @@ MOST_PLACES = 10  # dates at which that is asked, where periods were put togethe
 FEWEST_ROWS = 20  # of a unit whose rows are counted
 MAX_STEPS = 10  # a rule has a few steps; more means "the same quantity, rounded"
 ROWS_A_STEP = 20  # that a rule has for each of its limits
+UNITS_COUNTED = 20  # units of a panel whose number is counted along a measured variable, at least
+PARTS = 500  # of them: these show how the numbers of units in neighbouring bins go together
 BY_LUCK = 0.001  # how often rows in any order may look like a rule
 AXIS = 10  # distinct values a variable needs before a break along it can be searched
 # complete rows, when not 20: two curves through a cloud, not a series
@@ -1243,6 +1245,21 @@ def counts(x: np.ndarray, edges: np.ndarray, keep: np.ndarray | None = None,
     return 2.0 * np.sqrt(c + 3.0 / 8.0)
 
 
+def counts_by_unit(x: np.ndarray, edges: np.ndarray, unit: np.ndarray, parts: int,
+                   keep: np.ndarray | None = None) -> np.ndarray:
+    """:func:`counts` of the different ``unit`` in every bin, as the average of what each of
+    ``parts`` parts of them adds to it (rows). A unit whose value wanders is seen in one bin after
+    the other, so their numbers go up and down together: how much so, the parts show."""
+    inside = np.isfinite(x) & (x >= edges[0]) & (x <= edges[-1]) & (unit >= 0)
+    inside = inside if keep is None else inside & keep
+    at = np.minimum(np.searchsorted(edges, x[inside], side="right") - 1, edges.size - 2)
+    who, where = np.unique(np.c_[unit[inside], at], axis=0).T
+    seen = np.zeros((parts, edges.size - 1))
+    np.add.at(seen, (who % parts, where), 1.0)
+    total = seen.sum(axis=0) + 3.0 / 8.0
+    return 2.0 * np.sqrt(total) + (seen - seen.mean(axis=0)) * parts / np.sqrt(total)
+
+
 def arriving(r: Variable, edges: np.ndarray, keep: np.ndarray | None = None,
              unit: np.ndarray | None = None) -> tuple[np.ndarray, Arrivals]:
     """:func:`counts` of the rows with a value of ``r`` (of those to ``keep``), or of the days on
@@ -1558,7 +1575,7 @@ def _series(table: ColumnTable, job: Job, bins: int | None = None) -> Iterator[
             cache[sig] = few or row_scanner(
                 x[ok], serial=table.serial(r.key), max_bins=bins, split=borders(job, *job.places),
                 unit=None if unit is None else unit[ok], at=None if job.ends else job.at, most=2,
-                between=job.between)
+                between=job.between, periods=table.periods(r.key))
         ready = cache[sig]
         if job.design == "within" and table[key].kind == "binary":  # as in the table of a group
             rarer, least = min((y[ok] == v).sum() for v in (0, 1)), rows_needed(int(inside.sum()))
@@ -1704,17 +1721,21 @@ def count_tests(
     # a density is a bell, not a trend: it needs a flexible background even over few values
     # rows that hang together lie together: neighbouring bins are not independent then
     clumped = timed or table.panel is not None or table.series is not None
-    grid = BreakScanner((begin + end) / 2, begin, np.ones(begin.size), end=end, serial=clumped,
-                        kinds=kinds, min_side=5, min_bins=5,
-                        counted=not clumped or table.repeated(job.running) is None,
-                        per_df=6 if timed else 3, at=at if last is None else None, most=2)
+    unit = table.repeated(job.running)
+    unit = None if unit is None else unit[known]
+    parts = 1 if unit is None else min(PARTS, int(unit.max()) + 1)
+    grid = BreakScanner((begin + end) / 2, begin, np.full(begin.size, float(parts)), end=end,
+                        serial=clumped, kinds=kinds, min_side=5 * parts,
+                        min_bins=5, counted=unit is None, per_df=6 if timed else 3,
+                        at=at if last is None else None, most=2, cluster=None if unit is None else (
+                            np.tile(np.arange(begin.size), parts),
+                            np.repeat(np.arange(parts), begin.size)))
     made = Scanners(None if last is None else (at, last))
     own = rng.spawn(1)[0] if SPELL in asked else None
     # the season is that of all periods, with a jump at both ends of the stretch
     shapes = [*(steps_at((edges[:-1] + edges[1:]) / 2, job.between) if job.between else []),
               *([gone.astype(float)] if gone.any() else [])]
-    out, unit = [], table.repeated(job.running)
-    unit = None if unit is None else unit[known]
+    out = []
     for key in job.targets:
         g, inside, total = None, int(n.sum()), int(n.sum())
         if key != ROWS:
@@ -1724,10 +1745,13 @@ def count_tests(
         c = without_season(r, edges, seen,
                            shape=np.stack(shapes) if shapes else None)[0]
         season, c = seen - c, c[use]
+        units = UNITS_COUNTED if unit is None else np.unique(unit if g is None else unit[g]).size
         few = ("fewer than 50 rows in the group" if total < 50 else
+               f"only {units} units to count (need {UNITS_COUNTED})" if units < UNITS_COUNTED else
                f"the rows of the group lie on fewer than {LEAST} days" if what.x.size < LEAST
                else None)
-        tests = grid.scan(c, rng, replicas=replicas) if few is None else {
+        tests = grid.scan(c, rng, replicas=replicas, rows=None if unit is None else counts_by_unit(
+            x, edges, unit, parts, g)[:, use].ravel()) if few is None else {
             k: untestable(k, few, total) for k in asked}
         if SPELL in asked and few is None:
             tests[SPELL] = made.of(grid).scan(c, own, replicas=replicas,

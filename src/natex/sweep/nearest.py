@@ -103,7 +103,8 @@ def steps_of(table: ColumnTable, f: Finding, t: Test) -> Steps | None:
     x, y = part[t.running].values, seen["values"].values
     ok = np.isfinite(x) & np.isfinite(y)
     alone = not table.serial(t.running) or np.unique(x[ok]).size == ok.sum()
-    b = bin_series(x[ok], MANY if alone else MAX_BINS, borders(t, t.cutoff))
+    b = bin_series(x[ok], MANY if alone else MAX_BINS, borders(t, t.cutoff),
+                   periods=table.periods(t.running))
     return Steps(b.start, b.end, b.center, b.mean(y[ok]), b.count, lines, f.effect.bandwidth,
                  rho=rho)
 

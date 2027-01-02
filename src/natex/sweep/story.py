@@ -94,7 +94,7 @@ def _next_to(table: ColumnTable, a: Test, b: Test) -> bool:
         use &= np.isfinite(table[a.target].values)
     if a.group is not None:
         use &= table[a.group].values == 1
-    at = bin_series(x[use]).start
+    at = bin_series(x[use], periods=table.periods(a.running)).start
     # a rush that is over again is another event than what lasts, or than the next rush, unless
     # both have one date
     close = 1 if SPELL in (a.kind, b.kind) else CLOSE

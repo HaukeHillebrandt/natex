@@ -103,8 +103,19 @@ def test_a_chip_that_comes_out_takes_nothing_from_its_maker(seed):
 
 @pytest.mark.parametrize("seed", range(3))
 def test_a_recall_remains_although_another_chip_comes_out(seed):
-    """Of 90 chips 50 are called back, and the average of the maker's two looks far lower still."""
+    """Of 90 chips 50 are called back. The other chip of their maker, rare at first, takes little
+    from that: no chip but the one that was called back is the one that counts."""
     f, got = _there(_chips(np.random.default_rng(seed), recall=50), seed)
+    assert got.passed and got.detail == (
+        "remains with only each chip that has rows before and after (4 of 5)")
+    one = next(c for c in f.checks if c.name == "no single group")
+    assert one.passed and f.grade == "moderate"
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_a_small_recall_looks_larger_where_another_chip_comes_out(seed):
+    """Of 90 chips 20 are called back, and the average of the maker's two looks lower still."""
+    f, got = _there(_chips(np.random.default_rng(seed), recall=20), seed)
     assert got.passed and got.detail == ("still clear with only each chip that has rows before and "
                                          "after (4 of 5), but of another size")
     assert " With only each chip that has rows before and after it is " in f.sentence

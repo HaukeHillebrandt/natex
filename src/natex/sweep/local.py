@@ -363,7 +363,7 @@ def local_fit(
 def measure(
     x: np.ndarray, y: np.ndarray, c: float, kind: str, rng: np.random.Generator, *,
     serial: bool = False, unit: np.ndarray | None = None, rho: float = 0.0,
-    bandwidth: float | None = None,
+    bandwidth: float | None = None, periods: bool = False,
 ) -> LocalFit:
     """Size of the break at the frozen cutoff ``c`` and its interval, as they are reported.
 
@@ -377,7 +377,7 @@ def measure(
     x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
     ok = np.isfinite(x) & np.isfinite(y)
     if serial:
-        b = bin_series(x[ok], split=c)
+        b = bin_series(x[ok], split=c, periods=periods)
         ybar = b.mean(y[ok])
         fit = local_fit(b.center, ybar, c, kind, bandwidth=bandwidth, weight=b.count, rho=rho)
         if kind == "jump" and np.isfinite(fit.estimate):  # the same window, an honest error
@@ -390,7 +390,8 @@ def measure(
         fit = local_fit(x, y, c, kind, bandwidth=bandwidth, unit=unit)
     if kind == "jump" or not np.isfinite(fit.estimate):
         return fit
-    scan, b = row_scanner(x[ok], serial=serial, kinds=(kind,), unit=_take(unit, ok), at=c)
+    scan, b = row_scanner(x[ok], serial=serial, kinds=(kind,), unit=_take(unit, ok), at=c,
+                          periods=periods)
     size = scan.size(b.mean(y[ok]), kind, rng, rows=y[ok])
     if size is None:
         return _nan_fit(kind, fit.cutoff, fit.bandwidth, fit.n_left, fit.n_right,
@@ -555,6 +556,7 @@ def summarise_halves(results: list[tuple[float, float, float, float]], drawn: in
 def held_out_check(
     x: np.ndarray, y: np.ndarray, kind: str, rng: np.random.Generator, *, splits: int = SPLITS,
     serial: bool = False, unit: np.ndarray | None = None, at: float | None = None,
+    periods: bool = False,
 ) -> HeldOut:
     """Find the cutoff in a random half of the data, test it in the other half; repeat.
 
@@ -569,7 +571,7 @@ def held_out_check(
     for find, test in some:
         if min(find.sum(), test.sum()) < 20:
             continue
-        scan, b = row_scanner(x[find], serial=serial, kinds=(kind,))
+        scan, b = row_scanner(x[find], serial=serial, kinds=(kind,), periods=periods)
 
         def measured(c: float) -> LocalFit:
             sure = test & ~in_between(x, find, c)

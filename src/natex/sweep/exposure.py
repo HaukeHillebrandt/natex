@@ -95,6 +95,8 @@ class SlopeSeries:
     def n_control(self) -> np.ndarray:
         return self.fewer
 
+    panel = False  # a slope needs rows, and not only periods
+
 
 @dataclass(frozen=True)
 class UnitCells:

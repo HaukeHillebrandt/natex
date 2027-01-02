@@ -216,6 +216,11 @@ class _Point:
         """Is this one reading after another, over time or over ages? Neighbours are alike then."""
         return self.table.serial(self.column)
 
+    @property
+    def periods(self) -> bool:
+        """Is this the time of a panel?"""
+        return self.table.periods(self.column)
+
     def together(self, key: str) -> np.ndarray | None:
         """Which rows hang together when a column is compared along a measured variable."""
         return None if self.serial else self.table.dependent(self.column, key)
@@ -505,7 +510,7 @@ def _elsewhere(point: _Point, t: Test, rng: np.random.Generator) -> tuple[str, s
     change says nothing about the named point, as at the ends of a stretch between known breaks.
     """
     x, y = point.running.values, point.values(t.target)
-    known = dict(serial=point.serial, unit=point.together(t.target))
+    known = dict(serial=point.serial, unit=point.together(t.target), periods=point.periods)
     free = scan_breaks(x, y, rng, replicas=19, between=(np.nanmin(x), np.nanmax(x)), **known)
     best = max(free.values(), key=lambda b: b.gain if np.isfinite(b.gain) else -np.inf)
     if not np.isfinite(best.gain):
@@ -543,7 +548,7 @@ def _echo(point: _Point, t: Test, rng: np.random.Generator) -> bool:
     change = new_level - level if other == "jump" else (new_slope - slope) * (x - t.cutoff)
     rest = y - np.where(x >= t.cutoff, change, 0.0)
     return not scan_breaks(x, rest, rng, serial=point.serial, unit=point.together(t.target),
-                           at=point.c)[t.kind].p_value <= ALPHA
+                           at=point.c, periods=point.periods)[t.kind].p_value <= ALPHA
 
 
 def _explained_by(point: _Point, t: Test, width: float, keys: Iterable[str], rng) -> str | None:
@@ -577,11 +582,11 @@ def _happened_in(a: _Answer, rng: np.random.Generator) -> str | None:
     point, t = a.point, a.test
     x, y, unit = point.running.values, point.values(t.target), point.together(t.target)
     for when in () if point.serial else point.table.of_kind("time"):
-        z = when.values
-        found = scan_breaks(z, y, rng, serial=True, replicas=99)
+        z, periods = when.values, point.table.periods(when.key)
+        found = scan_breaks(z, y, rng, serial=True, replicas=99, periods=periods)
         b = min(found.values(), key=lambda b: b.p_value if np.isfinite(b.p_value) else 2.0)
         size = NAN if not b.p_value <= ALPHA else measure(
-            z, y, b.cutoff, b.kind, rng, serial=True, rho=b.rho).estimate
+            z, y, b.cutoff, b.kind, rng, serial=True, rho=b.rho, periods=periods).estimate
         if not np.isfinite(size):
             continue
         rest = y - size * (np.maximum(z - b.cutoff, 0) if b.kind == "kink" else z >= b.cutoff)
@@ -771,7 +776,7 @@ def _measure(point: _Point, t: Test, rng: np.random.Generator) -> LocalFit:
     """Size of a change, or of none, with its interval: as the sweep measures its findings."""
     return measure(point.running.values, point.values(t.target), t.cutoff, t.kind, rng,
                    serial=point.serial, unit=point.together(t.target),
-                   rho=t.rho if np.isfinite(t.rho) else 0.0)
+                   rho=t.rho if np.isfinite(t.rho) else 0.0, periods=point.periods)
 
 
 def _answer(point: _Point, t: Test, q: float, rng: np.random.Generator) -> _Answer:

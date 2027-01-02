@@ -340,6 +340,29 @@ def test_a_unit_counts_once_wherever_it_stays():
     assert np.mean(np.array(p) <= 0.05) <= 0.16
 
 
+def test_units_that_wander_from_value_to_value_make_no_jump_in_their_number():
+    """Shops whose sales go up and down by chance: each is seen in many neighbouring bins, and
+    where one of them turned around their number looked as if it jumped (12% had p <= 0.01)."""
+    p = []
+    for seed in range(20):
+        rng = np.random.default_rng([seed, 1])
+        sales = rng.normal(20, 5, 20)[:, None] + np.cumsum(rng.normal(size=(20, 150)), axis=1)
+        df = pd.DataFrame({"shop": np.repeat(np.arange(20), 150), "day": np.tile(
+            pd.date_range("2016-01-01", periods=150), 20), "sales": sales.ravel()})
+        p += [t.p_value for t in run_job(build_table(df), Job("density", "sales", (ROWS,)), rng,
+                                         replicas=99) if t.kind == "jump" and t.between is None]
+    assert np.sum(np.array(p) <= 0.01) == 0 and np.sum(np.array(p) <= 0.05) <= 3
+
+
+def test_where_few_units_are_their_number_says_nothing():
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"shop": np.repeat(np.arange(8), 60), "day": np.tile(
+        pd.date_range("2016-01-01", periods=60), 8), "sales": rng.normal(20, 5, 480)})
+    t = next(t for t in run_job(build_table(df), Job("density", "sales", (ROWS,)), rng,
+                                replicas=99) if t.kind == "jump")
+    assert np.isnan(t.p_value) and t.reason == "only 8 units to count (need 20)"
+
+
 def test_the_introduction_of_a_policy_is_not_an_outcome():
     jobs = plan(build_table(_districts()))
     assert any(j.design == "policy" and j.group == "ban" for j in jobs)

@@ -92,7 +92,6 @@ from natex.sweep.local import (
     Placebo,
     drop_groups,
     held_out_check,
-    leave_one_group_out,
     local_effect,
     local_fit,
     measure,
@@ -1374,7 +1373,10 @@ def examine(
     if test.clear:
         or_smooth(found)
     found.effect = _on_a_scale(table, found)
-    found.sentence += _left_aside(table, found, rule) + gone
+    found.sentence += _left_aside(table, found, rule)
+    if gone:
+        found.headline += f", mostly gone again by {gone}"
+        found.sentence += f" By {gone} most of this was gone again."
     part, used = part_of(table, test), found.evidence.get("values")
     if test.target in part:  # rows of one launch are one event
         found.sentence += as_counted(part[test.target] if used is None else used, table.rows_are)
@@ -1552,14 +1554,15 @@ def _along(
     x, y, c = r.values, v.values, t.cutoff
     ok = np.isfinite(x) & np.isfinite(y)
     unit = None if alone else table.dependent(r.key, v.key)
-    serial = table.serial(r.key)
+    serial, periods = table.serial(r.key), table.periods(r.key)
     if serial:
-        b = bin_series(x[ok], split=borders(t, c))
+        b = bin_series(x[ok], split=borders(t, c), periods=periods)
         series = dict(weight=b.count, rho=t.rho)
         sx, sy = b.center, b.mean(y[ok])
     else:
         series, sx, sy = {}, x, y
-    fit = measure(x, y, c, t.kind, rng, serial=serial, unit=unit, rho=t.rho, bandwidth=window)
+    fit = measure(x, y, c, t.kind, rng, serial=serial, unit=unit, rho=t.rho, bandwidth=window,
+                  periods=periods)
     h = fit.bandwidth
     width = width_check(sx, sy, c, t.kind, h, **series)
     fake, pace = placebo_cutoffs(sx, sy, c, t.kind, h, **series), _pace(r, h)
@@ -1570,7 +1573,7 @@ def _along(
                    key=lambda p: p.share if np.isfinite(p.share) else np.inf)
         if fake is plain:
             pace = _pace(replace(r, values=10.0**r.values, transform="identity"), wide)
-    held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit, at=c)
+    held = held_out_check(x, y, t.kind, rng, serial=serial, unit=unit, at=c, periods=periods)
     own = {r.source, v.source, *(table[k].source for k in treatment if k in table)}
     others = {k: a for k, a in table.categories.items() if k not in own}
     near = ok & (np.abs(x - c) < h)
@@ -1588,7 +1591,8 @@ def _along(
         each = by_group(r, v, fit, t.kind)
         checks.append(in_most_groups(r, each, fit.estimate))
         others.setdefault(r.by, r.groups())
-    checks.append(_one_group(leave_one_group_out(x, y, c, t.kind, h, others), fit))
+    checks.append(_one_group(drop_groups(lambda keep: local_effect(
+        x[keep], table.among(r, v, keep), c, t.kind, h), near, others), fit))
     checks += _one_day(table, t, near, fit, lambda keep: local_effect(
         x[keep], y[keep], c, t.kind, h)) if timed else []
     raw, kept = with_control(x, y, c, t.kind, h, np.where(ok, rng.random(ok.size), np.nan)), {}
@@ -1753,7 +1757,7 @@ def season_words(every: str | None) -> str:
 
 def usual_words(table: ColumnTable, v: Variable) -> str:
     """Said where the numbers of a sentence are not those of the table itself."""
-    if not v.levelled or table.panel is None:
+    if v.single is None or table.panel is None:
         return ""
     return (f" Not every {table.panel.unit} is there all the time, so each is compared with its "
             "usual level.")
@@ -2001,8 +2005,8 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         rivals, p_space = np.zeros(0), float("nan")
 
     def effect(keep: np.ndarray) -> float:
-        part = group_series(x[keep], y[keep], flag[keep], split=borders(t, c), panel=panel,
-                            shared=2 * BESIDE)
+        part = group_series(x[keep], table.among(r, v, keep, flag), flag[keep],
+                            split=borders(t, c), panel=panel, shared=2 * BESIDE)
         return float("nan") if part is None else gap_effect(
             part, c, t.kind, drift=drift).estimate
 

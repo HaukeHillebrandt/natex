@@ -116,9 +116,9 @@ def test_what_happens_on_a_day_is_no_stock():
 
 def test_a_blip_of_two_staff_is_no_find():
     """35 on every day but two, when it was 37: with the other firms as comparison this was a
-    moderate finding."""
+    moderate finding. Two towns whose numbers wander made weak ones, as others came and went."""
     r = sweep(_adverts(seed=1), rng=np.random.default_rng(0), designs=["did"], replicas=199)
-    assert r.findings and {f.grade for f in r.findings} == {"weak"}
+    assert r.asked > 50 and not r.findings
 
 
 @pytest.mark.parametrize("change", [lambda s: s + 0.25, lambda s: s + np.arange(len(s)) % 3])

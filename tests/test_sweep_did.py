@@ -5,12 +5,15 @@ no policy column needed; (2) a policy column switches on for some units (the
 textbook case that `natex survey` used to call "null").
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from natex.sweep import did
 from natex.sweep.columns import build_table
+from natex.sweep.designs import Job, run_job
 from natex.sweep.did import (
     adoption_effect,
     apart,
@@ -20,6 +23,7 @@ from natex.sweep.did import (
     independent_rows,
     movers,
 )
+from natex.sweep.findings import examine
 from natex.sweep.runner import sweep
 
 
@@ -183,6 +187,82 @@ def test_group_series_reports_both_trajectories():
     assert s.treated.shape == s.control.shape == s.center.shape
     np.testing.assert_allclose(s.difference, s.treated - s.control)
     assert np.all(s.n_treated > 0) and np.all(s.n_control > 0)
+
+
+@pytest.mark.parametrize("months, periods", [(60, 60), (61, 61), (120, 120), (121, 60), (240, 120)])
+def test_a_longer_panel_is_not_looked_at_more_coarsely(months, periods):
+    """From the 61st month on, three months of a place were put together: 61 months were 20 periods,
+    and 60 months were 60."""
+    month, place = (v.ravel().astype(float) for v in np.indices((months, 8)))
+    y = np.random.default_rng(0).normal(size=month.size)
+    s = group_series(month, y, (place == 0) * 1.0, panel=True)
+    assert s.center.size == periods and np.ptp(s.n_treated) <= 1
+    several = group_series(month, y, (place < 3) * 1.0, panel=True)
+    assert several.center.size == periods
+
+
+def _places(months, rise, seed, last=None, size=2.0):
+    """Eight places every month. The first one rises at ``rise``, for good or up to ``last``."""
+    month, place = (v.ravel() for v in np.indices((months, 8)))
+    on = (place == 0) & (month >= rise) & (month < (last or months))
+    y = 50 + 2 * place + np.random.default_rng(seed).normal(size=month.size) + size * on
+    dates = pd.date_range("2006-01-01", periods=months, freq="MS")
+    return pd.DataFrame({"month": dates[month], "place": np.array(list("ABCDEFGH"))[place],
+                         "sales": y.round(2)})
+
+
+def _told(df, **more):
+    return sweep(df, rng=np.random.default_rng(0), workers=1, targets=["sales"], **more).findings
+
+
+def test_a_place_that_rises_is_found_in_a_table_of_six_years():
+    """In tables of five years two standard deviations were enough now and then, and in those of six
+    hardly ever."""
+    f = _told(_places(72, 40, seed=1))[0]
+    assert f.grade in ("strong", "moderate") and f.test.group == "place = A"
+    assert abs(f.test.cutoff - 2009 - 4 / 12) < 0.1 and "gone again" not in f.headline
+
+
+def test_a_rise_that_is_over_is_not_told_as_one_that_lasts():
+    """Up for ten months, and back again six months before a table of ten years ends. Only the end
+    of the rise was too close to that of the table, so nothing was told, or a jump."""
+    f = _told(_places(120, 104, seed=0, last=114, size=3.0))[0]
+    assert f.headline == ("A temporary rise in sales for place = A from Sep 2014 to Jun 2015, "
+                          "but not for the others")
+
+
+def test_what_is_over_is_not_told_as_a_bend_as_well():
+    """One of two regions was up for ten months from October 2024 on. That was told, and as a strong
+    find a bend in February, which hung on the first months of the same rise."""
+    region, month = (v.ravel() for v in np.indices((2, 120)))
+    y = 50 + 2 * region + np.random.default_rng([2, 5]).normal(size=240) + 4 * (
+        (region == 0) & (month >= 105) & (month < 115))
+    dates = pd.date_range("2016-01-01", periods=120, freq="MS")
+    found = _told(pd.DataFrame({"month": dates[month], "region": np.array(list("AB"))[region],
+                                "sales": y.round(2)}))
+    assert [f.headline for f in found if f.grade != "weak"] == [
+        "A temporary rise in sales for region = A from Oct 2024 to Jul 2025, but not for the "
+        "others"]
+
+
+def test_four_months_after_a_date_are_enough_in_a_table_of_ten_years():
+    """As in one of five years. It took ten of them, and 19 in a table of twenty years."""
+    for months, at, answer in ((120, "2015-09-01", True), (120, "2015-10-01", False)):
+        rise = 116 if answer else 117
+        r = sweep(_places(months, rise, seed=1, size=5.0), rng=np.random.default_rng(0),
+                  workers=1, targets=["sales"], groups=["place = A"], designs=["did"],
+                  at=[("month", at, None)], search=False)
+        known = r.tests[np.isfinite(r.tests.p_value)]
+        assert (len(known) > 0) == answer
+        assert answer or any("only 3 rows with place = A" in n for n in r.notes)
+
+
+def test_a_place_that_stays_up_is_not_told_as_gone_again():
+    """Three values in a row at the end that happened to be low were enough to say so."""
+    table, rng = build_table(_places(120, 70, seed=29, size=2.5)), np.random.default_rng(0)
+    job = Job("did", "month", ("sales",), group="place = A", only=("jump",))
+    f = examine(table, replace(run_job(table, job, rng, replicas=39)[0], p_value=1e-4), rng)
+    assert f.headline.startswith("A jump in sales for place = A") and "gone" not in f.sentence
 
 
 def test_in_space_placebo_ranks_the_treated_group_first():

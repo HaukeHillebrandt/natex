@@ -64,7 +64,7 @@ then writes down every question:
 | `policy` | Does y move when units switch a yes/no column on, or off, each at its own date, for good or for a while, once or more often? Three periods are enough. | units that never switch or switch later; if it comes and goes, also the same units without it |
 | `dose` | By how much does y move for every unit of an amount that units change in steps, each at its own date and by its own size: a minimum wage, a tax rate, a price, a speed limit? | units that had kept theirs until then |
 | `waves` | Did one group change more than the others between two periods? For tables with two periods (two years, two dates, before and after), also where these are two columns (`score_2021`, `score_2022`), or with a column `treated × after`. Of two groups, such as public and private, only the one that changed more is told. | the change among the others |
-| `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, since a country that stays where it is for ten years is one country. | the neighbouring values |
+| `density` | Does the number of rows jump at some value of x, or do rows pile up at a round one? In a panel: the number of units, if there are 20 or more, since a country that stays where it is for ten years is one country. | the neighbouring values |
 | `arrivals` | Does the number of new rows per period jump or bend, or is it different for a while, in total or for a group? | the time before |
 | `feast` | Does y, or the number of rows, change at Easter, in Ramadan, at Diwali or at the Chinese New Year? For dates that know the day, over three years or more. | the days before and after, and the same days of years in which the feast falls elsewhere |
 | `trial` | Does y differ between two settings of a column that somebody assigned? Only for columns named with `--assigned`. | the same unit under the other setting, or the rows that drew it |
@@ -378,19 +378,24 @@ own.
 
 **Rows that are cells.** Dashboards and statistical offices publish tables with one row for every
 week, firm and city, and a number in it. That there are more rows from June on then means that
-somebody added cities, and nothing happened to anyone. `natex.data.cells` recognises such a table
-by a coincidence that is missing: in a list of 1,000 events some share the same week, firm and
-city by chance, as people share birthdays. If ten pairs or more should and hardly any do, the rows
-are cells (at most five names, and more pairs where they were chosen from many columns). Their
-names are no outcomes then, and nobody counts the rows. Each firm in each city becomes a unit of a
-panel. Here and in every other panel rows that are the total or the average of the others ("All
-firms") are left out, with a note: such a row moves whenever one of its parts does. The numbers
-decide. Two or three parts have to add up to the last digit in three of four cells, more parts
-within 1% in nine of ten. Where the name says it ("World", "All"), it is enough that the row is
-hardly ever smaller than a part, or that it lies between them. Where units join late, each is
-followed from then on: its own level is taken out by a two-way fit, so a small new city does not
-lower the average. In any panel, what never changes within a unit (the continent of a country) is
-no outcome over time.
+somebody added cities, and nothing happened to anyone. `natex.data.cells` recognises such a table by
+a coincidence that is missing: in a list of 1,000 events some share the same week, firm and city by
+chance, as people share birthdays. If ten pairs or more should and hardly any do, the rows are cells
+(at most five names, and more pairs where they were chosen from many columns). Their names are no
+outcomes then, and nobody counts the rows. Each firm in each city becomes a unit of a panel. Here
+and in every other panel rows that are the total or the average of the others ("All firms") are left
+out, with a note: such a row moves whenever one of its parts does. The numbers decide. Two or three
+parts have to add up to the last digit in three of four cells, more parts within 1% in nine of ten.
+Where the name says it ("World", "All"), it is enough that the row is hardly ever smaller than a
+part, or that it lies between them. Where units join late or leave early, each is followed by itself
+(`follow.py`): what is usual for it is taken out, so a small new city does not lower the average.
+What is usual depends on how much of its last value a unit keeps, and all units together show that.
+Where every period is new, it is the average of the unit. But a firm that has grown for ten years
+lies far above its own average when it closes, and without it the average of its group would fall on
+that day, though nobody else changed. Where values carry over like that, the course of a group is
+what those of its units did that were there both before and after. A check that leaves a unit out
+follows the others anew. In any panel, what never changes within a unit (the continent of a country)
+is no outcome over time.
 
 **Piles.** Limits are round numbers, so up to 40 round values of every measured variable are tried
 (2,500, 5,000, 7,500 and so on; 1, 2 and 5 times every power of ten when a quantity spans orders
@@ -491,20 +496,20 @@ says that it adds up. Read row by row it is a staircase, and any stretch without
 like a break. In 40 made-up tables in which the totals of five chips grew at an even pace, 15 had a
 finding in the total when it was read row by row, and 1 has one now.
 
-**Single values far from everything.** An income of 400 among incomes of about 40 is a mistake in the
-table, or something that happened once in one place. Averaged with three other places it looks like
-a year in which four places did well, and it hides what these four do for good. So no comparison of
-several units counts such a value, and none of rows, and a note names it. Only questions about its
-own unit keep it. In a panel a value is odd if it lies at least 20 times as far from the three
-values before it, and from the three after it, as its unit usually moves from one period to the
-next, and three times as far as these values lie from each other. What all units share in a period
-is taken out first, and if two units are off in the same period that is an event. In any table a
-value is odd if it lies beyond all others by three times their range. If more than one value in a
-hundred is like that, these numbers are like that, and all of them count. In 30 made-up panels in
-which four of 16 places rise by 6 SD, one income of a random place and year was ten times too large.
-natex used to name the four in 12 of them, and now it does in all. Where eight places adopt a law at
-different times, it found nothing in 19 of 30 such panels, and now it finds the rise in all. A
-change that rests on one single value is never strong, since a mistake would look the same.
+**Single values far from everything.** An income of 400 among incomes of about 40 is a mistake in
+the table, or something that happened once in one place. Averaged with three other places it looks
+like a year in which four places did well, and it hides what these four do for good. So no
+comparison of several units counts such a value, and none of rows, and a note names it. Only
+questions about its own unit keep it. In a panel a value is odd if it lies at least 20 times as far
+from the three values before it, and from the three after it, as its unit usually moves from one
+period to the next, and three times as far as these values lie from each other. What all units share
+in a period is taken out first, and if two units are off in the same period that is an event. In any
+table a value is odd if it lies beyond all others by three times their range. If more than one value
+in a hundred is like that, these numbers are like that, and all of them count. In 30 made-up panels
+in which four of 16 places rise by 6 SD, one income of a random place and year was ten times too
+large. natex used to name the four in 12 of them, and now it does in all. Where eight places adopt a
+law at different times, it found nothing in 19 of 30 such panels, and now it finds the rise in all.
+A change that rests on one single value is never strong, since a mistake would look the same.
 
 **In percent or in units.** A wave brings 50 more cases in a small country and 5,000 more in a
 large one. Counted in cases every country leaves the path of the others, in percent none does.
@@ -634,12 +639,13 @@ column looks like any other column: name it with `--assigned`.
 
 ## One question, one p-value
 
-`breaks` answers one question about y along x. It cuts x into at most 120 bins with equal numbers
-of rows, or, where every period has one row, into at most 360 bins with equal numbers of periods:
-two bad months in twenty years are two values then, and no part of one that looks odd by chance.
-It compares two families of models by BIC: smooth curves (flat, straight, steep at one end, cubic
-splines with up to 12 degrees of freedom), and the same curves with a jump, or a bend, at one of
-all possible positions:
+`breaks` answers one question about y along x. It cuts x into at most 120 bins with equal numbers of
+rows. Along the time of a panel they hold equal numbers of periods, or else a day on which all units
+do well shows where a bin is one day long and disappears where it is two. Where every period has one
+row there are at most 360 such bins: two bad months in twenty years are two values then, and no part
+of one that looks odd by chance. It compares two families of models by BIC: smooth curves (flat,
+straight, steep at one end, cubic splines with up to 12 degrees of freedom), and the same curves
+with a jump, or a bend, at one of all possible positions:
 
 ```text
 G = min BIC(smooth curve)  -  min BIC(smooth curve + break at c),  over all curves and all c
@@ -649,26 +655,28 @@ G is large only if the best broken curve beats the best *unbroken curve of any f
 That is the difference to a mean shift or a local line, for which every curved relation is
 full of breaks.
 
-The p-value comes from data without a break that otherwise look like the real ones: the fitted
-curve plus noise. How much noise the averages have is known from the rows behind them, and that
-matters most where x has a dozen values (school years, ages, an integer score): twelve averages
-fall on a line with a small step by luck. Shares get binomial and counts get Poisson noise. Where
-the averages scatter more than their rows can explain, as when a whole class shares a teacher,
-only the averages count, and the noise is made of their own residuals with random signs (a wild
-bootstrap). Data ordered in time get autocorrelated errors; rows of one unit in a panel flip
-their sign together; in a single time series compared along another variable, blocks of
-neighbouring periods do. On every such data set the complete search is repeated, so the p-value
-of the best of a hundred positions is the p-value of a best-of-a-hundred. Very small p-values are
-extrapolated with an exponential tail that is never thinner than that of a likelihood ratio.
+The p-value comes from data without a break that otherwise look like the real ones: the fitted curve
+plus noise. How much noise the averages have is known from the rows behind them, and that matters
+most where x has a dozen values (school years, ages, an integer score): twelve averages fall on a
+line with a small step by luck. Shares get binomial and counts get Poisson noise. Where the averages
+scatter more than their rows can explain, as when a whole class shares a teacher, only the averages
+count, and the noise is made of their own residuals with random signs (a wild bootstrap). Data
+ordered in time get autocorrelated errors; rows of one unit in a panel flip their sign together, and
+where units are counted, all that one of them adds to the numbers next to each other does; in a
+single time series compared along another variable, blocks of neighbouring periods do. On every such
+data set the complete search is repeated, so the p-value of the best of a hundred positions is the
+p-value of a best-of-a-hundred. Very small p-values are extrapolated with an exponential tail that
+is never thinner than that of a likelihood ratio.
 
 A break needs ten rows or more on both sides, and a question twenty in all. What is new is what most
 people look at, though, and many series have one number a year. So where every period has one row,
-four periods between a break and the end of the table are enough, and twelve in all. Next to a break
-that is known already ten stay necessary: where that one lies is not known to the period, and what
-changes right beside it is the same change. That is a matter of the search only. A place that
-somebody names needs four there as well, since nobody chose it because something stands out: four
-to nine periods beside a break that the search had found, such places seemed to change in 4.9 of 100
-made-up series at the 5% level, and in 1.1 at the 1% level (2,225 questions).
+four periods between a break and the end of the table are enough, and twelve in all. They are also
+enough for a group of a panel, which has one distance from all others in every period. In a single
+series ten stay necessary next to a break that is known already: where that one lies is not known to
+the period, and what changes right beside it is the same change. That is a matter of the search
+only. A place that somebody names needs four there as well, since nobody chose it because something
+stands out: four to nine periods beside a break that the search had found, such places seemed to
+change in 4.9 of 100 made-up series at the 5% level, and in 1.1 at the 1% level (2,225 questions).
 
 A change within the last three periods, or the first three, cannot be told from a few odd ones, and
 to the search it looks like a bend shortly before.
@@ -706,13 +714,15 @@ rows are not used. None of 19 is no proof where one or two are expected, so a sh
 least the variance of the share that the group would have, had it moved like the others.
 Gaps also close by themselves: poor countries grow faster, and a new shop catches up with the old
 ones, by the same share of the rest every year. That bends strongly at first and then less, so two
-curves of this kind are among the smooth ones that a break of the gap has to beat.
-Both groups have to be there at the same time. In a panel, periods without one of them are left out.
-Rows with dates of their own can be put together, so a time at which one group has none joins the
-nearest one, never across a date that was asked for, and rows with nobody of the other group at
-about the same time are left out. Where all things grow, rows of 2019 and of 2021 differ for that
-reason alone: what everybody gained or lost within a period is taken off first. The finding says
-how many rows were left out if they are more than 3%.
+curves of this kind are among the smooth ones that a break of the gap has to beat. Both groups have
+to be there at the same time. In a panel, periods without one of them are left out, and all others
+stay as they are. Only beyond 120 of them neighbours are put together, as many in one place as in
+the next, so that no month is looked at more coarsely because the table is a year longer. Rows with
+dates of their own can be put together, so a time at which one group has none joins the nearest one,
+never across a date that was asked for, and rows with nobody of the other group at about the same
+time are left out. Where all things grow, rows of 2019 and of 2021 differ for that reason alone:
+what everybody gained or lost within a period is taken off first. The finding says how many rows
+were left out if they are more than 3%.
 
 For `exposure` it is the slope of the outcome on the amount, period by period. Where rows have
 amounts of their own, all periods share one curve along the amount, with as many bends as BIC finds
@@ -1048,9 +1058,9 @@ they held the truth in 92 of 100 cases where rows have amounts of their own (fiv
 of the amount feel more. `held_out_effect` in `findings.json` is the size in halves of the data
 that were not used to find it.
 
-**The numbers in the sentences.** A level "just before" is the end of a line through many rows.
-For a series the averages of the three values on each side stand beside it, and elsewhere those of
-the 20 nearest rows if they lie far from the lines, with all others that are as near as the last of
+**The numbers in the sentences.** A level "just before" is the end of a line through many rows. For
+a series the averages of the three values on each side stand beside it, and elsewhere those of the
+20 nearest rows if they lie far from the lines, with all others that are as near as the last of
 them. Where the interval of the size includes no change, the two levels are left out. A share comes
 with its counts ("0 of 38 rows before and 8 of 11 in the 12 months after"). These are the rows of
 the table, in every sentence and above every figure, also where rows of one launch count together:
@@ -1058,8 +1068,11 @@ the table, in every sentence and above every figure, also where rows of one laun
 or ends there, from its first or last row on, and no jump. If no row lies near the date, or if the
 date hangs on the rows of one day, both ends are named between which the change lies. Where a steep
 but smooth curve describes the data almost as well, the sentence says that the change may have taken
-a while. If a series goes back later and most of its jump is gone, the sentence says by when. Breaks
-of one series next to each other are told once (`beside.py`, `nearest.py`, `lasts.py`, `story.py`).
+a while. If a series goes back later and most of its jump is gone, headline and sentence say by
+when. For that the time after the jump is cut in two where both parts differ most. The later part
+has to have less than half of the jump, and to lie lower in the table itself, by more than 3.5
+standard errors. Breaks of one series next to each other are told once (`beside.py`, `nearest.py`,
+`lasts.py`, `story.py`).
 
 **In the files.** `findings.json` has every finding with its numbers. `effect.scale` names their
 scale; `effect.levels` and `effect.percent` give them as rows, dollars or percent. `test.counts`

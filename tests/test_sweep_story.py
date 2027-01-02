@@ -6,7 +6,8 @@ import numpy as np
 import pandas as pd
 
 from natex.sweep.columns import build_table
-from natex.sweep.designs import Job, Test, run_job
+from natex.sweep.designs import Job, run_job
+from natex.sweep.designs import Test as Question
 from natex.sweep.findings import Effect, Finding, examine
 from natex.sweep.lasts import gone_again
 from natex.sweep.runner import sweep
@@ -37,8 +38,10 @@ def test_a_jump_that_is_gone_later_says_so():
     table, f = _jump(_output(fades=True))
     assert " By " in f.sentence and f.sentence.endswith("most of this was gone again.")
     assert 2013.9 < f.evidence["gone"] < 2016
+    when = f.sentence.rpartition(" By ")[2].partition(" most of")[0]
+    assert f.headline == f"A jump in output in Oct 2013, mostly gone again by {when}"
     _, f = _jump(_output(fades=False))
-    assert "gone again" not in f.sentence
+    assert "gone again" not in f.sentence + f.headline
 
 
 def test_a_series_that_only_grows_slower_does_not_go_back():
@@ -56,9 +59,10 @@ def test_a_short_time_after_a_jump_says_nothing_about_its_end():
 
 
 def _finding(table, at, ci=None, grade="moderate", p=1e-4, target="output", **kw):
-    t = Test(design="its", running="date", target=target, kind=kw.pop("kind", "jump"), group=None,
-             unit=None, cutoff=at, cutoff_ci=ci or (at, at), gap=(at, at), gain=9.0, p_value=p,
-             p_sharp=p, rho=0.0, df=3, n=90, n_left=45, n_right=45, label=None, reason="", **kw)
+    t = Question(design="its", running="date", target=target, kind=kw.pop("kind", "jump"),
+                 group=None, unit=None, cutoff=at, cutoff_ci=ci or (at, at), gap=(at, at), gain=9.0,
+                 p_value=p, p_sharp=p, rho=0.0, df=3, n=90, n_left=45, n_right=45, label=None,
+                 reason="", **kw)
     return Finding(t, Effect(1.0, 0.1, (0.8, 1.2), 0.0, 1.0), [], grade,
                    f"A jump in {target} at {at}", "", "")
 

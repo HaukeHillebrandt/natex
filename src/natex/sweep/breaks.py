@@ -162,10 +162,11 @@ class Bins:
 
 
 def bin_series(x: np.ndarray, max_bins: int = MAX_BINS,
-               split: float | tuple[float, ...] | None = None) -> Bins:
+               split: float | tuple[float, ...] | None = None, periods: bool = False) -> Bins:
     """Sort x into at most ``max_bins`` equal-count bins, keeping ties together.
 
     With ``split`` no bin contains values from both sides of that point, or of any of these points.
+    Where x are the ``periods`` of a panel each bin holds as many of them as the next one.
     """
     x = np.asarray(x, dtype=float)
     order = np.argsort(x, kind="stable")
@@ -174,7 +175,11 @@ def bin_series(x: np.ndarray, max_bins: int = MAX_BINS,
     uid = np.cumsum(first) - 1
     if uid[-1] + 1 > max_bins:
         start_rank = np.flatnonzero(first)
-        coarse = (start_rank * max_bins) // xs.size
+        if periods:
+            n = start_rank.size
+            coarse = np.arange(n) * (n // -(-n // max_bins)) // n
+        else:
+            coarse = (start_rank * max_bins) // xs.size
         if split is not None:
             for point in np.atleast_1d(split):  # the bin at the split is cut in two
                 coarse = coarse + (xs[start_rank] >= point)
@@ -1141,13 +1146,14 @@ def scan_breaks(
     at: float | None = None,
     most: int = 1,
     between: tuple[float, float] | None = None,
+    periods: bool = False,
 ) -> dict[str, BreakTest]:
     """Scan raw rows (x, y) for a jump and a kink at an unknown position (or ``at`` one).
 
     ``serial=True`` when x is time: residuals may then be autocorrelated.
     ``unit`` labels rows that belong to the same repeatedly observed unit. ``most`` = 2 allows
-    for two breaks, so that they do not hide each other. ``between``: as in :func:`row_scanner`.
-    Rows with a missing x or y are dropped.
+    for two breaks, so that they do not hide each other. ``between``, ``periods``: as in
+    :func:`row_scanner`. Rows with a missing x or y are dropped.
     """
     x = np.asarray(x, dtype=float)
     y = np.asarray(y, dtype=float)
@@ -1158,7 +1164,7 @@ def scan_breaks(
                               int(ok.sum())) for k in kinds}
     scanner, b = row_scanner(x[ok], serial=serial, kinds=kinds, max_bins=max_bins,
                              unit=None if unit is None else np.asarray(unit)[ok], at=at,
-                             most=most, between=between)
+                             most=most, between=between, periods=periods)
     return scanner.scan(b.mean(y[ok]), rng, replicas=replicas, rows=y[ok])
 
 
@@ -1166,13 +1172,13 @@ def row_scanner(
     x: np.ndarray, *, serial: bool = False, kinds: tuple[str, ...] = ("jump", "kink"),
     max_bins: int | None = None, unit: np.ndarray | None = None, at: float | None = None,
     few: bool = False, most: int = 1, split: tuple[float, ...] = (),
-    between: tuple[float, float] | None = None,
+    between: tuple[float, float] | None = None, periods: bool = False,
 ) -> tuple[BreakScanner, Bins]:
     """Scanner and bins for complete rows ``x``; reuse them for every outcome. ``few`` accepts
     five values, and two on one side of a break: there, a jump and a slope look the same.
     ``split``: further places at which bins have to end. ``between``: known breaks at both ends
-    of the rows, infinite where there is none."""
-    b = bin_series(x, max_bins or most_positions(x, serial), split=split or at)
+    of the rows, infinite where there is none. ``periods``: these are the periods of a panel."""
+    b = bin_series(x, max_bins or most_positions(x, serial), split=split or at, periods=periods)
     cluster = None
     if unit is not None and not serial:
         cluster = (b.index, np.unique(unit, return_inverse=True)[1])

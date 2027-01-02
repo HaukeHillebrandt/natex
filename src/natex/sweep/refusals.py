@@ -638,8 +638,9 @@ def _group(table: ColumnTable, t: Test) -> list[str]:
     ok = np.isfinite(r.values) & np.isfinite(y) & np.isfinite(g.values)
     x, on = r.values[ok], g.values[ok] == 1
     periods, at = np.unique(x, return_inverse=True)
-    crowded = periods.size > DID_BINS  # several dates are one period then, with three rows each
     panel = table.periods(r.key)
+    # several dates are one period then, with three rows each
+    crowded = periods.size > DID_BINS and not panel
     out = []
     if panel and periods.size < SHARED:  # so few periods can only be judged by the units
         ids = table.units[table.panel.unit][ok]
@@ -661,7 +662,8 @@ def _group(table: ColumnTable, t: Test) -> list[str]:
     periods, small = periods[small > 0], small[small > 0]
     if series is None and not crowded:
         out += _few(periods.size, "periods", f"with {rows} of both sides", SHARED)
-    return out + _beside(r, t, periods, small, whose, "periods", least=shared_beside(small))
+    return out + _beside(r, t, periods, small, whose, "periods", least=shared_beside(
+        small, panel))
 
 
 def _amount(table: ColumnTable, t: Test) -> list[str]:
