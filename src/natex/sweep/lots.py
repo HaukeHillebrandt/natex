@@ -193,41 +193,51 @@ def alike(day: np.ndarray, part: np.ndarray, lot: np.ndarray, y: np.ndarray) -> 
 
 
 def as_events(day: np.ndarray, part: np.ndarray, y: np.ndarray, plain: np.ndarray | None = None
-              ) -> np.ndarray:
+              ) -> tuple[np.ndarray, np.ndarray] | None:
     """``y`` with as many rows of every ``day`` as they are worth, and the others missing. Those
-    that stay are spread over the values of that day and have the average of all of them. The
-    same array where rows of one day are no more alike than others, or nobody can tell.
+    that stay are spread over the values of that day and have the average of all of them. Also
+    for how many rows each of them stands. None where rows of one day are no more alike than
+    others, or nobody can tell.
 
     ``part``: a number for what every row is compared in, such as a group; NaN for no part.
     ``plain``: the values without their season, which makes the rows of one day alike as well."""
     rows = np.flatnonzero(np.isfinite(day) & np.isfinite(y) & np.isfinite(part))
     if rows.size < LEAST:
-        return y
+        return None
     rows = rows[np.lexsort((y[rows], day[rows], part[rows]))]
     first = np.r_[True, (np.diff(day[rows]) != 0) | (np.diff(part[rows]) != 0)]
     lot, start = np.cumsum(first) - 1, np.flatnonzero(first)
     n = np.bincount(lot)
     if n.max() == 1:
-        return y
+        return None
     less, errors = alike(day[rows][start], part[rows][start], lot,
                          (y if plain is None else plain)[rows])
     if errors < SURE:
-        return y
+        return None
     worth = np.maximum(np.round(n / (1 + (n - 1) * less)), 1).astype(int)
     of = np.repeat(np.arange(n.size), worth)
     rank = np.arange(of.size) - (np.cumsum(worth) - worth)[of]
     stay = rows[start[of] + ((rank + 0.5) * n[of] / worth[of]).astype(int)]
     shift = (np.bincount(lot, y[rows]) / n - np.bincount(of, y[stay]) / worth)[of]
-    out = np.full(y.size, np.nan)
+    out, stands = np.full(y.size, np.nan), np.zeros(y.size)
     out[stay] = y[stay] + np.where(worth[of] < n[of], shift, 0.0)
-    return out
+    stands[stay] = n[of] / worth[of]
+    return out, stands
 
 
 def as_counted(v: Variable, rows: str) -> str:
     """A sentence for the reader of an average in which ``rows`` count for less than one each."""
-    return "" if not v.rows else (
+    return "" if v.stands is None else (
         f" One event often brings several {rows} on one day, and those are much alike here, so "
-        f"the {v.rows:,} {rows} with a value count as {v.n:,}.")
+        f"the {v.count():,} {rows} used here count as {v.n:,}.")
+
+
+def in_all(v: Variable, *some: tuple[np.ndarray, str]) -> str:
+    """ "1,054 models", or "1,054 models, counted as 260" where those of one event are alike.
+    ``some``: each part of the rows, and what it is called."""
+    there = ", ".join(f"{v.count(these):,} {name}" for these, name in some)
+    return there if v.stands is None else there + ", counted as " + " and ".join(
+        f"{int((np.isfinite(v.values) & these).sum()):,}" for these, _ in some)
 
 
 def by_event(table: ColumnTable, running: str, targets: Iterable[str], group: str | None = None,
@@ -252,8 +262,9 @@ def by_event(table: ColumnTable, running: str, targets: Iterable[str], group: st
         part = np.where(codes < 0, np.nan, codes)
     for v in [table[key] for key in targets if key in table]:
         plain = table.along(running, v.key, group).values
-        if not v.rows and (y := as_events(day, part, v.values, plain)) is not v.values:
-            table = table.with_values(v.key, y, rows=v.n)
+        merged = as_events(day, part, v.values, plain) if v.stands is None else None
+        if merged is not None:
+            table = table.with_values(v.key, merged[0], stands=merged[1])
     return table
 
 

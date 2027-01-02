@@ -70,7 +70,7 @@ def test_rows_of_one_launch_are_counted_as_they_stand_in_the_table():
     the table, though, and it said 20 of 31 rows where anybody finds 38 of 42."""
     df = _in_lots(4, 0.85, 0.3)
     f = _found(df, "its", "open")
-    assert f"the {len(df):,} rows with a value count as 260." in f.sentence
+    assert f"the {len(df):,} rows used here count as 260." in f.sentence
     said = re.search(r"In the table that is (\d+) of (\d+) rows in the 3 months before and (\d+) of "
                      r"(\d+) in the 3 months after\.", f.sentence)
     away = build_table(df)["date"].values - f.test.cutoff
@@ -345,11 +345,26 @@ def test_a_jump_that_hangs_on_one_day_is_no_change():
     at = 2017 + 3.5 / 365  # the night before
     for seed in range(3):
         f = _found(_runs(seed, one_day=4), "its", "flops", at=at)
-        assert f.grade == "weak" and _single(f) == [(False, "mostly gone without the 4 rows of 2017-01-05: this may be "
-                               "one event that fills many rows")]
+        assert f.grade == "weak" and _single(f) == [
+            (False, "mostly gone without the 4 rows of 2017-01-05: this may be one event that "
+                    "fills many rows")]
         f = _found(_runs(seed, step=2), "its", "flops", at=at)
         assert _single(f) == [(True, "remains without any one day with 3 rows or more")]
         assert f.grade != "weak"
+
+
+def test_a_jump_of_which_hardly_more_than_one_day_is_known_says_so():
+    """The list ends with twelve models of one day, and three more. Without that day there is
+    nothing to measure, and the check was not even listed."""
+    table = _runs(3, step=3)
+    early = table[table.date < "2017-01-05"]
+    last = pd.DataFrame({"date": ["2017-01-05"] * 12 + ["2017-02-10", "2017-03-20", "2017-04-28"],
+                         "flops": 10 ** (23 + np.random.default_rng(3).normal(0, 1, 15)),
+                         "maker": list("abc") * 5})
+    f = _found(pd.concat([early, last], ignore_index=True), "its", "flops", at=2017 + 3.5 / 365)
+    assert f.test.p_value < 0.01
+    assert _single(f) == [(False, "nothing is left to measure it by without the 12 rows of "
+                                  "2017-01-05: this may be one event that fills many rows")]
 
 
 def test_a_jump_that_may_have_been_a_steep_climb_says_so():

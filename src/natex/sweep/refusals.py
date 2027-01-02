@@ -134,7 +134,7 @@ def explained(table: ColumnTable, t: Test) -> Test:
         return t
     counted = part_of(table, t) if t.target in table else table
     why = "; ".join(look(counted, t))
-    if why and t.target in table and counted[t.target].rows:
+    if why and t.target in table and counted[t.target].stands is not None:
         why += f" ({table.rows_are} of one day that are much alike count as one event)"
     return replace(t, reason=why or t.reason)
 

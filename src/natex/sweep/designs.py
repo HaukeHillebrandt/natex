@@ -49,6 +49,7 @@ from natex.data.parse import dates_to_decimal_years, day_numbers, even_dates, na
 from natex.data.records import nobody_knows
 from natex.estimate.bunching import excess_mass, find_pile
 from natex.sweep.breaks import (
+    EVERYWHERE,
     LR_CRIT_95,
     MAX_BINS,
     Bins,
@@ -118,7 +119,6 @@ NATURAL = ("zero", "one half")  # thresholds that no data had to show
 # yes/no variables that say what kinds of rows there are: how the table is made up, no response
 KINDS_OF_ROWS = ("level", "reported")
 LEVEL = 0.05  # share of false alarms that is allowed, unless a run says otherwise
-EVERYWHERE = (-np.inf, np.inf)  # the stretch of a series that breaks nowhere else
 
 
 @dataclass(frozen=True)
@@ -1316,8 +1316,14 @@ def _refine_density(t: BreakTest, x: np.ndarray, edges: np.ndarray) -> BreakTest
         return t
     inside = np.flatnonzero(2 * (ll[best] - ll) <= LR_CRIT_95)
     gap = (float(before[best]), float(after[best]))
-    return replace(t, cutoff=gap[1], gap=gap, cutoff_ci=no_surer_than_bins(
-        (float(before[inside[0]]), float(after[inside[-1]])), t.cutoff_ci, edges[:-1]))
+    rows = float(before[inside[0]]), float(after[inside[-1]])
+    low, high = no_surer_than_bins(rows, t.cutoff_ci, edges[:-1])
+    known = np.unique(x)  # the edge of a bin is no value that anybody has
+    if low < rows[0]:
+        low = float(known[max(np.searchsorted(known, low) - 1, 0)])
+    if high > rows[1]:
+        high = float(known[min(np.searchsorted(known, high), known.size - 1)])
+    return replace(t, cutoff=gap[1], gap=gap, cutoff_ci=(low, high))
 
 
 def _known(x: float) -> float:
@@ -1483,7 +1489,8 @@ def run_job(
                             t = ends  # else there is nobody to compare those days with
                         t = by_counting(t, x[of], table[key].values[of])
                     else:
-                        t = t.each(lambda a: refined(a, x, own, s.start, s.end))
+                        t = t.each_by_itself(lambda a, part: refined(
+                            a, x, own, s.start, s.end, between=part))
                     t = with_rows(t, s, x, y, g)
                 out += _told(job, key, t, rows=used.sum(), timed=timed)
         return out
@@ -1562,8 +1569,8 @@ def _break_tests(
         out[key] = tests = _scan(y, ready, rng, replicas, [k for k in asked if k != SPELL])
         jump = tests.get("jump")
         if jump is not None and jump.p_value <= REFINE_BELOW and job.at is None:
-            tests["jump"] = jump.each(lambda t: refined(
-                t, x, y, ready[1].start, ready[1].end))
+            tests["jump"] = jump.each_by_itself(lambda t, part: refined(
+                t, x, y, ready[1].start, ready[1].end, between=part))
         if SPELL in asked:
             tests[SPELL] = by_counting(
                 in_series(ready, x, y, made, own, replicas=replicas, independent=table.dependent(

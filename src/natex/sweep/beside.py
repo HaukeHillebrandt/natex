@@ -174,6 +174,12 @@ def _without_a_day(table: ColumnTable, f: Finding) -> tuple | None:
     return None
 
 
+def _nearest(away: np.ndarray, few: int) -> np.ndarray:
+    """The ``few`` rows that lie nearest, and all others that are as near as the last of them: 25
+    pupils have the last score below, and nobody can say which of them are the nearest 20."""
+    return away <= np.partition(away, few - 1)[few - 1]
+
+
 def _say(f: Finding, words: str) -> None:
     """Adds what the rows say, before what is told of the others."""
     own, others, rest = f.sentence.partition(" Among the others ")
@@ -207,7 +213,7 @@ def in_counts(table: ColumnTable, f: Finding) -> None:
         if not all_ and span is not None:
             mine, way = mine[away < span[0]], f"in the {span[1]} {way}"
         elif not all_ and mine.size > NEAREST_ROWS:
-            mine, way = mine[np.argsort(away, kind="stable")[:NEAREST_ROWS]], f"just {way}"
+            mine, way = mine[_nearest(away, NEAREST_ROWS)], f"just {way}"
         told.append((f"{mine.sum():,} of {mine.size:,}", way))
     (a, before), (b, after) = told
     counts, whose = f"{a} {rows} {before} and {b} {after}", "" if t.group is None else (
@@ -246,13 +252,16 @@ def in_few_rows(table: ColumnTable, f: Finding) -> None:
     t, count = f.test, f.evidence.get("carried")  # as many as they count for
     if count is None or count >= 3 * MIN_SIDE:
         return
-    x = _rows(table, t)[0]
-    there, mine = int(((x >= t.cutoff) & (x < t.end)).sum()), (
-        f"{table.rows_are} with {called(table[t.group])}")
-    _say(f, f"There are {there} {mine} at that time.")
+    part, mine = part_of(table, t, events=False), f"{table.rows_are} with {called(table[t.group])}"
+    x, y = part[t.running].values, part[t.target].values
+    here = (x >= t.cutoff) & (x < t.end) & (table[t.group].values == 1)
+    there, known = int(here.sum()), int((here & np.isfinite(y)).sum())
+    _say(f, f"There are {there} {mine} at that time" + (
+        "." if known == there else f", and {part[t.target].source} is known for {known} of them."))
     if count < MIN_SIDE:
-        f.add(Check("enough rows", None, f"only {there} {mine} at that time" if there == count else
-                    f"the {there} {mine} at that time count as {count}", needed=True))
+        what = mine if known == there else f"{mine} and a known {part[t.target].source}"
+        f.add(Check("enough rows", None, f"only {known} {what} at that time" if known == count else
+                    f"the {known} {what} at that time count as {count}", needed=True))
 
 
 def or_smooth(f: Finding) -> None:
@@ -286,12 +295,13 @@ def in_the_table(table: ColumnTable, f: Finding) -> None:
         return  # its rows were counted
     x, y = _rows(table, t)
     series = table.serial(t.running) and np.unique(x).size == x.size
-    means, few = [], LAST if series else NEAREST_ROWS
+    means, n, few = [], [], LAST if series else NEAREST_ROWS
     for side in (x < t.cutoff, x >= t.cutoff):
-        near = np.argsort(np.abs(x[side] - t.cutoff), kind="stable")[:few]
-        if near.size < few:
+        if side.sum() < few:
             return
+        near = _nearest(np.abs(x[side] - t.cutoff), few)
         means.append(float(y[side][near].mean()))
+        n.append(int(near.sum()))
     off = max(abs(means[0] - e.left), abs(means[1] - e.right))
     if not (series or unclear or off > OFF * abs(e.estimate)):
         return
@@ -299,7 +309,7 @@ def in_the_table(table: ColumnTable, f: Finding) -> None:
         *(_plain(v, q) for q in means))
     kind = "average" if logs_of(v) is None else "typical value"
     what = "values" if series else f"{table.rows_are} just"
-    _say(f, f"In the table the {kind} of the {few} {what} {first} is {a} and of the {few} "
+    _say(f, f"In the table the {kind} of the {n[0]:,} {what} {first} is {a} and of the {n[1]:,} "
             f"{'' if series else 'just '}{second} {b}"
             f"{', with the season in them' if f.evidence['values'].season else ''}.")
 

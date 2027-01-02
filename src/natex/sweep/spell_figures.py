@@ -27,6 +27,7 @@ from natex.sweep.figures import (
     value_axis,
 )
 from natex.sweep.findings import Finding, called, logs_of, step_name, who
+from natex.sweep.lots import in_all
 from natex.sweep.spell_findings import when
 from natex.sweep.spells import Course, SpellSize
 from natex.words import capitalized
@@ -85,10 +86,10 @@ def _of_all(plt, table: ColumnTable, f: Finding):
     r, share = table[t.running], v.kind == "binary"
     ok = np.isfinite(r.values) & np.isfinite(v.values)
     x, y, rows = r.values[ok], v.values[ok], table.rows_are
-    what = f"every dot is one of the {rows}" if np.all(c.weight == 1) else (
+    what = f"every dot is one of the {rows}" if np.all(c.weight == 1) and v.stands is None else (
         f"dots are averages of {rows}")
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(
-        f"{_design(f)} · {x.size:,} {rows} · {what}", 130, placeholder=" ..."))
+        f"{_design(f)} · {in_all(v, (ok, rows))} · {what}", 130, placeholder=" ..."))
     _shaded(ax, r, f, c)
     near = _near(c, s)
     for m, color, size in ((~near, MUTED, 22), (near & ~c.inside, SIDES[0], 30),
@@ -122,8 +123,9 @@ def _of_all(plt, table: ColumnTable, f: Finding):
 def _of_a_group(plt, table: ColumnTable, f: Finding):
     t, c, s, v = f.test, f.evidence["course"], f.evidence["size"], f.evidence["values"]
     r, g, q, rows = table[t.running], table[t.group], f.evidence["series"], table.rows_are
-    note = (f"{_design(f)} · {int(q.n_treated.sum()):,} {rows} with {called(g)}, "
-            f"{int(q.n_control.sum()):,} others")
+    many = in_all(v, (q.used & (g.values == 1), f"{rows} with {called(g)}"),
+                  (q.used & (g.values == 0), "others"))
+    note = f"{_design(f)} · {many}"
     fig, (ax, side) = canvas(plt, f.headline, textwrap.shorten(note, 120, placeholder=" ..."))
     _shaded(ax, r, f, c)
     near, smooth = _near(c, s), _smooth(q.center, q.control, q.n_control)

@@ -810,7 +810,7 @@ discoveries they would make the other designs less careful.
 | the other edge | where the second condition ends, the change does not turn back. Stays open if too few rows show it, or if a corner that no column records fades out there instead of stopping | rules with two conditions, corners |
 | same days without it | these days are unusual in years without the feast too: by more than half of the effect, or for numbers of rows by more than 1.4 times | `feast` |
 | year after year | the years that go the other way count for more than a third of the others, or most of the effect is gone without one year | `feast` |
-| no single day | at a feast: the size depends on a few days with very many rows. For a temporary change: most of it is gone without the day that has the most rows, although other periods have rows on several days. For a jump: most of it is gone without one of the days that brought three rows or more, such as three models of one paper right after the date. All sizes of a new model and all tables of one paper are one event. Decides on its own | `feast` (numbers of rows), temporary changes, jumps in `its` and `did` where every row is an event |
+| no single day | at a feast: the size depends on a few days with very many rows. For a temporary change: most of it is gone without the day that has the most rows, although other periods have rows on several days. For a jump: most of it is gone without one of the days that brought three rows or more, such as three models of one paper right after the date, also if that is a day of those that a group is compared with. All sizes of a new model and all tables of one paper are one event. Decides on its own. Open, and the jump never strong, if that day has more than a quarter of the rows of one side, so that chance can do as much, or if too little is left without it to measure anything. The latter speaks against the jump if the day has more than half of the rows before or after it | `feast` (numbers of rows), temporary changes, jumps in `its` and `did` where every row is an event |
 | not only a season | next to the time around it there is no change, only the lack of what other years have at that time: a summer without the usual peak. Then four other years or more have to be known, and alike. Decides on its own | temporary changes, where a season was taken out |
 | held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the splits). Rows that lie where the first half has none, right beside the change, count on neither side. Decides on its own at a place that only the search has found, but not where somebody named the place or a rule explains it. Stays open if there are too few independent rows to split; a corner that no column records fails then, because twenty people under four contracts are only four cases | `rd`, `within`, `its`, `did`, `exposure`, `trial` |
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
@@ -827,11 +827,11 @@ discoveries they would make the other designs less careful.
 | one kind of rows | the cell is filled in for every row of one kind, more of them are listed from then on, and among the others most of the change is gone | "X is reported" |
 | back afterwards | half of a temporary change or more is still there afterwards, compared with where a straight line through the time before and after would be. Open with fewer than two periods on a side | temporary changes |
 | not every year | the level changes in the same way at the same time of other years, by half as much or more: a season. Open if the table has no other year. Decides on its own | temporary changes |
-| same number of rows | the number of rows jumps, or is different for a while, at the same date as their average, and by enough to explain it: others may be recorded since then (new customers, another register), so the average can move although nothing has changed for anybody. A few more rows do no harm where they would have to lie three standard deviations away from all others. Both are then told as one event. Only where a row is something that happened, and no cell of a panel | `its`, `did` |
+| same number of rows | the number of rows jumps, or is different for a while, at the same date as their average or inside the interval of that date, and by enough to explain it: others may be recorded since then (new customers, another register), so the average can move although nothing has changed for anybody. A few more rows do no harm where they would have to lie three standard deviations away from all others. Both are then told as one event. Where the number of rows jumps at another time inside that interval, that time is named. Only where a row is something that happened, and no cell of a panel | `its`, `did` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |
 | clear size | the 95% interval of the size includes no change | all |
 | possible levels | one of the two levels is a share below 0% or above 100%, and more than a fifth of the change lies there (a straight line may end a little beyond) | shares and percentages |
-| enough rows | never fails, and is listed where the group has fewer than ten rows during a temporary change: four models of one launch are "100% instead of 0%". Never strong then. Rows of one launch that are alike count together. Below thirty the sentence says how many there are | temporary changes in `did`, where rows do not depend on each other |
+| enough rows | never fails, and is listed where the group has fewer than ten rows during a temporary change: four models of one launch are "100% instead of 0%". Never strong then. Rows of one launch that are alike count together. Below thirty the sentence says how many there are, and of how many the outcome is known | temporary changes in `did`, where rows do not depend on each other |
 | same start | next to units that started at the same level most of the change is gone (60% or more, and the interval includes zero): who is low or high by chance comes back by itself. Open if only the interval includes zero. Decides on its own | `waves`, where units are seen twice, and `did` where the units decide and only one period lies before the date |
 | parallel before | the gap to the others already changed course before; for `policy`, `dose`, or where no drift had to be modelled, any drift counts. Cannot be run for `waves`, and stays open where too few earlier periods show a drift: nothing is strong then | `did`, `exposure`, `policy`, `dose` |
 | no wave | a smooth course that goes up and down describes the slopes as well as the jump does, or nearly: there are good and bad times for those with much of the amount | jumps in `exposure` |
@@ -1005,15 +1005,16 @@ that were not used to find it.
 
 **The numbers in the sentences.** A level "just before" is the end of a line through many rows.
 For a series the averages of the three values on each side stand beside it, and elsewhere those of
-the 20 nearest rows if they lie far from the lines. Where the interval of the size includes no
-change, the two levels are left out. A share comes with its counts ("0 of 38 rows before and 8 of
-11 in the 12 months after"). These are the rows of the table, also where rows of one launch count
-together. Where one side has none of them, or all, the finding says what begins or ends there, from
-its first or last row on, and no jump. If no row lies near the date, or if the date hangs on the
-rows of one day, both ends are named between which the change lies. Where a steep but smooth curve
-describes the data almost as well, the sentence says that the change may have taken a while. If a
-series goes back later and most of its jump is gone, the sentence says by when. Breaks of one
-series next to each other are told once (`beside.py`, `nearest.py`, `lasts.py`, `story.py`).
+the 20 nearest rows if they lie far from the lines, with all others that are as near as the last of
+them. Where the interval of the size includes no change, the two levels are left out. A share comes
+with its counts ("0 of 38 rows before and 8 of 11 in the 12 months after"). These are the rows of
+the table, in every sentence and above every figure, also where rows of one launch count together:
+"1,238 chips, counted as 300". Where one side has none of them, or all, the finding says what begins
+or ends there, from its first or last row on, and no jump. If no row lies near the date, or if the
+date hangs on the rows of one day, both ends are named between which the change lies. Where a steep
+but smooth curve describes the data almost as well, the sentence says that the change may have taken
+a while. If a series goes back later and most of its jump is gone, the sentence says by when. Breaks
+of one series next to each other are told once (`beside.py`, `nearest.py`, `lasts.py`, `story.py`).
 
 **In the files.** `findings.json` has every finding with its numbers. `effect.scale` names their
 scale; `effect.levels` and `effect.percent` give them as rows, dollars or percent. `test.counts`

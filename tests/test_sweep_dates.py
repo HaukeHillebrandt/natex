@@ -76,6 +76,38 @@ def test_where_more_rows_begin_is_no_surer_than_the_bins_say():
     assert held >= 35
 
 
+def test_where_more_rows_begin_among_whole_numbers_is_told_in_whole_numbers():
+    """"The point lies between 48.5 and 60.5", and no row has a half."""
+    ends = []
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        x = np.r_[rng.integers(0, 100, 1500), rng.integers(57, 100, 230)]
+        t = next(t for t in run_job(build_table(pd.DataFrame({"points": x})), Job(
+            "density", "points", (ROWS,), only=("jump",)), rng, replicas=39) if t.kind == "jump")
+        ends += [t.cutoff, *t.cutoff_ci] if t.p_value <= 0.05 else []
+    assert len(ends) >= 15 and all(c == round(c) for c in ends)
+
+
+@pytest.mark.parametrize("design, apart", [("its", 24), ("did", 60)])
+def test_another_jump_close_by_does_not_blur_the_date(design, apart):
+    """Two steps lie some weeks apart. Each was measured with the rows beyond the other one as
+    well, which looked like noise that carries on: a day that everybody can see lay "between
+    25 May and 10 June"."""
+    day = np.arange(900)
+    for seed in range(3):
+        rng = np.random.default_rng(seed)
+        steps = 6 * (day >= 520) + 6 * (day >= 520 + apart)
+        df = pd.DataFrame({"day": day, "y": steps + rng.normal(size=900), "mine": "yes"})
+        if design == "did":
+            df = pd.concat([df, pd.DataFrame({"day": day, "y": rng.normal(size=900),
+                                              "mine": "no"})])
+        _, *both = run_job(build_table(df), Job(design, "day", ("y",), only=("jump",), **(
+            {"group": "mine = yes"} if design == "did" else {})), rng, replicas=99)
+        assert len(both) == 2
+        for t, true in zip(both, (520, 520 + apart), strict=True):
+            assert t.cutoff_ci[0] < true <= t.cutoff_ci[1] and np.ptp(t.cutoff_ci) <= 6
+
+
 def test_what_the_bins_doubt_the_rows_do_not_settle():
     """Half of the models come from firms, and the other half moves from month to month by chance.
     Seen from the firms alone the date was sure to a few weeks, and wrong."""

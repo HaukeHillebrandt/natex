@@ -125,13 +125,20 @@ class Variable:
     members: tuple[str, ...] = ()  # the units or categories that were put together to this group
     without: tuple[str, ...] = ()  # those that are neither in it nor compared with it
     levelled: bool = False  # the usual level of every unit is taken out, see ``_follow``
-    rows: int = 0  # that stand behind the values, where those of one event count for less
+    stands: np.ndarray | None = None  # for how many rows each value does, where those of one
+    # event count for less than one each and a few of them are left
     once: str | None = None  # 1 in the first of the periods that this yes/no column marks
     none: float | None = None  # what 0 counts as in a column of logarithms
 
     @property
     def n(self) -> int:
         return int(np.isfinite(self.values).sum())
+
+    def count(self, these: np.ndarray | None = None) -> int:
+        """How many rows of the table the values of ``these`` rows are, or all: as many as
+        everybody finds there, even if they count for less."""
+        known = np.isfinite(self.values) & (True if these is None else these)
+        return int(known.sum() if self.stands is None else round(float(self.stands[known].sum())))
 
     def show(self, x: float) -> str:
         """A value of this variable in the units a reader knows."""
@@ -166,7 +173,8 @@ class Variable:
     def take(self, rows: np.ndarray) -> Variable:
         """The variable in some rows only."""
         return replace(self, values=self.values[rows],
-                       taken=None if self.taken is None else self.taken[rows])
+                       taken=None if self.taken is None else self.taken[rows],
+                       stands=None if self.stands is None else self.stands[rows])
 
 
 @dataclass(frozen=True)
@@ -488,7 +496,7 @@ class ColumnTable:
                 known = v.values[rows][np.isfinite(v.values[rows])]
                 if known.size and known.min() < known.max() and (
                         v.kind != "binary" or min((known == 0).sum(), (known == 1).sum()) >= few):
-                    out.append(replace(v, values=v.values[rows]))
+                    out.append(v.take(rows))
             return out
 
         variables = cut(self.variables)

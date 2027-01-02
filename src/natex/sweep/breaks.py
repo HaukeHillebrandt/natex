@@ -82,6 +82,7 @@ INSIDE = MAX_BINS  # most weight of the scatter inside the positions, in positio
 # describes every curve, and with 0.01 in 4%
 RULED_OUT = 0.01
 LR_CRIT_95 = 7.35  # Hansen (2000), 95% critical value of the threshold LR statistic
+EVERYWHERE = (-np.inf, np.inf)  # the stretch of a series that breaks nowhere else
 SECOND = 2  # parameters that a second break counts for: its size and its place
 LEAST_NOISE = 0.5  # of what chance does to numbers at least. Below that a calendar made them
 TURNS = 3  # how often one of two breaks is placed anew while the other one stays
@@ -111,16 +112,29 @@ class BreakTest:
     # the two breaks that describe the data better than this one alone. Their p-values say whether
     # the other one is not enough, and the rows on their sides are those up to the other one
     pair: tuple[BreakTest, BreakTest] | None = None
-
-    def each(self, change: Callable[[BreakTest], BreakTest]) -> BreakTest:
-        """The same change made to this break and to those of its pair."""
-        return replace(change(self), pair=None if self.pair is None else tuple(
-            change(t) for t in self.pair))
     end: float = float("inf")  # first x value after a spell; a jump and a bend last
     # the lasting change next to a spell that describes the data best together with it, and the
     # gain of the best spell without one
     beside: float = float("inf")
     lone: float = float("-inf")
+
+    def each(self, change: Callable[[BreakTest], BreakTest]) -> BreakTest:
+        """The same change made to this break and to those of its pair."""
+        return replace(change(self), pair=None if self.pair is None else tuple(
+            change(t) for t in self.pair))
+
+    def each_by_itself(self, place: Callable[[BreakTest, tuple[float, float]], BreakTest]
+                       ) -> BreakTest:
+        """This break placed anew with all rows, and those of its pair with the rows up to where
+        the other one may begin, which would pass for noise otherwise. ``place`` gets a break and
+        the stretch that belongs to it."""
+        if self.pair is None:
+            return place(self, EVERYWHERE)
+        a, b = self.pair
+        middle = (a.cutoff + b.cutoff) / 2  # where nobody can tell them apart
+        return replace(place(self, EVERYWHERE), pair=(
+            place(a, (-np.inf, max(b.cutoff_ci[0], middle))),
+            place(b, (min(a.cutoff_ci[1], middle), np.inf))))
 
 
 @dataclass(frozen=True)
@@ -1045,19 +1059,24 @@ def no_surer_than_bins(
 
 
 def refined(t: BreakTest, x: np.ndarray, y: np.ndarray, start: np.ndarray, end: np.ndarray,
-            bins: int = 3) -> BreakTest:
+            bins: int = 3, between: tuple[float, float] = EVERYWHERE) -> BreakTest:
     """``t`` with its cutoff moved from the bin edge to the exact row boundary.
 
     That is sought in the next ``bins`` on either side. But a small break can lie far from the
-    place that describes it best, so the interval may hold every place that the bins allow."""
+    place that describes it best, so the interval may hold every place that the bins allow.
+    ``between``: what lies beyond belongs to another break."""
+    known = (start > between[0]) & (end < between[1])
+    if not known.any():
+        return t
+    low, high = int(known.argmax()), known.size - int(known[::-1].argmax())
     early, j, late = (bin_of(start, c) for c in (t.cutoff_ci[0], t.cutoff, t.cutoff_ci[1]))
-    near = max(j - bins, 0), min(j + bins, end.size)
-    first, last = max(min(near[0], early - bins), 0), min(max(near[1], late + bins), end.size)
-    ok = np.isfinite(x) & np.isfinite(y)
+    near = max(j - bins, low), min(j + bins, high)
+    first, last = max(min(near[0], early - bins), low), min(max(near[1], late + bins), high)
+    ok = np.isfinite(x) & np.isfinite(y) & (x > between[0]) & (x < between[1])
     lo, hi = float(start[first]), float(end[last - 1])
     if np.unique(x[ok & (x >= lo) & (x <= hi)]).size <= last - first:
         return t  # no more values than bins: each of them was tried already
-    c, gap, ci = refine_jump(x, y, t.cutoff, lo, hi, within=(
+    c, gap, ci = refine_jump(x[ok], y[ok], t.cutoff, lo, hi, within=(
         float(start[near[0]]), float(end[near[1] - 1])))
     if not np.isfinite(c):
         return t

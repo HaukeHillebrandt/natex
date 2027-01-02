@@ -1174,29 +1174,51 @@ def _one_group(result: LeaveOut, size: LocalFit | GroupEffect | None = None) -> 
 
 
 def _one_day(table: ColumnTable, t: Test, near: np.ndarray, size: LocalFit | GroupEffect,
-             effect: Callable[[np.ndarray], float]) -> list[Check]:
+             effect: Callable[[np.ndarray], float], mine: np.ndarray | None = None) -> list[Check]:
     """Does a jump hang on one day on which several rows came at once, such as the three models of
     one paper? What lasts is still there without that day. Asked where every row is something that
-    happened. ``near`` are the rows around the jump, and ``effect(keep)`` measures it with some of
-    them."""
+    happened. ``near`` are the rows around the jump, of both sides if those of ``mine`` are
+    compared with the others, and ``effect(keep)`` measures it with some of them."""
     day, rows = days_of(table[t.running], few=True), table.rows_are
     if t.kind != "jump" or day is None or table.panel or table.series or table.cells:
         return []
-    days, n = np.unique(day[near], return_counts=True)
-    large = np.argsort(-n, kind="stable")[: int(np.clip(QUICK / near.size, 8, 200))]
-    large, whole = large[n[large] >= SEVERAL], effect(np.ones(day.size, dtype=bool))
-    left = np.array([_over(effect(day != d), whole) for d in days[large]])
-    if not np.isfinite(left).any():
+    days, index, n = np.unique(day[near], return_inverse=True, return_counts=True)
+    seen, of = np.unique(day[np.isfinite(day)], return_counts=True)
+    of = of[np.searchsorted(seen, days)]  # as many rows as everybody finds in the table
+    large = np.argsort(-n, kind="stable")
+    large, most = large[of[large] >= SEVERAL], int(np.clip(QUICK / near.size, 8, 200))
+    asked = f"day with {SEVERAL} {rows} or more" if large.size <= most else (
+        f"of the {most} days with the most {rows}")
+    large = large[:most]
+    whole = effect(np.ones(day.size, dtype=bool))
+    if not large.size or not np.isfinite(whole):
         return []
-    k = int(np.nanargmin(left))
-    without = LeaveOut(left[k] * whole, None, left[k] > 0.4, left.size, n[large[k]] / near.sum())
-    if without.stable or _by_chance(without, size):
-        return [Check(ONE_DAY, True, f"remains without any one day with {SEVERAL} {rows} or more",
-                      decisive=True)]
-    return [Check(ONE_DAY, False, (
-        f"mostly gone without the {n[large[k]]} {rows} of "
-        f"{np.datetime64(int(days[large[k]]), 'D')}: this may be one event that fills many rows"),
-        decisive=True)]
+    after, sides = table[t.running].values[near] >= t.cutoff, [np.ones(index.size, dtype=bool)]
+    sides = sides if mine is None else [mine[near], ~mine[near]]
+
+    def part(some: list[np.ndarray]) -> np.ndarray:
+        """The largest part of ``some`` rows that each of the days has."""
+        return np.max([np.bincount(index, m, n.size) / max(m.sum(), 1) for m in some], axis=0)
+
+    share, beside = part(sides), part([m & q for m in sides for q in (after, ~after)])
+    left = np.array([_over(effect(day != days[k]), whole) for k in large])
+    found = []
+    for i in np.argsort(left, kind="stable"):  # those without which nothing is known come last
+        k, one = large[i], ": this may be one event that fills many rows"
+        without = f"without the {of[k]} {rows} of {np.datetime64(int(days[k]), 'D')}"
+        if np.isnan(left[i]):
+            hangs = beside[k] > 0.5
+            found.append(Check(ONE_DAY, False if hangs else None, "nothing is left to measure it "
+                               f"by {without}{one if hangs else ''}", needed=True))
+        elif left[i] <= 0.5:
+            by_chance = _by_chance(LeaveOut(left[i] * whole, None, False, n.size, share[k]), size)
+            found.append(Check(ONE_DAY, None, (
+                f"mostly gone {without}, but that is {share[k]:.0%} of the {rows} "
+                f"{'nearby' if mine is None else 'on one side of the comparison'}: chance can do "
+                "as much"), needed=True) if by_chance else Check(
+                    ONE_DAY, False, f"mostly gone {without}{one}", decisive=True))
+    return [min(found, key=lambda c: (c.passed is None, not c.decisive))] if found else [
+        Check(ONE_DAY, True, f"remains without any one {asked}", decisive=True)]
 
 
 def _against(table: ColumnTable, g: Variable) -> np.ndarray | None:
@@ -1349,9 +1371,9 @@ def examine(
         or_smooth(found)
     found.effect = _on_a_scale(table, found)
     found.sentence += _left_aside(table, found, rule) + gone
-    part = part_of(table, test)
+    part, used = part_of(table, test), found.evidence.get("values")
     if test.target in part:  # rows of one launch are one event
-        found.sentence += as_counted(part[test.target], table.rows_are)
+        found.sentence += as_counted(part[test.target] if used is None else used, table.rows_are)
     if not test.clear:  # the checks ask what else could explain a change: there is none
         found.grade = "weak"
         found.assumption = found.assumption.replace(CAUSAL, NO_CAUSE)
@@ -1848,20 +1870,26 @@ def _same_number(table: ColumnTable, f: Finding, rng: np.random.Generator) -> No
     counted = _by_design(table, n, rng, False, ())
     told, (a, b) = _told(None, counted.effect), count_of(
         np.array([counted.effect.left, counted.effect.right]))
+    edges = counted.evidence["edges"]
+    step = float(edges[1] - edges[0])
+    apart = not spell and abs(n.cutoff - t.cutoff) > 1.01 * step  # the counts tell them apart
+    moment = f"around {r.show(n.cutoff)}" if apart else moment  # the best of a few places
     share, v = abs(b - a) / max(a, b), f.evidence["values"].values
     alone = t.group is None or f.evidence.get("alone")  # such values are those of the group already
     spread = np.nanstd(v if alone else v[table[t.group].values == 1])
     if "kink" not in (t.kind, n.kind) and 3 * share * spread < abs(f.effect.estimate):
         return f.add(Check(SAME_NUMBER, True, f"the number of {of} changes by {100 * share:.0f}% "
                            f"{moment}, which is too little to move the average that far"))
-    step = counted.evidence["edges"]
-    step = step_name(float(step[1] - step[0]), r)
     change = "changes" if n.kind == "kink" else "is different" if spell else (
         "jumps" if b > a else "drops")
-    numbers = "" if n.kind == "kink" else f", {told.right} instead of {told.left} per {step}"
+    numbers = "" if n.kind == "kink" else (
+        f", {told.right} instead of {told.left} per {step_name(step, r)}")
     since = (f"other {rows} than usual may be recorded then" if spell else
              f"other {rows} than before may be recorded since then")
-    f.sentence += f" The number of {of} {change} {moment} as well{numbers}, so {since}."
+    f.sentence += (
+        f" The number of {of} {change} as well, {moment}{numbers}. As the date above is not exact, "
+        f"that may be the same event, so {since}." if apart else
+        f" The number of {of} {change} {moment} as well{numbers}, so {since}.")
     if kept := {k: q for k, q in f.evidence.get("mix", {}).items() if np.isfinite(q)}:
         least = min(kept, key=kept.get)
         left = "all" if kept[least] > 0.995 else f"{100 * max(kept[least], 0):.0f}%"
@@ -1947,12 +1975,13 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         rivals, p_space = np.zeros(0), float("nan")
 
     def effect(keep: np.ndarray) -> float:
-        part = group_series(x[keep], y[keep], flag[keep], split=c, panel=panel)
+        part = group_series(x[keep], y[keep], flag[keep], split=borders(t, c), panel=panel,
+                            shared=2 * BESIDE)
         return float("nan") if part is None else gap_effect(
             part, c, t.kind, drift=drift).estimate
 
     def in_logs(z: np.ndarray) -> float:
-        q = group_series(x, z, flag, split=borders(t, c), panel=panel)
+        q = group_series(x, z, flag, split=borders(t, c), panel=panel, shared=2 * BESIDE)
         return float("nan") if q is None else gap_effect(q, c, t.kind, drift=drift).estimate
 
     everyone = np.isfinite(x) & np.isfinite(y) & np.isfinite(flag)
@@ -1984,7 +2013,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         _held_out(held.confirmed, held.n_halves, held.effect),
         _one_group(drop, gap), _size(gap.ci),
         *_in_percent(v, gap.estimate, in_logs),
-        *_one_day(table, t, everyone & (flag == 1), gap, effect),
+        *_one_day(table, t, everyone, gap, effect, flag == 1),
     ]
     treated, after = sides.group, s.start >= c
     right = treated.right
@@ -2025,10 +2054,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     sentence += _starts_later(r, t, {f"row with {called(g)}": x[everyone & (flag == 1)],
                                      "other row": x[everyone & (flag == 0)]})
     mine, rest = f"{rows} with {called(g)}", f"other {rows}"
-    for one, n, these, those in ((1, s.n_treated, mine, rest), (0, s.n_control, rest, mine)):
-        here = int((everyone & (flag == one)).sum())
-        sentence += _left_out(here - int(n.sum()), here, these, f"there are no {those} from the "
-                              "same period")
+    for one, these, those in ((1, mine, rest), (0, rest, mine)):
+        side = everyone & (flag == one)
+        sentence += _left_out(v.count(side & ~s.used), v.count(side), these, "there are no "
+                              f"{those} from the same period")
     sentence += changed_elsewhere(t)
     if story == "both" and t.clear:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]

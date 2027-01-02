@@ -90,6 +90,7 @@ class GroupSeries:
     noise: tuple[np.ndarray, float] | None = None  # variance of every gap between the averages,
     # if the rows are independent, and its degrees of freedom; None: too few rows per period
     lost: int = 0  # rows left out: at that time one of the two has none
+    used: np.ndarray | None = None  # which rows are not, of those that the series was made from
 
     @property
     def difference(self) -> np.ndarray:
@@ -212,7 +213,7 @@ def group_series(
     these rows.
     """
     ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g)
-    t, y, g = t[ok], y[ok], g[ok] == 1
+    rows, t, y, g = np.flatnonzero(ok), t[ok], y[ok], g[ok] == 1
     n, least, need = t.size, min(g.sum(), (~g).sum()), shared if panel else MIN_GROUP
     if least < need:
         return None
@@ -221,7 +222,7 @@ def group_series(
         few = g if g.sum() == least else ~g
         bins = np.unique(t[few]).size if periods <= max_bins else min(max_bins, least // 3)
         use = _in_company(t, g, _sides(t, split), REACH * np.ptp(t) / bins)
-        t, y, g = t[use], y[use], g[use]
+        rows, t, y, g = rows[use], t[use], y[use], g[use]
     small = g if g.sum() <= (~g).sum() else ~g
     if small.sum() < need:
         return None
@@ -259,9 +260,11 @@ def group_series(
     if not np.isin(y, (0.0, 1.0)).all():  # of a share the rows themselves tell its noise
         y = level
     noise = _gap_noise([(b[one], y[one], n) for one, n in ((g, n1), (~g, n0))], keep)
+    used = np.zeros(ok.size, dtype=bool)
+    used[rows[keep[b]]] = True
     return GroupSeries(center[keep], start[keep], end[keep], y1[keep], y0[keep],
                        n1[keep].astype(float), n0[keep].astype(float), noise,
-                       n - int((n1 + n0)[keep].sum()))
+                       n - int(used.sum()), used)
 
 
 def _gap_noise(

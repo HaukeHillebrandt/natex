@@ -247,26 +247,35 @@ def _again(
 
 def _single_day(
     r: Variable, known: np.ndarray, mine: np.ndarray, inside: np.ndarray, period: np.ndarray,
-    remains: Callable[[np.ndarray], float], rows: str,
+    remains: Callable[[np.ndarray], float], rows: str, each: np.ndarray | None = None,
 ) -> list[Check]:
     """Is the change one event with many rows? Nothing is asked where the dates know no day, or
     where a period usually is a single day. ``known``: the rows of the table that the others
     describe. ``mine`` are those whose number or average changed, ``inside`` those of the spell,
-    and ``remains(keep)`` is the part of the change that is left with the rows ``keep``."""
+    and ``remains(keep)`` is the part of the change that is left with the rows ``keep``. ``each``:
+    for how many rows of the table every one of them stands, if some are put together."""
     day = days_of(r)
     if day is None or _one_day_each(day := day[known], ~inside, period):
         return []
-    days, n = np.unique(day[mine & inside], return_counts=True)
-    if not n.size or n.max() < 3:
+    these = mine & inside
+    days, index, n = np.unique(day[these], return_inverse=True, return_counts=True)
+    seen = n if each is None else np.bincount(index, each[these], n.size).round().astype(int)
+    if not n.size or seen.max() < 3:
         return []
-    left = remains(~(mine & inside & (day == days[n.argmax()])))
+    left = {k: remains(~(these & (day == days[k]))) for k in dict.fromkeys(
+        (int(n.argmax()), int(seen.argmax())))}  # with most weight, and with most rows
+    left = {k: q if np.isfinite(q) else 0.0 for k, q in left.items()}
+    k = min(left, key=left.get)
     return [replace(_verdict(
-        "no single day", left if np.isfinite(left) else 0.0, np.isfinite(left) and left > 0.5,
+        "no single day", left[k], left[k] > 0.5,
         f"remains without the day that has the most {rows}",
-        f"{n.max()} of the {n.sum()} {rows} carry one date, "
-        f"{np.datetime64(int(days[n.argmax()]), 'D')}"
+        f"{seen[k]} of the {seen.sum()} {rows} carry one date, {np.datetime64(int(days[k]), 'D')}"
         ", and without them it is mostly gone: this may be one event that fills many rows", ""),
         decisive=True)]
+
+
+def _each(v: Variable, known: np.ndarray) -> np.ndarray | None:
+    return None if v.stands is None else v.stands[known]
 
 
 def _one_day_each(day: np.ndarray, rows: np.ndarray, period: np.ndarray) -> bool:
@@ -326,7 +335,7 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         _one_group(drop_groups(without, near, others), s),
         _others("mix of rows", kept, "categories")[0],
         *(_single_day(r, ok, np.ones(x.size, dtype=bool), inside, b.index, lambda keep: _over(
-            without(keep), s.estimate), table.rows_are) if alone else ()),
+            without(keep), s.estimate), table.rows_are, _each(v, ok)) if alone else ()),
         *_not_only_a_season(r, seen, None if v.taken is None else spell_size(Course.of(
             b, y + v.taken[ok], first, end), width=s.width)), _size(s.ci),
     ]
@@ -388,7 +397,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
     x, y, flag = r.values[everyone], v.values[everyone], g.values[everyone]
     ids = table.dependent(r.key, v.key)
     alone = ids is None
-    s = group_series(x, y, flag, split=borders(t, first, end), panel=panel)
+    s = group_series(r.values, v.values, g.values, split=borders(t, first, end), panel=panel)
     if s is None:
         raise TooLittle("too few rows of the group or of the others next to the spell")
 
@@ -463,7 +472,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         _sharp(t, True), *seen.checks,
         _held_out(held.confirmed, held.n_halves, held.effect), _one_group(drop, n),
         *(_single_day(r, everyone, flag == 1, inside, bin_series(x).index, lambda keep: _over(
-            without(keep), n.estimate), rows) if alone else ()),
+            without(keep), n.estimate), rows, _each(v, everyone)) if alone else ()),
         *_not_only_a_season(r, seen, None if v.taken is None else spell_size(course(group_series(
             x, y + v.taken[everyone], flag, split=borders(t, first, end), panel=panel)),
             width=n.width)), _size(n.ci),
@@ -487,10 +496,10 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         f"imply {told.left}",
         WHAT)
     mine, rest = f"{rows} with {called(g)}", f"other {rows}"
-    for one, used, these, those in ((1, s.n_treated, mine, rest), (0, s.n_control, rest, mine)):
-        here = int((flag == one).sum())
-        sentence += _left_out(here - int(used.sum()), here, these, f"there are no {those} from the "
-                              "same period")
+    for one, these, those in ((1, mine, rest), (0, rest, mine)):
+        side = everyone & (g.values == one)
+        sentence += _left_out(v.count(side & ~s.used), v.count(side), these, "there are no "
+                              f"{those} from the same period")
     path = (f"drifting away from the other {rows} at the same pace" if drifting else
             f"moving in parallel with the other {rows}")
     return Finding(

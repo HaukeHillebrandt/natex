@@ -180,7 +180,7 @@ def test_rows_of_one_launch_count_as_what_they_are_worth(key):
         df = _released(seed)
         rows, events = _by_event(df, key)
         days = df.released.nunique()
-        assert events.rows == rows.n == len(df) and days <= events.n < 1.35 * days
+        assert events.count() == rows.n == len(df) and days <= events.n < 1.35 * days
         mean = pd.Series(rows.values).groupby(df.released).mean()
         assert pd.Series(events.values).groupby(df.released).mean().to_numpy() == pytest.approx(
             mean.to_numpy())
@@ -234,4 +234,4 @@ def test_a_change_that_many_launches_share_is_seen():
         "score", "licence = open", "licence = closed"))
     assert abs(f.test.cutoff - 2021.2) < 0.3
     assert (f"One event often brings several models on one day, and those are much alike here, so "
-            f"the {len(df):,} models with a value count as ") in f.sentence
+            f"the {len(df):,} models used here count as ") in f.sentence

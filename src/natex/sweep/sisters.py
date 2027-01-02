@@ -85,13 +85,15 @@ def _ask(f: Finding, mine: SweepResult, other: SweepResult, rng, replicas: int) 
                   if a.kind == t.kind and a.target == t.target), None)
     if again is None or not np.isfinite(again.p_value):
         return None
-    e, size = examine(other.table, again, rng).effect, f.effect.estimate
+    found, size = examine(other.table, again, rng), f.effect.estimate
+    e, used = found.effect, found.evidence.get("values")
     seen, along = again.p_value <= again.level, e.estimate * size > 0
     v = other.table[t.target] if t.target in other.table else None
     alike = v is None or v.transform == mine.table[t.target].transform
     # as many rows, and what was found here lies outside of what they allow
     absent = again.rows >= t.rows and not (alike and e.ci[0] <= size <= e.ci[1])
-    return Answer(other.table, other.name, again.rows,
+    return Answer(other.table, other.name, again.rows if used is None or used.stands is None else
+                  used.count(),
                   True if seen and along else False if seen or absent else None,
                   seen and not along, _told(v, e).interval)
 

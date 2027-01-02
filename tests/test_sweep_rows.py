@@ -61,6 +61,23 @@ def test_an_average_that_changes_alone_passes_and_so_does_a_number_of_rows():
     assert f.test.design == "arrivals" and _number(f) is None
 
 
+def test_more_rows_at_another_time_do_not_come_at_that_moment():
+    """The average rises in July 2014, which is known to a year or two. In January 2016, 18 months
+    later, there are suddenly 2.7 times as many rows, and they came "at that moment"."""
+    rng = np.random.default_rng(25)
+    day = np.r_[rng.integers(0, 2191, 180), rng.integers(2191, 4383, 480)]
+    df = pd.DataFrame({"day": (pd.Timestamp("2010-01-01") + pd.to_timedelta(day, unit="D")
+                               ).strftime("%Y-%m-%d"),
+                       "score": (10 + 0.55 * (day >= 1642) + rng.normal(size=day.size)).round(3)})
+    f = next(f for f in _sweep(df, designs=["its"]).found if f.test.target == "score")
+    assert f.test.cutoff < 2015 and f.test.cutoff_ci[1] > 2016
+    assert _number(f).passed is False and "jumps around Jan 2016 as well" in _number(f).detail
+    assert "at that moment as well" not in f.sentence
+    assert " The number of rows jumps as well, around Jan 2016, 1" in f.sentence
+    assert ("As the date above is not exact, that may be the same event, so other rows than before "
+            "may be recorded since then.") in f.sentence
+
+
 def test_a_few_rows_more_cannot_move_an_average_far():
     """A tenth more rows would have to lie five standard deviations away from the others."""
     f = next(f for f in _sweep(_register(per_month=600, then=660, rise=10)).found
