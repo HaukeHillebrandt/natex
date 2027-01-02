@@ -535,7 +535,8 @@ def _searched_policies(
             caveats.append(f"{column} in {where}: {b['check_notes']['side']}")
         early = b["check_notes"].get("anticipation")
         if early and b["early_move"]["possible"] > 0.5 * abs(b["early_move"]["change"]):
-            not_sure[column] = f"{column} in {where} was quiet before {s.when(b['t0'])}, but {early}"
+            not_sure[column] = (f"{column} in {where} was quiet before {s.when(b['t0'])}, "
+                                f"but {early}")
         for note in b["search_notes"]:
             notes[note] = [*notes.get(note, []), column]
         inside = np.ones(len(df), dtype=bool)

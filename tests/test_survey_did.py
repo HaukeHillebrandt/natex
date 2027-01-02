@@ -1466,7 +1466,8 @@ def test_a_group_that_may_have_moved_early_is_used_with_that_caveat(noise, sure)
     r = run_family(d[["state", "year", "voucher", "wage"]], "did", treatment="voucher", q=39)
     scan, = r.diagnostics["searched"]["take_up_scans"]
     assert scan["corrected_p"] <= 0.05 and scan["quiet_before"] is True
-    said = [c for c in r.diagnostics["caveats"] if "was quiet before 2004, but an earlier move" in c]
+    words = "was quiet before 2004, but an earlier move"
+    said = [c for c in r.diagnostics["caveats"] if words in c]
     assert len(said) == (not sure), r.diagnostics["caveats"]
 
 

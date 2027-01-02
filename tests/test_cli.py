@@ -771,8 +771,8 @@ def test_discover_did_says_when_it_is_not_clear_who_changed(shared, tmp_path):
     assert ("side" in checks["check_notes"]) == bool(shared)
     assert ("not clear who changed: the treatment moved by" in result.output) == bool(shared)
     open_still = (f"anticipation check passed (an earlier move of up to "
-                  f"{checks['early_move']['possible']:.3g} cannot be ruled out; the move at the date "
-                  f"was {checks['early_move']['change']:.3g})")
+                  f"{checks['early_move']['possible']:.3g} cannot be ruled out; the move at the "
+                  f"date was {checks['early_move']['change']:.3g})")
     assert 0.5 < checks["early_move"]["possible"] < 3 and open_still in result.output
     for command, page in (("paper", out / "paper" / "paper.md"), ("brief", None)):
         assert CliRunner().invoke(app, [command, "--bundle", str(out)]).exit_code == 0
