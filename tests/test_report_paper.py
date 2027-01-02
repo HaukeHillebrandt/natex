@@ -163,8 +163,8 @@ def test_context_rdd(rdd):
     for key in ("n_total", "n_scanned", "n_skipped_budget", "n_failed", "n_invalid"):
         assert cov[key] == searched[key]
     assert isinstance(cov["not_searched"], list)
-    dump = json.dumps(ctx)
-    assert "nan" not in dump.lower()  # no raw NaN, no 'nan' in any string
+    dump = json.dumps(ctx).replace("\\n", " ")  # a line of the card may begin with "and"
+    assert re.search(r"\bnan\b", dump, re.IGNORECASE) is None  # no raw NaN, none in any string
     assert "None" not in dump  # null is fine; the string "None" never renders
 
 
