@@ -81,8 +81,8 @@ class PanelRandomizationReport:
 
 
 _SETTLED = 10  # replicas at least as extreme as the data that end the draws
-_ONE_CHANGED = ("only one unit changed, and the draws of the test keep its change and only move it "
-                "to another date, so that they can judge the date but not the change")
+_ONE_APART = ("only one unit {}, and the draws of the test keep this difference and only move it "
+              "to another date, so that they can judge the date but not the change")
 _FEW_CHANGED = ("few units changed, or not all at the same date, and the draws of the test keep "
                 "all of these changes and only move them, so that one group can hardly stand out")
 
@@ -412,7 +412,8 @@ def panel_randomization_test(
         still = _own_histories(replace(panel, theta=panel.theta - steps), rng, alone)
         if (alone is not None or steps.any()) and (
                 _monte_carlo_p(observed, lambda: largest(still), Q)[0] <= alpha):
-            p, note = float("nan"), _FEW_CHANGED if alone is None else _ONE_CHANGED
+            p, note = float("nan"), _FEW_CHANGED if alone is None else _ONE_APART.format(
+                "changed" if alone in panel.unit[inside] else "did not change")
             if panel.unit_name is None:  # rows are followed by what describes them
                 note = note.replace("units", "combinations of values")
                 note = note.replace("unit", "combination of values")
