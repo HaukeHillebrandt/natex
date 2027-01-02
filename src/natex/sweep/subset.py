@@ -34,7 +34,8 @@ better than wandering does.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 import numpy as np
 
@@ -120,12 +121,13 @@ def _shared(own: np.ndarray, n: np.ndarray) -> np.ndarray:
 
 def _step(value: np.ndarray, weight: np.ndarray) -> np.ndarray:
     """What every unit usually changes from one period to the next, for a weight of one. A single
-    jump hardly counts."""
+    jump hardly counts, nor does one that is undone again. But where most changes are tiny, or none,
+    and some are large, like those of a share of three rows that is mostly zero, these are usual."""
     with np.errstate(divide="ignore"):
         noise = 1 / weight[..., 1:] + 1 / weight[..., :-1]
     d = np.abs(np.diff(_cells(value), axis=-1)) / np.sqrt(noise)
-    middle = _median(d, -1)
-    d = np.minimum(d, np.where(middle > 0, 4 * middle, np.inf))
+    middle, third = _median(d, -1), np.sort(np.nan_to_num(d), axis=-1)[..., -3:-2]
+    d = np.minimum(d, np.where(middle > 0, np.maximum(4 * middle, third), np.inf))
     n = np.isfinite(d).sum(axis=-1, keepdims=True)
     return np.sqrt(_shared(_mean(d**2), n / 1.5))  # neighbouring changes share one value
 
@@ -243,7 +245,7 @@ def _several(looks: list[np.ndarray]) -> np.ndarray:
 
 def _one(looks: list[np.ndarray]) -> np.ndarray:
     """The largest z^2 of every width, one row per replica."""
-    return np.column_stack([(z**2).max(axis=(-2, -1)) for z in looks])
+    return np.column_stack([(_capped(z) ** 2).max(axis=(-2, -1)) for z in looks])
 
 
 def _carried_over(y: np.ndarray, both: np.ndarray, upper: float = 0.0) -> np.ndarray:
@@ -388,6 +390,47 @@ def _by_chance(
     return result[0], result[1], looks, np.median(null, axis=0)
 
 
+class _Panel(NamedTuple):
+    """Rows per unit and period, with so many periods of the table put together."""
+
+    start: np.ndarray  # of every period
+    use: np.ndarray  # the units that are seen often enough
+    count: np.ndarray
+    total: np.ndarray
+    squares: np.ndarray
+    edge: int
+    together: int
+
+
+def _panels(t: np.ndarray, u: np.ndarray, y: np.ndarray, most: int) -> tuple[list[_Panel], str]:
+    """The panel as the table has it and, where most units are seen now and then only, the one in
+    which most of them are seen in most periods; and what is missing if there is neither."""
+    out, periods = [], 0
+    for together in range(1, MOST_TOGETHER + 1):
+        start, *cells = _grid(t, u, y, most)
+        if start.size < FEWEST_PERIODS:
+            return out, (f"only {start.size} periods (need {FEWEST_PERIODS})" if together == 1
+                         else HOLES)
+        often = (cells[0] > 0).sum(axis=1)
+        use = np.flatnonzero(often >= max(6, 0.3 * start.size))
+        use = np.sort(use[np.argsort(-often[use], kind="stable")][:MOST_UNITS])
+        if use.size < FEWEST_UNITS:
+            return out, f"only {use.size} units seen often enough (need {FEWEST_UNITS})"
+        count, total, squares = (c[use] for c in cells)
+        edge = max(CLOSEST, -(-EDGE // together))
+        known = count > 0
+        last = start.size - known[:, ::-1].argmax(axis=1)
+        # seen in three of four periods from its first to its last: what joins late is no gap
+        full = np.median(often[use] / (last - known.argmax(axis=1))) > 0.75
+        if (full or together == 1) and _can_be_dated(count, edge):
+            out.append(_Panel(start, use, count, total, squares, edge, together))
+            if full:
+                break
+        periods = periods or start.size  # as the table has them
+        most = periods // (together + 1)
+    return out, HOLES
+
+
 def subset_break(
     t: np.ndarray, y: np.ndarray, ids: np.ndarray, rng: np.random.Generator, *,
     replicas: int = 499, alone: bool = False,
@@ -406,29 +449,32 @@ def subset_break(
     events = per_cell > 1.5 or np.unique(t[ok]).size > n / 5  # else one row per unit and period
     most = int(np.clip(n / units.size / 5, FEWEST_PERIODS, MOST_PERIODS)) if events else (
         MOST_PERIODS)
-    periods = 0  # as the table has them
-    for together in range(1, MOST_TOGETHER + 1):
-        start, *cells = _grid(t[ok], u, y[ok] - y[ok].mean(), most)
-        if start.size < FEWEST_PERIODS:
-            return _nothing(f"only {start.size} periods (need {FEWEST_PERIODS})" if together == 1
-                            else HOLES, n)
-        often = (cells[0] > 0).sum(axis=1)
-        use = np.flatnonzero(often >= max(6, 0.3 * start.size))
-        use = np.sort(use[np.argsort(-often[use], kind="stable")][:MOST_UNITS])
-        if use.size < FEWEST_UNITS:
-            return _nothing(f"only {use.size} units seen often enough (need {FEWEST_UNITS})", n)
-        count, total, squares = (c[use] for c in cells)
-        edge = max(CLOSEST, -(-EDGE // together))
-        if _can_be_dated(count, edge) and (
-                together == 1 or np.median((count > 0).mean(axis=1)) > 0.7):
-            break
-        periods = periods or start.size
-        most = periods // (together + 1)
-    else:
-        return _nothing(HOLES, n)
+    # In whole numbers sums are exact. Else a unit that never changes would differ from itself in
+    # the last digit, and next to changes of that size a real one would look enormous.
+    y, spread = y[ok] - y[ok].mean(), y[ok].std()
+    panels, reason = _panels(t[ok], u, np.round(y / (1e-7 * spread if spread > 0 else 1.0)), most)
+    if not panels:
+        return _nothing(reason, n)
+    answers = [_ask(p, units, n, rng, replicas, alone) for p in panels]
+    known = [a for a in answers if np.isfinite(a.p_value)]
+    if not known:
+        return answers[0]
+    # Both ways of looking at a table with gaps are paid for. Where more units are seen the group is
+    # more complete, so that one counts if it is clear, and else the clearer one.
+    complete, clearest = known[-1], min(known, key=lambda a: a.p_value)
+    best = complete if len(known) * complete.p_value <= 0.01 else clearest
+    return replace(best, p_value=min(1.0, len(known) * best.p_value))
+
+
+def _ask(panel: _Panel, units: np.ndarray, n: int, rng: np.random.Generator, replicas: int,
+         alone: bool) -> Subset:
+    """The clearest change in one panel."""
+    start, use, count, total, squares, edge, together = panel
     value, weight = _over(total, count), _precision(count, total, squares)
-    if np.nanmean(np.abs(np.diff(_cells(value), axis=1)) > 0) < 0.5 and np.nanmedian(
-            np.nanmax(np.abs(np.diff(_cells(value), axis=1)), axis=1)) == 0:
+    change = np.abs(np.diff(_cells(value), axis=1))
+    twice = np.isfinite(change).any(axis=1)  # seen in two periods in a row
+    if twice.any() and (change > 0).mean() < 0.5 and (
+            np.median(np.nanmax(change[twice], axis=1)) == 0):
         return _nothing("most units never change", n)
 
     widths, dates, even = _widths(start.size), _dates(start.size, edge, edge), value

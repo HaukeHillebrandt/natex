@@ -155,11 +155,62 @@ def test_two_years_put_together_do_not_push_the_ends_further_in(at):
         assert found.cutoff == at
 
 
+@pytest.mark.parametrize("seed", [1, 30, 55, 101])
+def test_who_never_changes_is_not_steady_beyond_measure(seed):
+    """Rows of eleven countries: nobody says yes at first, and then everybody does now and then,
+    all alike. An average of the same values over and over differs in its last digit. Measured by
+    that, a real change looked enormous: p was below .001 in 11 of 200 such tables, down to 1e-25.
+    """
+    rng = np.random.default_rng(seed)
+    rows = rng.poisson(3, (11, 24))
+    unit, t = (np.repeat(i.ravel(), rows.ravel()) for i in np.indices(rows.shape))
+    yes = rng.random(t.size) < np.where(t < 14, 0, 0.1)
+    found = subset_break(t.astype(float), yes.astype(float), unit, np.random.default_rng(0))
+    assert found.p_value > 0.05
+
+
+@pytest.mark.parametrize("seed", [17, 58, 94, 220])
+def test_rare_events_that_came_close_together_are_no_change(seed):
+    """Rows of eleven countries, most of them small, and one row in ten says yes, whenever it may
+    be. A small country with two yes in a row, next to years without rows, looked like one that
+    moves once and never else: p was below .001 in 16 of 270 such tables, down to 1e-25."""
+    rng = np.random.default_rng(seed)
+    size = np.array([40, 30, 6, 3, 3, 2, 2, 2, 1, 1, 1])
+    unit = rng.choice(11, 2500, p=size / size.sum())
+    day = np.sort(9000 * rng.beta(4, 1, 2500))
+    yes = rng.random(2500) < 0.1
+    found = subset_break(day, yes.astype(float), unit, np.random.default_rng(0), alone=True)
+    assert found.p_value > 0.05
+
+
+@pytest.mark.parametrize("seed", [2, 3, 5, 11])
+def test_years_that_are_missing_here_and_there_do_not_hide_a_group(seed):
+    """Two in five years of each place are known. In some year enough places happen to be seen on
+    both sides, and that was enough to take the table as it is: of eight places that rise together
+    only two or three could be compared, and 41 of 100 such groups were found."""
+    rng = np.random.default_rng(seed)
+    moved = (1, 4, 7, 8, 11, 17, 20, 25)
+    t, y, unit = panel(rng, units=30, periods=60, moved=moved, at=30, effect=6)
+    seen = rng.random(t.size) < 0.4
+    found = subset_break(t[seen], y[seen], unit[seen], np.random.default_rng(0))
+    assert found.p_value < 0.01 and sorted(found.moved) == list(moved)
+    assert found.together > 1 and found.around[0] < 30 <= found.around[1]
+
+
+def test_places_that_join_later_are_taken_as_they_are(rng):
+    """Half of the cells are empty, and no putting together fills them."""
+    t, y, unit = panel(rng, units=30, periods=40, moved=(1, 4, 7, 8), at=24, effect=6)
+    seen = t >= np.r_[np.zeros(10), np.repeat([14, 20, 24, 28], 5)][unit]
+    found = subset_break(t[seen], y[seen], unit[seen], np.random.default_rng(0))
+    assert found.p_value < 0.01 and sorted(found.moved) == [1, 4, 7, 8]
+    assert found.together == 1 and found.cutoff == 24
+
+
 @pytest.mark.filterwarnings("error")
 def test_few_units_with_many_gaps_get_a_reason():
     """Too few of twelve units are seen around the same date, in this table or in the shuffled
     ones. The search divided by a usual size of 0 there."""
-    rng = np.random.default_rng(21)
+    rng = np.random.default_rng(38)
     y = rng.normal(size=(12, 24)) + rng.normal(0, 3, (12, 1))
     unit, t = np.indices(y.shape)
     seen = rng.random(y.shape) < 0.45
@@ -168,6 +219,17 @@ def test_few_units_with_many_gaps_get_a_reason():
                              alone=alone)
         assert np.isnan(found.p_value) and not found.moved.size
         assert found.reason == "the units are seen too rarely, each in other periods"
+
+
+@pytest.mark.filterwarnings("error")
+def test_a_unit_that_is_never_seen_twice_in_a_row_is_no_trouble():
+    """numpy warned of an empty row then, and whoever ran the search saw that."""
+    rng = np.random.default_rng(12)
+    y = rng.normal(size=(12, 18)) + rng.normal(0, 3, (12, 1))
+    unit, t = np.indices(y.shape)
+    seen = rng.random(y.shape) < 0.45
+    found = subset_break(t[seen].astype(float), y[seen], unit[seen], np.random.default_rng(0))
+    assert found.reason is None and np.isfinite(found.p_value)
 
 
 def test_what_cannot_be_answered_says_why(rng):

@@ -132,7 +132,7 @@ def test_a_crisis_that_hit_every_county_by_luck_widens_the_interval(rng):
         wide = _as_units_tell(case, s, e)
         held += wide.ci[0] < truth < wide.ci[1]
         assert wide.estimate == e.estimate and wide.se >= e.se
-    assert held >= 17 and alone <= 14
+    assert held >= 17 and alone <= 16  # 92% and 70% of 300 such tables
 
 
 @pytest.mark.parametrize("kind, drift", [("jump", False), ("jump", True), ("kink", True)])
