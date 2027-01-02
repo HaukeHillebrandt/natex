@@ -178,7 +178,15 @@ the ChatGPT use of a survey panel, and their page lets no AI take them in withou
 | last | 233,520 | 0 | 24 | 554 |
 
 In each pass natex followed up the 40 clearest breaks of a table, as it does unless `--max-findings`
-says otherwise. Five of the largest tables have more.
+says otherwise. Five of the largest tables have more. Following up all of them gave ten more
+moderate finds and no strong one, all in two lists of AI models. Two checkers went through these as
+well, and one is real. In the summer of 2023 the share of the models with downloadable weights that
+come under the maker's own licence, with conditions, rose from about one in ten to one in three, in
+all regions and within the same firms. Llama 2 came out then, but the rise is nearly as large
+without the models built on it, so the cause is open. Of the other nine, seven are about the list:
+new words for the same task, longer lists of tasks, one launch in three rows. One has a date
+that is a year too early, and one rests on a single known value. Since then a temporary change that fewer
+than five rows carry is weak. That concerns three of these 34 finds.
 
 Seventy-four strong and moderate finds of the later passes went to two checkers, one after the
 other. They had the table, its documentation and the task to refute the find.
