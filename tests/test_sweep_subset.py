@@ -255,6 +255,21 @@ def test_places_that_join_later_are_taken_as_they_are(rng):
 
 
 @pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("seed", [0, 3, 4])
+def test_a_few_years_with_most_of_the_answers_leave_enough_years(seed):
+    rng = np.random.default_rng([seed, 17])
+    i, t = (k.ravel() for k in np.indices((16, 40)))
+    there = (i + t) % 2 == 0  # every other year
+    i, t = i[there], t[there]
+    large = np.isin(t, rng.choice(40, 5, replace=False))
+    i, t = np.repeat(i, np.where(large, 10, 1)), np.repeat(t, np.where(large, 10, 1))
+    moved = np.sort(rng.choice(16, 4, replace=False))
+    y = rng.normal(0, 3, 16)[i] + rng.normal(size=i.size) + 5 * (np.isin(i, moved) & (t >= 20))
+    found = subset_break(1980.0 + t, y, i, np.random.default_rng(seed))
+    assert found.reason is None  # ten periods with as many rows each would be too few
+    assert found.p_value < 0.01 and sorted(found.moved) == list(moved)
+
+
 def test_few_units_with_many_gaps_get_a_reason():
     """Too few of twelve units are seen around the same date, in this table or in the shuffled
     ones. The search divided by a usual size of 0 there."""

@@ -359,7 +359,10 @@ def _grid(t: np.ndarray, u: np.ndarray, y: np.ndarray, most: int):
     periods, k = np.unique(t, return_inverse=True)
     if periods.size > most:  # periods that follow each other are put together
         rank = np.cumsum(np.bincount(k)) - 1
-        k = np.unique((rank * most // t.size)[k], return_inverse=True)[1]
+        part = np.unique(rank * most // t.size, return_inverse=True)[1]
+        if part[-1] + 1 < FEWEST_PERIODS:  # a few of them have most of the rows
+            part = np.arange(periods.size) * most // periods.size
+        k = part[k]
     start = np.full(k.max() + 1, np.inf)
     np.minimum.at(start, k, t)
     shape = int(u.max()) + 1, start.size
