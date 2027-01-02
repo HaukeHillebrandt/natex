@@ -71,8 +71,8 @@ def test_rows_of_one_launch_are_counted_as_they_stand_in_the_table():
     df = _in_lots(4, 0.85, 0.3)
     f = _found(df, "its", "open")
     assert f"the {len(df):,} rows used here count as 260." in f.sentence
-    said = re.search(r"In the table that is (\d+) of (\d+) rows in the 3 months before and (\d+) of "
-                     r"(\d+) in the 3 months after\.", f.sentence)
+    said = re.search(r"In the table that is (\d+) of (\d+) rows in the 3 months before and "
+                     r"(\d+) of (\d+) in the 3 months after\.", f.sentence)
     away = build_table(df)["date"].values - f.test.cutoff
     opened = df.open.to_numpy() == "yes"
     sides = (away < 0) & (away > -0.25), (away >= 0) & (away < 0.25)

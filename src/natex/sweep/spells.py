@@ -61,10 +61,12 @@ from natex.sweep.breaks import (
     untestable,
 )
 from natex.sweep.local import (
+    MOST,
+    SPLITS,
+    Halves,
     HeldOut,
     Placebo,
     _ar,
-    halves,
     in_between,
     left_over,
     summarise_halves,
@@ -97,6 +99,7 @@ BESIDE = 8  # periods before a place, and after it, that show how large shocks a
 NEAR = 5  # positions on both sides of a spell that its size is measured with at least
 SIDE = 3  # fewer than that on one side are too few, unless there are twice as many on the other
 LEAST = 4  # dates, or rows per date, that a spell needs in each half of the data
+TIMES = 5e4  # of a series, in all splits together: a quarter of a minute at most
 PRIOR = 4.0  # rows that the scatter of all periods counts for in that of a single one
 ALIKE = 0.1  # correlation of rows of the same moment from which on they may be one event
 SMOOTH = ("smooth", "jump", "kink", "hump")  # what a series can be without a spell
@@ -326,6 +329,14 @@ class SpellScanner:
             a, b = self.ends
             return [(b - a, a, a + 1)] if a < b and self._open[[a, b]].all() else []
         return [(k, low, high - k + 1) for k in range(2, self.longest + 1) if high - k >= low]
+
+    def reaches(self, first: float, end: float) -> bool:
+        """Is a spell from ``first`` to ``end`` one of those that are tried, or one period off?"""
+        if self.reason is not None:
+            return False
+        low, high = self.scanner.position[[0, -1]]
+        a, b = np.searchsorted(self.scanner.start, (first, end))
+        return bool(b == a + 1 or low - 1 <= a < b <= high + 1)
 
     def _prepare(self) -> None:
         """What every curve takes out of every shape, and how much of the shape is left. The curves
@@ -1321,35 +1332,44 @@ def placebo_spells(c: Course, width: float, most: int = 40) -> Placebo:
 
 def parts(
     x: np.ndarray, inside: np.ndarray, rng: np.random.Generator, *, unit: np.ndarray | None = None,
-    independent: bool = False, splits: int = 5,
-) -> Iterator[tuple[np.ndarray, np.ndarray]] | Iterable:
+    independent: bool = False, splits: int = SPLITS,
+) -> Halves:
     """Random halves of the rows at ``x``, both with something of the spell in them.
 
     Whole units of a panel, or whole dates, or single rows if they are ``independent``. Nothing
     if none of that is possible: half of a month tells nothing about the other half when one
     thing moved all of its rows, and a spell of a few dates cannot be split by dates."""
+    most = min(MOST, int(TIMES / max(1, np.unique(x).size)))
     if unit is not None:
-        return halves(x, unit, rng, splits)
+        return Halves(x, unit, rng, splits, most)
     _, rows = np.unique(x[inside], return_counts=True)
     if rows.size >= 2 * LEAST:
-        return halves(x, None, rng, splits)
+        return Halves(x, None, rng, splits, most)
     if not independent or not rows.size or rows.min() < 2 * LEAST:
-        return ()
+        return Halves(x[:0], None, rng)
     rank = np.empty(x.size)
     rank[np.argsort(x, kind="stable")] = np.arange(x.size)
-    return halves(rank, None, rng, splits)
+    return Halves(rank, None, rng, splits, most)
 
 
 def found_again(
     x: np.ndarray, splits: Iterable[tuple[np.ndarray, np.ndarray]],
     look: Callable[[np.ndarray], tuple[float, float, float] | None],
     measure: Callable[[np.ndarray, float, float], SpellSize | None],
+    seen: list[tuple[float, float, float, float]] | None = None,
+    ends: tuple[float, float] | None = None,
 ) -> HeldOut:
     """The spell that ``look`` finds in one half of the rows at ``x``, as ``measure`` sees it in the
     other half. Half of the quarters may know of a rise one quarter too late. That quarter is then
-    no time before the rise, but one of which nothing is known."""
-    seen = []
+    no time before the rise, but one of which nothing is known. What each half says is added to
+    ``seen``. Nothing is asked of halves in which the spell in question, between ``ends``, could not
+    be measured."""
+    seen = [] if seen is None else seen
     for find, test in splits:
+        if ends is not None:
+            there = measure(test, *ends)
+            if there is None or np.isnan(there.p_value):
+                continue
         found = look(find)
         size_there = None if found is None else measure(
             test & ~in_between(x, find, *found[:2]), found[0], found[1])

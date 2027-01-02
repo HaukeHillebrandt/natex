@@ -93,9 +93,10 @@ from natex.sweep.findings import (
     season_words,
 )
 from natex.sweep.local import (
+    SPLITS,
+    Halves,
     HeldOut,
     drop_groups,
-    halves,
     in_between,
     left_over,
     local_fit,
@@ -348,35 +349,42 @@ def handed_out(case: _Case, s: SlopeSeries, rng: np.random.Generator, draws: int
     return null, p, luck.std(axis=1) if s.noise is None else np.sqrt(s.noise[0])
 
 
-def held_out(case: _Case, independent: bool, rng: np.random.Generator, splits: int = 5) -> HeldOut:
+def held_out(
+    case: _Case, independent: bool, rng: np.random.Generator, splits: int = SPLITS
+) -> HeldOut:
     """Date the change on a random half of the units (or of the rows, if these are independent,
-    or of the times) and measure it on the other half."""
+    or of the times) and measure it on the other half. Halves that are too short for that at the
+    date in question are left out (see :func:`natex.sweep.local.held_out_check`)."""
     ok = case.known
     t, y, a = case.t[ok], case.y[ok], case.a[ok]
     unit = None if case.unit is None else case.unit[ok]
     if unit is not None and np.unique(unit).size >= 24:  # both halves with much and with little
-        some = halves(a, unit, rng, splits)
+        some = Halves(a, unit, rng, splits)
     elif unit is None and independent:
-        some = halves(np.argsort(np.lexsort((a, t))), None, rng, splits)
+        some = Halves(np.argsort(np.lexsort((a, t))), None, rng, splits)
     else:
-        some = halves(t, None, rng, splits)
-    results = []
+        some = Halves(t, None, rng, splits)
+
+    def size(rows: np.ndarray, c: float) -> tuple[float, float]:
+        s = slopes_of(t[rows], y[rows], a[rows], None if unit is None else unit[rows], split=c)
+        if isinstance(s, str):
+            return float("nan"), float("nan")
+        e = gap_effect(s, c, case.kind, drift=case.drift)
+        return e.estimate, e.p_value
+
     for find, test in some:
         shared, there = ready_for(t[find], y[find], a[find], None if unit is None else unit[find])
         if shared.reason is not None:
             continue
         one = shared.slopes(y[find][there])
         scanner = shared.scanner(one, (case.kind,), None)
-        if scanner.reason is not None:
+        if (np.searchsorted(one.start, case.c) not in scanner.position
+                or np.isnan(size(test, case.c)[1])):
             continue
         c, sign = scanner.locate(one.slope, case.kind)
-        sure = test & ~in_between(t, find, c)
-        two = slopes_of(t[sure], y[sure], a[sure], None if unit is None else unit[sure],
-                        split=c) if np.isfinite(c) else ""
-        if not isinstance(two, str):
-            e = gap_effect(two, c, case.kind, drift=case.drift)
-            results.append((c, sign, e.estimate, e.p_value))
-    return summarise_halves(results)
+        if np.isfinite(c):
+            some.seen.append((c, sign, *size(test & ~in_between(t, find, c), c)))
+    return summarise_halves(some.seen)
 
 
 # ---------------------------------------------------------------------------------------

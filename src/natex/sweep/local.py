@@ -19,16 +19,24 @@ Every check returns numbers, not just a verdict, and NaN when it cannot run.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy import stats
 
 from natex.sweep.breaks import LAST, autocorrelation, bin_series, row_scanner, spline_basis
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 WIDTHS = (0.5, 0.75, 1.0, 1.5, 2.0)
 MIN_SIDE = 10  # rows
 HALF = 0.5  # of a fitted value: where one period decides more of it, its error is not blown up
 MIN_VALUES = 5  # different values: ten people of one age do not show a trend
+SPLITS = 5  # of the rows into halves, if these agree
+MOST = 50  # splits, while they do not
+CLOSE = 2  # standard errors from one half: farther away more splits would say the same
+ROWS = 4e6  # in all splits together: a few seconds
 
 
 @dataclass(frozen=True)
@@ -468,24 +476,46 @@ class HeldOut:
     n_halves: int
 
 
-def halves(x: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator, splits: int):
+class Halves:
     """Random independent halves (find mask, test mask), balanced along ``x``.
 
     Rows of one unit, or rows that share a running value, always stay together.
     Yields nothing when that leaves fewer than 24 blocks.
+
+    Who goes through them adds to ``seen`` what each half says (see ``summarise_halves``). Five
+    splits are ten coins: of a break that every third half confirms, every fifth draw says that
+    at least half of them do. So as long as the share is that close to one half more splits
+    follow, up to ``most`` of them, or fewer if the rows are many.
     """
-    values, block = np.unique(x if unit is None else unit, return_inverse=True)
-    if values.size < 24:
-        return
-    if unit is not None:  # order units by their mean x
-        mean_x = np.bincount(block, x) / np.bincount(block)
-        block = np.argsort(np.argsort(mean_x, kind="stable"))[block]
-    for _ in range(splits):
-        # of each neighbouring pair of blocks one goes to each half
-        flip = rng.integers(0, 2, size=(values.size + 1) // 2)
-        side = (np.arange(values.size) + np.repeat(flip, 2)[: values.size]) % 2 == 0
-        yield side[block], ~side[block]
-        yield ~side[block], side[block]
+
+    def __init__(
+        self, x: np.ndarray, unit: np.ndarray | None, rng: np.random.Generator,
+        splits: int = SPLITS, most: int = MOST,
+    ) -> None:
+        values, block = np.unique(x if unit is None else unit, return_inverse=True)
+        if unit is not None:  # order units by their mean x
+            mean_x = np.bincount(block, x) / np.bincount(block)
+            block = np.argsort(np.argsort(mean_x, kind="stable"))[block]
+        self.blocks, self.block, self.rng = values.size, block, rng
+        self.splits = splits if values.size >= 24 else 0
+        self.most = min(most, int(ROWS / max(1, x.size)))
+        self.seen: list[tuple[float, float, float, float]] = []
+
+    def __iter__(self) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+        done = 0
+        while done < self.splits or 0 < self.splits <= done < self.most and self.close():
+            # of each neighbouring pair of blocks one goes to each half
+            flip = self.rng.integers(0, 2, size=(self.blocks + 1) // 2)
+            side = (np.arange(self.blocks) + np.repeat(flip, 2)[: self.blocks]) % 2 == 0
+            yield side[self.block], ~side[self.block]
+            yield ~side[self.block], side[self.block]
+            done += 1
+
+    def close(self) -> bool:
+        """Would other halves perhaps give another answer?"""
+        said = summarise_halves(self.seen)
+        return said.n_halves > 0 and (
+            abs(said.confirmed - 0.5) <= CLOSE * 0.5 / np.sqrt(said.n_halves))
 
 
 def in_between(x: np.ndarray, find: np.ndarray, *ends: float) -> np.ndarray:
@@ -512,29 +542,31 @@ def summarise_halves(results: list[tuple[float, float, float, float]]) -> HeldOu
 
 
 def held_out_check(
-    x: np.ndarray, y: np.ndarray, kind: str, rng: np.random.Generator, *, splits: int = 5,
+    x: np.ndarray, y: np.ndarray, kind: str, rng: np.random.Generator, *, splits: int = SPLITS,
     serial: bool = False, unit: np.ndarray | None = None, at: float | None = None,
 ) -> HeldOut:
     """Find the cutoff in a random half of the data, test it in the other half; repeat.
 
     Half of a short table can be too little to look for a break as close to the end as the one
-    in question (``at``). Such halves are left out: they are no evidence against it.
+    in question (``at``), or to measure it. Such halves are left out: they are no evidence against
+    it, and what they would count is only the other places that some of them have found.
     """
     ok = np.isfinite(x) & np.isfinite(y)
     x, y, unit = x[ok], y[ok], _take(unit, ok)
-    results = []
-    for find, test in halves(x, unit, rng, splits):
+    some = Halves(x, unit, rng, splits)
+    for find, test in some:
         if min(find.sum(), test.sum()) < 20:
             continue
         scan, b = row_scanner(x[find], serial=serial, kinds=(kind,))
-        if at is not None and np.searchsorted(b.start, at) not in scan.position:
+        if at is not None and (np.searchsorted(b.start, at) not in scan.position or np.isnan(
+                local_fit(x[test], y[test], at, kind, unit=_take(unit, test)).p_value)):
             continue
         c, sign = scan.locate(b.mean(y[find]), kind)
         if np.isfinite(c):
             sure = test & ~in_between(x, find, c)
             f = local_fit(x[sure], y[sure], c, kind, unit=_take(unit, sure))
-            results.append((c, sign, f.estimate, f.p_value))
-    return summarise_halves(results)
+            some.seen.append((c, sign, f.estimate, f.p_value))
+    return summarise_halves(some.seen)
 
 
 @dataclass(frozen=True)

@@ -51,9 +51,10 @@ from natex.sweep.breaks import (
     untestable,
 )
 from natex.sweep.local import (
+    SPLITS,
+    Halves,
     HeldOut,
     _wls,
-    halves,
     in_between,
     left_over,
     local_fit,
@@ -377,25 +378,32 @@ def _gap_scanner(s: GroupSeries, kinds: tuple[str, ...], at: float | None, most:
 
 def held_out_group(
     t: np.ndarray, y: np.ndarray, g: np.ndarray, kind: str, rng: np.random.Generator, *,
-    splits: int = 5, panel: bool = False,
+    splits: int = SPLITS, panel: bool = False, at: float | None = None,
 ) -> HeldOut:
-    """Date the divergence on a random half of the periods, measure it on the other half."""
+    """Date the divergence on a random half of the periods, measure it on the other half. Halves
+    that are too short for that at ``at`` are left out (see :func:`held_out_check`)."""
     ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g)
     t, y, g = t[ok], y[ok], g[ok]
-    results = []
-    for find, test in halves(t, None, rng, splits):
+    some = Halves(t, None, rng, splits)
+    for find, test in some:
         a = group_series(t[find], y[find], g[find], panel=panel)
         if a is None:
             continue
-        c, sign = _gap_scanner(a, (kind,), None).locate(a.difference, kind)
+        scanner = _gap_scanner(a, (kind,), None)
+        if at is not None:
+            b = group_series(t[test], y[test], g[test], split=at, panel=panel)
+            if (b is None or np.searchsorted(a.start, at) not in scanner.position
+                    or np.isnan(gap_effect(b, at, kind).p_value)):
+                continue
+        c, sign = scanner.locate(a.difference, kind)
         if not np.isfinite(c):
             continue
         sure = test & ~in_between(t, find, c)
         b = group_series(t[sure], y[sure], g[sure], split=c, panel=panel)
         if b is not None:
             e = gap_effect(b, c, kind)
-            results.append((c, sign, e.estimate, e.p_value))
-    return summarise_halves(results)
+            some.seen.append((c, sign, e.estimate, e.p_value))
+    return summarise_halves(some.seen)
 
 
 def group_break(

@@ -237,12 +237,23 @@ def _not_only_a_season(r: Variable, seen: _Seen, left_in: SpellSize | None) -> l
 
 
 def _again(
-    x: np.ndarray, inside: np.ndarray, unit: np.ndarray | None, independent: bool, rng, look,
-    measure,
+    x: np.ndarray, ends: tuple[float, float], unit: np.ndarray | None, independent: bool, rng,
+    look, measure,
 ) -> HeldOut:
-    """Found in one half of the data, and there in the other half?"""
-    whole = parts(x, inside, rng, unit=unit, independent=independent)
-    return found_again(x, whole, look, measure)
+    """Found in one half of the data, and there in the other half? ``look`` gives the scanner of a
+    half, the series in which it looks, its bins, and which of them can be a spell by themselves."""
+    whole = parts(x, (x >= ends[0]) & (x < ends[1]), rng, unit=unit, independent=independent)
+
+    def clearest(rows: np.ndarray) -> tuple[float, float, float] | None:
+        seen = look(rows)
+        # half of a table can be too short to look for a spell that near to its end: no evidence
+        if seen is None or not seen[0].reaches(*ends):
+            return None
+        scanner, y, start, alone = seen
+        found = scanner.locate(y, alone)
+        return None if found is None else (start[found[0]], start[found[1]], found[2])
+
+    return found_again(x, whole, clearest, measure, whole.seen, ends)
 
 
 def _single_day(
@@ -310,16 +321,15 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
     def look(rows: np.ndarray):
         scan, part = row_scanner(x[rows], serial=table.serial(r.key), kinds=())
         known = noise(part, rows)
-        found = SpellScanner(scan).locate(part.mean(y[rows]),
-                                          None if known is None else known.alone)
-        return None if found is None else (part.start[found[0]], part.start[found[1]], found[2])
+        return (SpellScanner(scan), part.mean(y[rows]), part.start,
+                None if known is None else known.alone)
 
     def measure(rows: np.ndarray, a: float, z: float) -> SpellSize:
         part = bin_series(x[rows], split=(a, z))
         return spell_size(Course.of(part, y[rows], a, z, noise(part, rows)))
 
     panel = table.panel is not None
-    held = _again(x, inside, ids[ok] if panel else None, alone, rng, look, measure)
+    held = _again(x, (first, end), ids[ok] if panel else None, alone, rng, look, measure)
     near = (x >= first - s.width) & (x <= end + s.width)
     others = {k: a[ok] for k, a in table.categories.items() if k not in (r.source, v.source)}
 
@@ -417,15 +427,14 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
         if q is None:
             return None
         known = of_gap(q, x[rows], y[rows], flag[rows]) if alone else None
-        found = SpellScanner(_gap_scanner(q, (), None)).locate(
-            q.difference, None if known is None else known.alone)
-        return None if found is None else (q.start[found[0]], q.start[found[1]], found[2])
+        return (SpellScanner(_gap_scanner(q, (), None)), q.difference, q.start,
+                None if known is None else known.alone)
 
     def measure(rows: np.ndarray, a: float, z: float) -> SpellSize | None:
         q = group_series(x[rows], y[rows], flag[rows], split=(a, z), panel=panel)
         return None if q is None else spell_size(course(q, a, z))
 
-    held = _again(x, inside, ids[everyone] if panel else None, alone, rng, look, measure)
+    held = _again(x, (first, end), ids[everyone] if panel else None, alone, rng, look, measure)
     own = _against(table, g)
     rivals, p_space = np.zeros(0), float("nan")
     if own is not None:

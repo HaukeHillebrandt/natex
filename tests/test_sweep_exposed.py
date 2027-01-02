@@ -20,6 +20,7 @@ from natex.sweep.exposed import (
     amount_or_group,
     dose_of,
     examine_exposure,
+    held_out,
     side_by_side,
     thirds_of,
 )
@@ -106,6 +107,17 @@ def test_the_change_of_every_third(rng):
     truth = [2.0 * z[(a >= lo) & (a <= hi)].mean() for lo, hi in (
         (0, np.quantile(a, 1 / 3)), (np.quantile(a, 2 / 3), np.inf))]
     assert more - less == pytest.approx(truth[1] - truth[0], abs=0.6)
+
+
+@pytest.mark.parametrize("after, known", [(5, False), (16, True)])
+def test_halves_say_nothing_about_a_change_that_is_too_close_to_the_end(after, known):
+    """Five of sixty months follow it, two or three in each half, where nobody can look."""
+    t, unit = np.tile(np.arange(60.0), 12), np.repeat(np.arange(12), 60)
+    y = np.random.default_rng(3).normal(size=720) + 1.0 * unit * (t >= 60 - after)
+    held = held_out(_Case(t, y, 1.0 * unit, unit, 60.0 - after, "jump", False), False,
+                    np.random.default_rng(0))
+    assert held.n_halves == (10 if known else 0)
+    assert held.confirmed == 1 if known else np.isnan(held.confirmed)
 
 
 def test_a_crisis_that_hit_every_county_by_luck_widens_the_interval(rng):

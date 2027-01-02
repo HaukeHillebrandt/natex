@@ -263,6 +263,10 @@ gave no number. A refusal did not say what was missing.
   natex mostly says nothing then, also where it was a date.
 - Where the distance between two groups follows a curve, the interval for a bend of it holds the
   truth in 76 of 100 tables and not in 95. Those for steps hold it in 93 to 95.
+- A change of one group is only compared with the others once enough time has passed after it.
+  With eight regions and one figure a month, natex answers for a named date from 4 months after it
+  on in a table of 5 years, from 10 months on in one of 10 years, and from 19 months on in one of
+  20 years. Before that it says what is missing.
 - A law that moves shares of one whole (the market shares of ten firms) is compared with nobody
   when natex finds the date, but still with the other shares when the law is a column.
 - If ten similar columns pile up at one round number, this counts as ten signs and not as one.

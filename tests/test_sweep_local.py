@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
+from natex.sweep import local
 from natex.sweep.local import (
     held_out_check,
     leave_one_group_out,
@@ -282,6 +283,36 @@ def test_held_out_halves_confirm_a_real_break_and_not_noise():
     assert noise.confirmed <= 0.4
 
 
+def test_what_the_halves_say_does_not_hang_on_the_draw():
+    """Ten halves are ten coins. Three in ten of all halves confirm the first break, and with every
+    sixth seed five of ten did: the same table gave a moderate find today and a weak one tomorrow.
+    While the answer is close, more halves are asked."""
+    x = np.arange(200.0)
+    for made, share in ((6, 0.31), (5, 0.67)):  # as 200 halves say
+        y = np.random.default_rng(made).normal(size=200) + 0.7 * (x >= 100)
+        seen = [held_out_check(x, y, "jump", np.random.default_rng(s)) for s in range(30)]
+        assert {h.confirmed >= 0.5 for h in seen} == {share > 0.5}
+        assert max(h.n_halves for h in seen) <= 100
+
+
+def test_more_halves_are_asked_only_while_they_disagree(monkeypatch):
+    x = np.arange(100.0)
+
+    def asked(*p: float, **other) -> int:
+        """How many halves are asked when they answer with these p-values in turn?"""
+        some = local.Halves(x, None, np.random.default_rng(0), **other)
+        for k, (find, test) in enumerate(some):
+            assert find.sum() == test.sum() == 50 and not (find & test).any()
+            some.seen.append((50.0, 1.0, 1.0, p[k % len(p)]))
+        return len(some.seen)
+
+    assert asked(0.01) == asked(0.9) == asked(np.nan) == 10
+    assert asked(0.01, 0.9) == 100 and asked(0.01, 0.9, most=12) == 24
+    assert 10 < asked(0.01, 0.01, 0.9) < 40
+    monkeypatch.setattr(local, "ROWS", 700)  # with many rows it takes too long
+    assert asked(0.01, 0.9) == 14
+
+
 def test_halves_that_cannot_find_a_break_there_say_nothing_about_it():
     """Of 60 readings, 18 follow the break, 9 in each half. The scan looks at places with ten on
     either side, so it found another one, and a jump of 12 standard deviations was "confirmed in
@@ -293,6 +324,21 @@ def test_halves_that_cannot_find_a_break_there_say_nothing_about_it():
     y = -0.5 * x + 12.0 * (x >= 30) + np.random.default_rng(12).normal(size=60)
     middle = held_out_check(x, y, "jump", np.random.default_rng(0), serial=True, at=30.0)
     assert middle.n_halves == 10 and middle.confirmed == 1.0
+
+
+def test_halves_that_cannot_measure_a_break_there_say_nothing_about_it_either():
+    """A rise in the last twelve of 255 months leaves six to each half. Most halves find it, and the
+    other half is too short to measure it. Only those counted that had found something else, years
+    earlier: "confirmed in the other half only 2 of 6 times" with one seed, and no answer with
+    another one."""
+    x = np.arange(255.0)
+    noise = np.random.default_rng(1).normal(size=255)
+    for after, known in ((12, False), (40, True)):
+        y = noise + 1.5 * (x >= 255 - after)
+        seen = [held_out_check(x, y, "jump", np.random.default_rng(s), serial=True,
+                               at=255.0 - after) for s in range(6)]
+        assert {h.n_halves >= 10 and h.confirmed >= 0.5 for h in seen} == {known}
+        assert {h.n_halves > 0 for h in seen} == {known}
 
 
 def test_held_out_halves_never_share_a_unit_or_a_running_value():

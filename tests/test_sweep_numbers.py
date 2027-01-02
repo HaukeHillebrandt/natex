@@ -581,6 +581,18 @@ def test_the_periods_in_between_are_on_no_side_of_a_step_of_the_gap_either():
     assert held.effect == pytest.approx(10, abs=0.03)
 
 
+@pytest.mark.parametrize("after, known", [(5, False), (16, True)])
+def test_halves_say_nothing_about_a_step_of_the_gap_that_is_too_close_to_the_end(after, known):
+    """Five of sixty months follow it, two or three in each half. Nobody can look there, so every
+    half found another place, and a step of three standard deviations was "confirmed in the other
+    half only 0 of 10 times"."""
+    when, who = np.tile(np.arange(60.0), 12), np.repeat(np.arange(12), 60) == 0
+    y = np.random.default_rng(3).normal(size=720) + 3.0 * (who & (when >= 60 - after))
+    held = held_out_group(when, y, 1.0 * who, "jump", np.random.default_rng(0), at=60.0 - after)
+    assert held.n_halves == (10 if known else 0)
+    assert held.confirmed == 1 if known else np.isnan(held.confirmed)
+
+
 # ---------------------------------------------------------------------------------------
 # rows at times at which only one of two groups has any
 # ---------------------------------------------------------------------------------------

@@ -14,6 +14,7 @@ from natex.sweep.columns import build_table
 from natex.sweep.designs import ROWS, Job, failed_tests, plan, run_job
 from natex.sweep.did import apart, gap_effect, group_series, movers
 from natex.sweep.findings import examine, grade_of
+from natex.sweep.runner import sweep
 from natex.sweep.spell_findings import _held_fixed
 from natex.sweep.spells import (
     LONGEST,
@@ -564,6 +565,20 @@ def test_placebo_stretches_do_not_reach_across_the_spell():
     p = placebo_spells(c, 40.0)
     assert np.abs(p.effects).max() < 5  # none of them holds a part of it
     assert not ((p.cutoffs > 36) & (p.cutoffs < 44)).any()
+
+
+@pytest.mark.parametrize("after, known", [(4, False), (24, True)])
+def test_halves_say_nothing_about_a_spell_that_ends_too_close_to_the_end(after, known):
+    """Four months follow it, two in each half, and nobody can look for its end there. So every
+    half found something else, and a rise of four standard deviations over ten months was
+    "confirmed in the other half only 0 of 10 times"."""
+    k = np.arange(120)
+    y = np.random.default_rng(5).normal(size=120) + 4.0 * ((k >= 110 - after) & (k < 120 - after))
+    d = pd.DataFrame({"month": pd.date_range("2016-01-01", periods=120, freq="MS"), "sales": y})
+    f = sweep(d, rng=np.random.default_rng(0), workers=1).findings[0]
+    assert f.test.kind == "spell" and f.grade == "moderate"
+    halves = next(c for c in f.checks if c.name == "held-out halves")
+    assert halves.passed is (True if known else None)
 
 
 def test_halves_split_what_is_independent():

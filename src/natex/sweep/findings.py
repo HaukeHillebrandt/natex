@@ -85,11 +85,11 @@ from natex.sweep.labels import adds_up, in_words, moved, periods, plain
 from natex.sweep.local import (
     ITSELF,
     QUICK,
+    Halves,
     LeaveOut,
     LocalFit,
     Placebo,
     drop_groups,
-    halves,
     held_out_check,
     leave_one_group_out,
     local_effect,
@@ -1966,7 +1966,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         estimates[m] = gap_effect(_subset(s, near), c, t.kind, drift=drift).estimate
     ratio = np.array([_over(e, gap.estimate) for m, e in estimates.items() if m != 1.0])
     ratio = ratio[np.isfinite(ratio)]
-    held = held_out_group(x, y, flag, t.kind, rng, panel=panel)
+    held = held_out_group(x, y, flag, t.kind, rng, panel=panel, at=c)
     own = _against(table, g)
     if own is not None:
         space = in_space_placebo(x, y, own, ITSELF, c, t.kind, drift=drift, panel=panel)
@@ -2603,10 +2603,12 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
         some[rows[mask]] = y[rows[mask]]
         return effect(some)
 
-    split = [(part(find), part(test)) for find, test in halves(
-        on[known], rows if ids is None else ids[known], rng, 5)]
-    held = summarise_halves([(0.0, np.sign(a.estimate), b.estimate, b.p_value) for a, b in split
-                             if np.isfinite(a.estimate) and np.isfinite(b.estimate)])
+    some = Halves(on[known], rows if ids is None else ids[known], rng)
+    for find, test in some:
+        a, b = part(find), part(test)
+        if np.isfinite(a.estimate) and np.isfinite(b.estimate):
+            some.seen.append((0.0, np.sign(a.estimate), b.estimate, b.p_value))
+    held = summarise_halves(some.seen)
 
     def left(keep: np.ndarray) -> float:
         some = effect(np.where(keep, y, np.nan))
