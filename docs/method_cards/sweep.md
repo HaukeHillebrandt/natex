@@ -153,30 +153,45 @@ only one period lies before the change: nothing else shows there whether the two
 out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does for
 a treatment: at which date do which units change in the same direction while the rest does not? The
 best set is found by sorting the units by their change (Neill 2012), so no combination is left out.
-The p-value comes from the same panel with its yearly shocks in random order. Where units are seen
-only now and then (states surveyed every other year, half of them in even years), neighbouring
-periods are put together until most units are seen in each. If that leaves fewer than ten periods,
-there is no answer, and the reason is given. The change can have begun in any of the periods that
-were put together, so each of them is asked whether the group broke away there. A single unit that
-jumps is no group; that is a question of its own (`did`). The group that is found is then tested and
-checked like one that somebody named. It goes by the name of a column that describes it ("region =
-East"), or else by the names of its units. A headline names four of them at most; below the
-paragraph the report lists all of them. Then the units that are left are asked again: a law often
-comes in waves. Units that changed at another date are no comparison for the others: every group, a
-single unit too, is measured against those that never changed, as far as the search knows, and the
-sentence names who is left out. A change that is only there next to another group that changed is
-none: a note names it, and says next to whom. One unit with a law of its own is too few to test the
-law, but if a yes/no column switches for the group within the interval of its date, and not for the
-others, the paragraph says so. Two waves of about the same size can hide each other, since a panel
-in which groups jump now and then has no quiet years to compare with. In 500 made-up panels each of
-16 units over 20 years in which no group moves, p ≤ .05 comes up in 0.4% (independent years), 0.2%
-(years that carry on), 5.4% (random walks), 10.8% (half of the units jump, each at its own date) and
-13.0% (three years with four times the noise), and p ≤ .01 in 0.2%, 0.0%, 1.2%, 5.8% and 3.8%. In
-2,000 panels each over 40 years in which half of the units are seen in even years and the others in
-odd ones, or two years in five at random, p ≤ .05 comes up in 0.1% and 0.5%
-(`benchmarks/run_test_calibration.py`). Gaps cost little in the first case: four of 16 units that
-rise by 3 SD halfway are found in 96 to 98 of 100 such panels. They cost a lot in the second, where
-four that rise by 5 SD are found in 38.
+The p-value comes from the same panel with its yearly shocks in random order. How much a unit
+usually changes is read from its own changes, once its level and what all units share have been
+taken out: by least squares where units come and go, so that latecomers are no group only because
+everything rises, and then by medians, so that the units that did change do not count as what all
+share. The two largest changes of a unit count no more than the third, or than four times the usual
+one: a jump, or one up and down again, makes no unit restless. In a unit that mostly does not change
+at all every change counts in full, since two rare events close together are no sign that something
+changed. Where units are seen only now and then (states surveyed every other year, or in two years
+of five), the panel is asked twice: as it is, and with up to five neighbouring periods put together,
+so that most units are seen in more than three of four. Both looks are paid for. Rows with dates of
+their own are put into periods with about as many rows each, or with as many dates each where a few
+dates hold most of the rows. If putting together leaves fewer than ten periods, only the first look
+counts, and if that finds too few units before and after any date, there is no answer, and the
+reason is given. The change can have begun in any of the periods that were put together, so each of
+them is asked whether the group broke away there. A single unit that jumps is no group; that is a
+question of its own (`did`). The group that is found is then tested and checked like one that
+somebody named. It goes by the name of a column that describes it ("region = East"), or else by the
+names of its units. A headline names four of them at most; below the paragraph the report lists all
+of them. Then the units that are left are asked again: a law often comes in waves. Units that
+changed at another date are no comparison for the others: every group, a single unit too, is
+measured against those that never changed, as far as the search knows, and the sentence names who is
+left out. A change that is only there next to another group that changed is none: a note names it,
+and says next to whom. One unit with a law of its own is too few to test the law, but if a yes/no
+column switches for the group within the interval of its date, and not for the others, the paragraph
+says so. Two waves of about the same size can hide each other, since a panel in which groups jump
+now and then has no quiet years to compare with. In 500 made-up panels each of 16 units over 20
+years in which no group moves, p ≤ .05 comes up in 1.4% (independent years), 0.6% (years that carry
+on), 4.0% (random walks), 12.2% (half of the units jump, each at its own date) and 12.0% (three
+years with four times the noise), and p ≤ .01 in 0.2%, 0.0%, 1.4%, 8.2% and 4.2%. In 1,000 panels
+each over 40 years whose years carry on, p ≤ .05 comes up in 0.2% where half of the units are seen
+in even years and the others in odd ones, and in 0.3% where two years in five are known. For random
+walks with half of the years known it is 4.8%, and p ≤ .01 in 1.6%
+(`benchmarks/run_test_calibration.py`). In 100 panels in which everything rises and some units join
+late p ≤ .05 comes up in 3%, and in 100 with counts that grow by a common factor in 13%. Gaps cost
+little in the first case: four of 16 units that rise by 3 SD halfway are found in 98 of 100 such
+panels. With two years in five known they cost more where units are few: four of 16 that rise by 5
+SD are found in 61 of 100, and eight of 30 over 60 years in all 100. Rare events in small units are
+a hard case, too: in rows from eleven countries, most of them small, of which one in twenty says yes
+and more do every year, p ≤ .01 comes up in 5 of 200 tables.
 
 **Amounts that were there before.** Often there is no group but an amount that was there before. A
 minimum wage bites where many earned little, and a tax on space makes large flats dearer.
@@ -255,20 +270,22 @@ test results from 47 release dates the dates were shuffled 20 times, and all row
 together: when every row counted, 3 of these tables had a strong or moderate finding about an
 average or a share, and none has one now.
 
-**Feasts.** What happens at Christmas may be the winter. Easter, Ramadan, Diwali and the Chinese
-New Year follow the moon, so the same day of the year comes with the feast and without it, and
-nobody chose the date. In every table with days in it that is a natural experiment which repeats
-itself every year. The days of the feast (whole weeks, so weekdays count alike) are compared with
-those beside them, and this difference with the one on the same days of other years. The p-value
-comes from moving the calendar: its dates change places between the years and all of them are
-shifted. Where rows come in lots every day with new rows counts once, as above. Few rows allow no
-large factors: what the same days of other years say is pulled towards an even spread, and no more
-rows are expected on the days of a feast than the fullest stretch of that year held. If there are
-only three feasts, at least five have to be expected at each. natex computes the dates itself, for
-the years from 1900 to 2100. What is known only once a month, such as the sum of each month, is
-not asked about feasts. A group is asked about only if it has enough rows for 20 of them to fall
-into the weeks around the feast. In 2,000 made-up tables each of three kinds without an effect p ≤
-.05 comes up in 5.1% to 5.3% and p ≤ .01 in 0.8% to 1.1% (same script).
+**Feasts.** What happens at Christmas may be the winter. Easter, Ramadan, Diwali and the Chinese New
+Year follow the moon, so the same day of the year comes with the feast and without it, and nobody
+chose the date. In every table with days in it that is a natural experiment which repeats itself
+every year. The days of the feast (whole weeks, so weekdays count alike) are compared with those
+beside them, and this difference with the one on the same days of other years. The p-value comes
+from moving the calendar: its dates change places between the years and all of them are shifted.
+Where nothing happens around most of the moved dates, as with a shop that is open on nearly every
+day, there is no usual size, and the p-value is the share of calendars that show at least as much.
+Where rows come in lots every day with new rows counts once, as above. Few rows allow no large
+factors: what the same days of other years say is pulled towards an even spread, and no more rows
+are expected on the days of a feast than the fullest stretch of that year held. If there are only
+three feasts, at least five have to be expected at each. natex computes the dates itself, for the
+years from 1900 to 2100. What is known only once a month, such as the sum of each month, is not
+asked about feasts. A group is asked about only if it has enough rows for 20 of them to fall into
+the weeks around the feast. In 2,000 made-up tables each of three kinds without an effect p ≤ .05
+comes up in 5.1% to 5.3% and p ≤ .01 in 0.8% to 1.1% (same script).
 
 **Experiments.** A randomised column looks like any other column, so whoever asks has to say that
 something was assigned: `--assigned treat`, or `--assigned "effort within model"` for models that

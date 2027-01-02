@@ -224,6 +224,35 @@ one month that is ten times as high as any other. And several states adopt the s
 different times, so a later group was held against an earlier one. The search now asks for two
 breaks, for temporary changes, and once more for what is left.
 
+Panels have gaps and rare events, and the search for units that change together had been tried on
+neither. A last reviewer did, and the answers were wrong in both directions. Of random walks with
+half of the years unknown a quarter got a p-value below .001 without any effect: the level of a year
+was the median of the units seen in it, which jumps when units come and go, and further in the
+shuffled panels than in the table. Where everything rose and some units joined late, the latecomers
+passed for a group that changed, in 46 of 50 tables. With two years in five known, eight of 30 units
+that rise by 5 SD were found in 30 of 100 tables, because in a few years just enough of them were
+seen to ask at all. Units that are nearly always at zero looked so steady that two events close
+together seemed impossible, and values that differ in their last digit gave p-values such as 10⁻⁴⁸.
+And where five of forty years held most of the rows, the table was often refused as one of nine
+periods: of 300 such tables in which four of 16 units rise by 5 SD 47 were found, and now 220. Now
+the levels of units and years are taken out together, and a panel with gaps is looked at a second
+time with years put together. The random walks give p ≤ .01 in 1.6% of 1,000 tables, the latecomers
+in 1 of 100, and the eight units are found in all 100.
+
+The check that finds a change in one half of a table and asks the other half said no where it could
+not know: about a change so close to the end that half of the months cannot show it, about a stretch
+that somebody named and that is longer than any that half of the table tries, and about a single
+month in which every shop sold more. The first two are now left open, and a single month is found
+again.
+
+Some reasons were not true. Six states that are only surveyed in years without the other ten had
+"too few rows". Eighteen states with nine rows each were "no column with at least 6 units". A shop
+that closes at Easter and never else was "almost the same on every day", so the clearest effect that
+a feast can have got no answer. It has one now, and the other two say what is missing. And where
+nine of twelve states begin to say yes and three never do, the three were the group that had left
+the others. Nothing ever happens there, so the comparison failed, and a note about a failed
+computation was all that natex said. Now the nine are the group, and the jump is found.
+
 Seventy questions were also fixed before the tables were analysed, each with a date, a group and a
 reason, and natex was asked them by name. That showed other faults than the blind search. Headlines
 claimed "a jump" where p was 1. An interval rested on a single month and was four times too narrow.
@@ -254,6 +283,12 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
 
 ## Still open
 
+- One series that takes off at its end is not told. Epoch counts serious software vulnerabilities by
+  month: 210 on average from January 2022 to January 2026, never more than 374, and then 264, 386,
+  601, 906 and 1,175. Anybody sees that something began in spring 2026, and Epoch wrote about it.
+  natex asks whether a bend describes the series better than every smooth curve, and a curve that
+  begins to climb late does nearly as well (p = 0.39). It has no test against what the years before
+  let one expect.
 - A pile of rows at a limit that is no round number is only found once somebody names it. With a
   limit at 10,347 natex says that rows pile up around 10,000, or just above it.
 - A slanted boundary across two variables is found at one spot; joining the spots would make it
@@ -280,10 +315,21 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
   to four of the six runs. Four of these seven are two events, which natex tells through one column
   of the table or through another. The other three come and go, because q is close to 1% or about
   half of the held-out halves agree. Before more halves were drawn 10 of 20 breaks came every time.
-- The search for states that change together finds little where the years of each state are missing
-  at random. With two years in five known, four of 16 states that rise by 5 SD are found in 38 of
-  100 tables. Where half of the states are surveyed in even years and half in odd ones, a rise by
-  3 SD is found in 96 to 98.
+- The search for states that change together loses much where the states are few and the years of
+  each are missing at random. With two years in five known, four of 16 states that rise by 5 SD are
+  found in 61 of 100 tables. Eight of 30 over 60 years are found in all 100. Where half of the
+  states are surveyed in even years and half in odd ones, a rise by 3 SD is found in 98. Where
+  counts grow by a factor that all states share, the large ones move more, and p ≤ .05 comes up in
+  13 of 100 tables without an effect.
+- In small panels that search finds next to nothing. In 400 rows from ten firms of equal size, a
+  rise of two of them by 1.5 SD halfway is found in 2 of 100 tables, in 1,000 rows in 25, and in
+  1,600 rows from 16 firms, of which four rise, in 74 of 76. And a group with fewer than four known
+  years before its change is dropped without a word.
+- A change that ended again shortly before the end of the table is often not confirmed by the check
+  on halves. Of 15 made-up series each with ten months that lie 3 SD higher, this happens in 5 if
+  the ten months end five months before the last one, and in 3 if they end six months before it.
+- Where a series climbs ever more steeply up to its end, natex sometimes takes this for a jump. Of
+  6,000 made-up series of this kind without any event at least 39 had a moderate one near the end.
 - A law that moves shares of one whole (the market shares of ten firms) is compared with nobody
   when natex finds the date, but still with the other shares when the law is a column.
 - If ten similar columns pile up at one round number, this counts as ten signs and not as one.

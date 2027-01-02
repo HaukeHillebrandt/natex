@@ -46,6 +46,7 @@ does not know at all.
 | Idea | What it would have changed |
 |---|---|
 | Hold a find against a larger table with the same rows, and count a find in two copies once | China's share of large AI models rose six times as much as that of others. In the full list it was two to four times |
+| Ask whether the last values of a series lie where the years before let one expect them | Serious software vulnerabilities stay near 210 a month for four years and climb to 1,175 within five months. A smooth curve that begins late does nearly as well as a bend, so natex says nothing |
 | See two kinds of rows behind one average | The speed of AI chips "jumps" because the slow kind leaves the list |
 | Ask whether a label changed its company | "Speech" models sold through an interface were chat models that can also hear |
 | Count launches, not rows, when one firm's share is compared | Two launches made Google DeepMind the only maker for two weeks |
