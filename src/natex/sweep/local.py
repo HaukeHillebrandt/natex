@@ -476,6 +476,7 @@ class HeldOut:
     cutoffs: np.ndarray
     n_halves: int  # those that could tell
     drawn: int = 0  # all of them
+    short: int = 0  # those that were too small to look for anything
 
 
 class Halves:
@@ -502,7 +503,7 @@ class Halves:
         self.splits = splits if values.size >= 24 else 0
         self.most = min(most, int(ROWS / max(1, x.size)))
         self.seen: list[tuple[float, float, float, float]] = []
-        self.drawn = 0
+        self.drawn = self.short = 0
 
     def __iter__(self) -> Iterator[tuple[np.ndarray, np.ndarray]]:
         done = 0
@@ -540,17 +541,18 @@ def in_between(x: np.ndarray, find: np.ndarray, *ends: float) -> np.ndarray:
     return out
 
 
-def summarise_halves(results: list[tuple[float, float, float, float]], drawn: int = 0) -> HeldOut:
+def summarise_halves(results: list[tuple[float, float, float, float]], drawn: int = 0,
+                     short: int = 0) -> HeldOut:
     """Combine (cutoff, sign found, estimate, two-sided p) from every held-out half. ``drawn``
-    counts those that could tell nothing, too."""
+    counts those that could tell nothing, too, and ``short`` those that were too small for that."""
     done = [r for r in results if np.isfinite(r[3])]
     if not done:
         nan = float("nan")
-        return HeldOut(nan, nan, nan, np.zeros(0), 0, drawn)
+        return HeldOut(nan, nan, nan, np.zeros(0), 0, drawn, short)
     cut, sign, est, p = np.array(done).T
     one_sided = np.where(np.sign(est) == sign, p / 2, 1 - p / 2)
     return HeldOut(float(np.mean(one_sided < 0.05)), float(np.median(est)),
-                   float(min(1.0, 2 * np.median(one_sided))), cut, len(done), drawn)
+                   float(min(1.0, 2 * np.median(one_sided))), cut, len(done), drawn, short)
 
 
 def held_out_check(
@@ -570,6 +572,7 @@ def held_out_check(
     some = Halves(x, unit, rng, splits)
     for find, test in some:
         if min(find.sum(), test.sum()) < 20:
+            some.short += 1
             continue
         scan, b = row_scanner(x[find], serial=serial, kinds=(kind,), periods=periods)
 
@@ -585,7 +588,7 @@ def held_out_check(
         if np.isfinite(c):
             f = measured(c)
             some.seen.append((c, sign, f.estimate, f.p_value))
-    return summarise_halves(some.seen, some.drawn)
+    return summarise_halves(some.seen, some.drawn, some.short)
 
 
 @dataclass(frozen=True)

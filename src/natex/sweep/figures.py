@@ -558,8 +558,9 @@ def _draw_did(plt, table, f: Finding):
     if share:
         expected, actual = np.clip(expected, 0, 1), np.clip(actual, 0, 1)
     beyond = np.zeros(0)
-    if t.between is not None:  # what follows the next break is shown, but was not used
-        far = group_series(r.values, v.values, g.values, split=c, panel=table.periods(r.key))
+    far = None if t.between is None else group_series(
+        r.values, v.values, g.values, split=c, panel=table.periods(r.key), shared=1)
+    if far is not None:  # what follows the next break is shown, but was not used
         out = (far.center < t.between[0]) | (far.center > t.between[1])
         for y, color in ((far.control, MUTED), (far.treated, SIDES[0]), (far.treated, SIDES[1])):
             m = out if color == MUTED else out & ((far.start >= c) == (color == SIDES[1]))

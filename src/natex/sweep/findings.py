@@ -102,6 +102,7 @@ from natex.sweep.local import (
     with_control,
 )
 from natex.sweep.lots import SOME, as_counted, by_the_day, one_vote
+from natex.sweep.season import part_of_year
 from natex.sweep.sides import Restless, Sides, restless, who_moved
 from natex.sweep.since import few_periods
 from natex.sweep.spells import SPELL, during
@@ -133,6 +134,7 @@ CALM, ONE_GROUP, MIX, POSSIBLE = ("others stay calm", "no single group", "mix of
                                   "possible levels")
 ONE_DAY, SEVERAL = "no single day", 3  # rows of one day
 LISTED = "who is listed"  # see :mod:`natex.sweep.listed`
+TOGETHER, RARE = "seen together", 0.05  # of the rows: so few say nothing about the others' season
 HALVES = "held-out halves"
 BEGINS = "inside the table"
 USUAL = "more than its usual steps"  # see :mod:`natex.sweep.stocks`
@@ -1144,9 +1146,10 @@ def _held_out(held: HeldOut) -> Check:
         HALVES, share, share >= 0.5,  # chance alone confirms one in twenty
         f"found in one half of the data, confirmed in the other half {hits} of {k} times",
         f"found in one half of the data, but confirmed in the other half only {hits} of {k} times",
+        "too few independent observations to split the data" if not held.drawn else
+        "half of the data is too little to find it again" if 2 * held.short >= held.drawn else
         "the halves were not asked: it lies too near an end for them, or lasts longer than they "
-        "look for" if held.drawn else
-        "too few independent observations to split the data",
+        "look for",
     )
 
 
@@ -1976,16 +1979,40 @@ def nobody_beside(x: np.ndarray, y: np.ndarray, flag: np.ndarray, panel: bool, p
     return TooLittle(f"too few rows of the group or of the others next to the {place}")
 
 
+def side_by_side(r: Variable, s: GroupSeries, y: np.ndarray, flag: np.ndarray,
+                 among: Callable[[np.ndarray], float] | None = None) -> tuple[list[Check], str]:
+    """Said of two groups that are hardly ever seen in the same period. What happens to everybody
+    in the periods of one of them then looks as if it happened to that one alone, and most of all
+    where one has rows from winter only and the other one from summer. ``among(rows)`` is the
+    p-value of the change with these rows only: the few periods that have both may show it."""
+    known = np.isfinite(r.values) & np.isfinite(y) & np.isfinite(flag)
+    when = part_of_year(r.key, r.values, r.transform == "date")
+    if when is not None:
+        mine, theirs = (when[known & (flag == a) & (when >= 0)] for a in (1, 0))
+        if max(np.isin(a, b).mean() for a, b in ((mine, theirs), (theirs, mine))) < RARE:
+            return [Check(TOGETHER, False, "the group and the others are seen in other parts of "
+                          "the year: what changes for everybody in one season looks just like "
+                          "this", decisive=True)], ""
+    if not s.turns:
+        return [], ""
+    one, two = (np.unique(r.values[known & (flag == a)]) for a in (1, 0))
+    joint, n = np.intersect1d(one, two), np.union1d(one, two).size
+    both = joint.size
+    seldom = (f"{f'only {both}' if both else 'none'} of the {n} periods "
+              f"{'have' if both > 1 else 'has'} rows of both")
+    p = float("nan") if among is None or not both else among(np.isin(r.values, joint))
+    return [Check(TOGETHER, True if p <= 0.05 else None, f"{seldom}, " + (
+        f"and it shows in these alone (p = {p:.2g})" if p <= 0.05 else "and what happens to "
+        "everybody in the periods of one of them looks just like this"), needed=True)], (
+        f" {capitalized(seldom)}, so neighbouring ones are put together.")
+
+
 def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> Finding:
     """One group leaves the path of all others."""
     v, g = table.along(r.key, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
     x, y, flag, c, panel = r.values, v.values, g.values, t.cutoff, table.periods(r.key)
     s = group_series(x, y, flag, split=borders(t, c), panel=panel, shared=2 * BESIDE)
-    if s is None and panel and seen_together(x, y, flag) < 2 * BESIDE:
-        # one half of a survey against the other one: neighbouring periods are put together
-        s = group_series(x, y, flag, split=borders(t, c), shared=2 * BESIDE)
-        panel = s is None
-    if s is None:
+    if s is None or (s.start >= c).all() or not (s.start >= c).any():
         raise nobody_beside(x, y, flag, panel, "break")
     drift = t.df > 0
     gap = gap_effect(s, c, t.kind, rho=t.rho, drift=drift, own=True)
@@ -2010,6 +2037,14 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         return float("nan") if part is None else gap_effect(
             part, c, t.kind, drift=drift).estimate
 
+    def p_among(rows: np.ndarray) -> float:
+        part = group_series(x[rows], table.among(r, v, rows, flag), flag[rows],
+                            split=borders(t, c), panel=panel, shared=2 * BESIDE)
+        if part is None or min((part.start < c).sum(), (part.start >= c).sum()) < BESIDE:
+            return float("nan")
+        e = gap_effect(part, c, t.kind, rho=t.rho, drift=drift)
+        return e.p_value if e.estimate * gap.estimate > 0 else 1.0
+
     def in_logs(z: np.ndarray) -> float:
         q = group_series(x, z, flag, split=borders(t, c), panel=panel, shared=2 * BESIDE)
         return float("nan") if q is None else gap_effect(q, c, t.kind, drift=drift).estimate
@@ -2024,7 +2059,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     drifting = drift and gap.pretrend_p <= 0.05
     sides, calm, story = what_others_do(table, t, v, s, gap.estimate, rivals, rng.spawn(1)[0])
     both, where, rows = sides.others, _where(r, t), table.rows_are
-    at = where.partition(" ")[2]
+    at, (seldom, in_turns) = where.partition(" ")[2], side_by_side(r, s, y, flag, p_among)
     checks = [
         parallel_before(
             gap.course_p,
@@ -2038,6 +2073,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         # "but not for the others": the others have to stay calmer than this group
         replace(_placebo(p_space, rivals.size, "groups"), decisive=True),
         calm,
+        *seldom,
         _sharp(t, r.kind == "time"),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
         _held_out(held),
@@ -2088,7 +2124,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         side = everyone & (flag == one)
         sentence += _left_out(v.count(side & ~s.used), v.count(side), these, "there are no "
                               f"{those} from the same period")
-    sentence += changed_elsewhere(t)
+    sentence += in_turns + changed_elsewhere(t)
     if story == "both" and t.clear:
         verb = {"jump": ("jumps", "drops"), "kink": ("bends upward", "bends downward")}[t.kind]
         headline = (f"{capitalized(_the(v, rows))} {verb[both.estimate < 0]} {where}, and for "

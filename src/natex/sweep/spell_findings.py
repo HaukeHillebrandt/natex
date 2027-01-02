@@ -75,6 +75,7 @@ from natex.sweep.findings import (
     nobody_beside,
     parallel_before,
     season_words,
+    side_by_side,
     step_name,
     who,
 )
@@ -480,6 +481,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
     together = both.p_value <= 0.01 and abs(both.estimate) >= abs(n.estimate)
     common = _change(v, Effect(both.estimate, both.se, both.ci, 0.0, both.estimate))[0]
     rows, time = table.rows_are, when(r, t)
+    seldom, in_turns = side_by_side(r, s, v.values, g.values)
     still, as_well = (
         calm(both, n.estimate),
         both.p_value <= MOVED and both.estimate * n.estimate > 0,
@@ -500,7 +502,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
                      "change less at that time, or not at all"),
                  f"all other {rows} change at the same time ({common}): something happened to "
                  "everybody", f"too few periods to see what all other {rows} do"),
-        _sharp(t, True), *seen.checks,
+        *seldom, _sharp(t, True), *seen.checks,
         _held_out(held), _one_group(drop, n),
         *(_single_day(r, everyone, flag == 1, inside, bin_series(x).index, lambda keep: _over(
             without(keep), n.estimate), rows, _each(v, everyone)) if alone else ()),
@@ -535,7 +537,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
             f"moving in parallel with the other {rows}")
     return Finding(
         t, e, checks, grade_of(checks, comparison=not drifting), headline,
-        sentence + changed_elsewhere(t) + season_words(v.season),
+        sentence + in_turns + changed_elsewhere(t) + season_words(v.season),
         f"{CAUSAL} {whom} would otherwise have kept {path}.",
         comparison=not drifting,
         evidence=seen.evidence | {

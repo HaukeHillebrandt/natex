@@ -162,37 +162,40 @@ one: a jump, or one up and down again, makes no unit restless. In a unit that mo
 at all every change counts in full, since two rare events close together are no sign that something
 changed. Where units are seen only now and then (states surveyed every other year, or in two years
 of five), the panel is asked twice: as it is, and with up to five neighbouring periods put together,
-so that most units are seen in more than three of four. Both looks are paid for. Rows with dates of
-their own are put into periods with about as many rows each, or with as many dates each where a few
-dates hold most of the rows. A date with many more rows than the others changes nothing if at least
-half of the units are seen at a usual date: then every date is a period. If putting together leaves
-fewer than ten periods, only the first look counts, and if that finds too few units before and after
-any date, there is no answer, and the reason is given. The change can have begun in any of the
-periods that were put together, so each of them is asked whether the group broke away there. A
-single unit that jumps is no group; that is a question of its own (`did`). The group that is found
-is then tested and checked like one that somebody named. It goes by the name of a column that
-describes it ("region = East"), or else by the names of its units. A headline names four of them at
-most; below the paragraph the report lists all of them. Then the units that are left are asked
-again: a law often comes in waves. Units that changed at another date are no comparison for the
-others: every group, a single unit too, is measured against those that never changed, as far as the
-search knows, and the sentence names who is left out. A change that is only there next to another
-group that changed is none: a note names it, and says next to whom. One unit with a law of its own
-is too few to test the law, but if a yes/no column switches for the group within the interval of its
-date, and not for the others, the paragraph says so. Two waves of about the same size can hide each
-other, since a panel in which groups jump now and then has no quiet years to compare with. In 500
-made-up panels each of 16 units over 20 years in which no group moves, p ≤ .05 comes up in 1.4%
-(independent years), 0.6% (years that carry on), 4.0% (random walks), 12.2% (half of the units jump,
-each at its own date) and 12.0% (three years with four times the noise), and p ≤ .01 in 0.2%, 0.0%,
-1.4%, 8.2% and 4.2%. In 1,000 panels each over 40 years whose years carry on, p ≤ .05 comes up in
-0.2% where half of the units are seen in even years and the others in odd ones, and in 0.3% where
-two years in five are known. For random walks with half of the years known it is 4.8%, and p ≤ .01
-in 1.6% (`benchmarks/run_test_calibration.py`). In 100 panels in which everything rises and some
-units join late p ≤ .05 comes up in 3%, and in 100 with counts that grow by a common factor in 13%.
-Gaps cost little in the first case: four of 16 units that rise by 3 SD halfway are found in 98 of
-100 such panels. With two years in five known they cost more where units are few: four of 16 that
-rise by 5 SD are found in 61 of 100, and eight of 30 over 60 years in all 100. Rare events in small
-units are a hard case, too: in rows from eleven countries, most of them small, of which one in
-twenty says yes and more do every year, p ≤ .01 comes up in 5 of 200 tables.
+so that most units are seen in more than three of four, and in more than three of five in every
+third of the table: a survey may begin to ask in turns in its last years only. Both looks are paid
+for. Rows with dates of their own are put into periods with about as many rows each, or with as many
+dates each where a few dates hold most of the rows. A date with many more rows than the others
+changes nothing if at least half of the units are seen at a usual date: then every date is a period.
+Units that have rows at the large dates only would fall out there, so for them the longer periods
+are asked as well. If putting together leaves fewer than ten periods, only the first look counts,
+and if that finds too few units before and after any date, there is no answer, and the reason is
+given. The change can have begun in any of the periods that were put together, so each of them is
+asked whether the group broke away there. A single unit that jumps is no group; that is a question
+of its own (`did`). The group that is found is then tested and checked like one that somebody named.
+It goes by the name of a column that describes it ("region = East"), or else by the names of its
+units. A headline names four of them at most; below the paragraph the report lists all of them. Then
+the units that are left are asked again: a law often comes in waves. Units that changed at another
+date are no comparison for the others: every group, a single unit too, is measured against those
+that never changed, as far as the search knows, and the sentence names who is left out. A change
+that is only there next to another group that changed is none: a note names it, and says next to
+whom. One unit with a law of its own is too few to test the law, but if a yes/no column switches for
+the group within the interval of its date, and not for the others, the paragraph says so. Two waves
+of about the same size can hide each other, since a panel in which groups jump now and then has no
+quiet years to compare with. In 500 made-up panels each of 16 units over 20 years in which no group
+moves, p ≤ .05 comes up in 1.4% (independent years), 0.6% (years that carry on), 4.0% (random
+walks), 12.2% (half of the units jump, each at its own date) and 12.0% (three years with four times
+the noise), and p ≤ .01 in 0.2%, 0.0%, 1.4%, 8.2% and 4.2%. In 1,000 panels each over 40 years whose
+years carry on, p ≤ .05 comes up in 0.2% where half of the units are seen in even years and the
+others in odd ones, and in 0.3% where two years in five are known. For random walks with half of the
+years known it is 4.8%, and p ≤ .01 in 1.6% (`benchmarks/run_test_calibration.py`). In 100 panels in
+which everything rises and some units join late p ≤ .05 comes up in 3%, and in 100 with counts that
+grow by a common factor in 13%. Gaps cost little in the first case: four of 16 units that rise by 3
+SD halfway are found in 98 of 100 such panels. With two years in five known they cost more where
+units are few: four of 16 that rise by 5 SD are found in 61 of 100, and eight of 30 over 60 years in
+all 100. Rare events in small units are a hard case, too: in rows from eleven countries, most of
+them small, of which one in twenty says yes and more do every year, p ≤ .01 comes up in 5 of 200
+tables.
 
 **Amounts that were there before.** Often there is no group but an amount that was there before. A
 minimum wage bites where many earned little, and a tax on space makes large flats dearer.
@@ -706,23 +709,27 @@ lasts in it without that one, and without the next ones that show up then, four 
 answers the clearer one counts, with twice its p-value.
 
 Four designs work on something derived from the data first. For `did` it is the gap between the
-group and all other rows, period by period. How much it moves by chance is read from the rows
-inside each period only if they are independent: a good year of a state lifts all its people, and
-then only the ups and downs of the gap itself tell. The places decide which it is: if their
-averages scatter more than their rows explain (or less, as when the same people come back), the
-rows are not used. None of 19 is no proof where one or two are expected, so a share is given at
-least the variance of the share that the group would have, had it moved like the others.
-Gaps also close by themselves: poor countries grow faster, and a new shop catches up with the old
-ones, by the same share of the rest every year. That bends strongly at first and then less, so two
-curves of this kind are among the smooth ones that a break of the gap has to beat. Both groups have
-to be there at the same time. In a panel, periods without one of them are left out, and all others
-stay as they are. Only beyond 120 of them neighbours are put together, as many in one place as in
-the next, so that no month is looked at more coarsely because the table is a year longer. Rows with
-dates of their own can be put together, so a time at which one group has none joins the nearest one,
-never across a date that was asked for, and rows with nobody of the other group at about the same
-time are left out. Where all things grow, rows of 2019 and of 2021 differ for that reason alone:
-what everybody gained or lost within a period is taken off first. The finding says how many rows
-were left out if they are more than 3%.
+group and all other rows, period by period. How much it moves by chance is read from the rows inside
+each period only if they are independent: a good year of a state lifts all its people, and then only
+the ups and downs of the gap itself tell. The places decide which it is: if their averages scatter
+more than their rows explain (or less, as when the same people come back), the rows are not used.
+None of 19 is no proof where one or two are expected, so a share is given at least the variance of
+the share that the group would have, had it moved like the others. Gaps also close by themselves:
+poor countries grow faster, and a new shop catches up with the old ones, by the same share of the
+rest every year. That bends strongly at first and then less, so two curves of this kind are among
+the smooth ones that a break of the gap has to beat. Both groups have to be there at the same time.
+In a panel, periods without one of them are left out, and all others stay as they are. Beyond 120 of
+them neighbours are put together, as many in one place as in the next, so that no month is looked at
+more coarsely because the table is a year longer. They are put together as well where the two take
+turns, like states of which half are asked in even years and half in odd ones: on one side of the
+date the periods that have both are fewer than half of those that the rarer of the two has. What
+happens to everybody in the years of one half looks like a change of that half then, so the finding
+says how many periods have both, and the check "seen together" holds it back. Rows with dates of
+their own can be put together, so a time at which one group has none joins the nearest one, never
+across a date that was asked for, and rows with nobody of the other group at about the same time are
+left out. Where all things grow, rows of 2019 and of 2021 differ for that reason alone: what
+everybody gained or lost within a period is taken off first. The finding says how many rows were
+left out if they are more than 3%.
 
 For `exposure` it is the slope of the outcome on the amount, period by period. Where rows have
 amounts of their own, all periods share one curve along the amount, with as many bends as BIC finds
@@ -858,6 +865,7 @@ discoveries they would make the other designs less careful.
 | placebo cutoffs, dates, groups, amounts, assignments, places | the change is common at places, or for groups, where nothing happened. For a bend: at one in twenty other points, or more, the trend changes by over half of it, or by over a fifth of it where a rise turns into a fall or the reverse. Smooth curves bend everywhere, and a hump most of all at its top. Where a policy column bends, half is enough for a turn as well. Of other dates one in ten may change by as much, of other groups one in twenty. Among fewer than nine other groups the check stays open although the change is larger than in all of them, and the finding is moderate at best: one of five groups has the largest change whatever happens | all |
 | as round | other values that are as round hold as many rows | piles at one value |
 | others stay calm | all other rows change at the same moment, and the group does not, or they change by as much, or in the other direction. Decides on its own if a fifth of the other groups or more have their largest jump at that moment and chance does not explain that (p ≤ 0.001): probably something is counted in another way since then. The same if neither side breaks when one looks at it alone: then the distance between them may have grown slowly. At a feast: by half as much or more. Also if a group was found only because it changed, and the others change the same way by half of its lead or more: then something happened to everybody, and this group may just feel more of it. For an amount: the end that moves less still moves by more than the two ends differ | `did`, `exposure`, `feast` |
+| seen together | the group and the others are seen in other months, quarters or weeks of the year: of either of them, fewer than 5% of the rows lie in months that the other one has too. Six clinics that report every January and ten that report every July part after a run of bad winters, although nothing happened to the six. Decides on its own. Where the two only take turns (see above) it passes if the periods that have rows of both show the change by themselves, in the same direction (p ≤ 0.05), and stays open if they do not: then the finding is moderate at best | `did`, temporary changes of a group |
 | only there | at the same cutoff the other rows move the same way by half as much or more, or clearly move the same way at all if the group is four fifths of all rows; or the two changes do not differ clearly | `within` |
 | in most groups | in fewer than two thirds of the groups the change goes the same way, or in one of them it clearly goes the other way | cutoffs that every group has for itself |
 | the other edge | where the second condition ends, the change does not turn back. Stays open if too few rows show it, or if a corner that no column records fades out there instead of stopping | rules with two conditions, corners |

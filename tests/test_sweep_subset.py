@@ -302,7 +302,8 @@ def test_one_half_of_a_survey_that_changes_is_compared_with_the_other_half(recwa
     found = r.tests.sort_values("p_value").iloc[0]
     assert found.p_value < 0.001 and sorted(found.moved) == STATES[:6]
     f = r.findings[0]
-    assert f.grade in ("strong", "moderate") and f.test.cutoff in (1999, 2000)
+    assert f.grade == "moderate" and f.test.cutoff in (1999, 2000)
+    assert "None of the 40 periods has rows of both" in f.sentence
     assert f.effect.ci[0] < 5 < f.effect.ci[1] and not any("could not" in n for n in r.notes)
     assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
 

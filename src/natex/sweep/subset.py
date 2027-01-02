@@ -429,6 +429,16 @@ class _Panel(NamedTuple):
     together: int
 
 
+def _usually_seen(known: np.ndarray) -> float:
+    """In what share of its periods the middle unit is seen, from its first one to its last: what
+    joins late is no gap."""
+    known = known[known.any(axis=1)]
+    if not len(known):
+        return 0.0
+    last = known.shape[1] - known[:, ::-1].argmax(axis=1)
+    return float(np.median(known.sum(axis=1) / (last - known.argmax(axis=1))))
+
+
 def _panels(t: np.ndarray, u: np.ndarray, y: np.ndarray, most: int) -> tuple[list[_Panel], str]:
     """The panel as the table has it and, where most units are seen now and then only, the one in
     which most of them are seen in most periods; and what is missing if there is neither."""
@@ -445,10 +455,10 @@ def _panels(t: np.ndarray, u: np.ndarray, y: np.ndarray, most: int) -> tuple[lis
             return out, f"only {use.size} units seen often enough (need {FEWEST_UNITS})"
         count, total, squares = (c[use] for c in cells)
         edge = max(CLOSEST, -(-EDGE // together))
-        known = count > 0
-        last = start.size - known[:, ::-1].argmax(axis=1)
-        # seen in three of four periods from its first to its last: what joins late is no gap
-        full = np.median(often[use] / (last - known.argmax(axis=1))) > 0.75
+        # Most are seen in three of four periods, and in every third of the table in more than three
+        # of five: a survey may begin to take turns in the end only
+        full = _usually_seen(count > 0) > 0.75 and all(
+            _usually_seen(part > 0) > 0.6 for part in np.array_split(count, 3, axis=1))
         if (full or together == 1) and _can_be_dated(count, edge):
             out.append(_Panel(start, use, count, total, squares, edge, together))
             if full:
@@ -477,6 +487,7 @@ def subset_break(
     most = int(np.clip(n / units.size / 5, FEWEST_PERIODS, MOST_PERIODS)) if events else (
         MOST_PERIODS)
     dates, k, rows = np.unique(t[ok], return_inverse=True, return_counts=True)
+    wide = most
     if most < min(20, dates.size) and dates.size <= MOST_PERIODS and rows.max() > n / most:
         # One date has more rows than a period should. Where at least half of the units are seen at
         # a usual date, each date is a period. Else few rows are put together as before.
@@ -485,7 +496,12 @@ def subset_break(
     # In whole numbers sums are exact. Else a unit that never changes would differ from itself in
     # the last digit, and next to changes of that size a real one would look enormous.
     y, spread = y[ok] - y[ok].mean(), y[ok].std()
-    panels, reason = _panels(t[ok], u, np.round(y / (1e-7 * spread if spread > 0 else 1.0)), most)
+    y = np.round(y / (1e-7 * spread if spread > 0 else 1.0))
+    panels, reason = _panels(t[ok], u, y, most)
+    if most > wide:  # units that have rows at the large dates only are seen in long periods
+        longer = _panels(t[ok], u, y, wide)[0][-1:]
+        if longer and not (panels and np.isin(longer[0].use, panels[-1].use).all()):
+            panels += longer
     if not panels:
         return _nothing(reason, n)
     answers = [_ask(p, units, n, rng, replicas, alone) for p in panels]

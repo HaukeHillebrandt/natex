@@ -95,6 +95,7 @@ class GroupSeries:
     lost: int = 0  # rows left out: at that time one of the two has none
     used: np.ndarray | None = None  # which rows are not, of those that the series was made from
     panel: bool = False  # has every unit a row in each period?
+    turns: bool = False  # the same, but the two are hardly ever there in the same one
 
     @property
     def difference(self) -> np.ndarray:
@@ -141,6 +142,18 @@ class GroupBreak:
 def _sides(t: np.ndarray, split: float | tuple[float, ...] | None) -> np.ndarray:
     """On which side of the split every time lies; of two points: before, between, after them."""
     return np.searchsorted(np.zeros(0) if split is None else np.atleast_1d(split), t, side="right")
+
+
+def in_turns(t: np.ndarray, y: np.ndarray, g: np.ndarray,
+             split: float | tuple[float, ...] | None = None) -> bool:
+    """Are two groups hardly ever seen in the same period? So it is with states of which half are
+    asked in even years and half in odd ones, be it only before or after the ``split``."""
+    ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g)
+    periods, k = np.unique(t[ok], return_inverse=True)
+    one, two = (np.bincount(k[g[ok] == a], minlength=periods.size) > 0 for a in (1, 0))
+    side = _sides(periods, split)
+    mine, theirs, both = (np.bincount(side, v) for v in (one, two, one & two))
+    return bool((2 * both < np.minimum(mine, theirs)).any())
 
 
 def _both_in(t: np.ndarray, n1: np.ndarray, n0: np.ndarray, sides: np.ndarray) -> np.ndarray:
@@ -214,16 +227,18 @@ def group_series(
     of 1985 are no measure for those of 1990: rows far from all of the other group are left out.
     The periods of a ``panel``, with a row for every unit, are what they are: one in which a group
     has no rows is left out, and a single unit needs periods, not rows. Only where there are more
-    than ``PANEL_BINS`` of them neighbours are put together, as many in one place as in the next.
-    ``lost`` counts all of these rows.
+    than ``PANEL_BINS`` of them neighbours are put together, as many in one place as in the next,
+    and where the two take turns (see :func:`in_turns`), until both are there. ``lost`` counts all
+    rows that are left out.
     """
     ok = np.isfinite(t) & np.isfinite(y) & np.isfinite(g)
     rows, t, y, g = np.flatnonzero(ok), t[ok], y[ok], g[ok] == 1
     n, least, need = t.size, min(g.sum(), (~g).sum()), shared if panel else MIN_GROUP
     if least < need:
         return None
-    periods = np.unique(t).size
-    if not panel:
+    periods, turns = np.unique(t).size, panel and in_turns(t, y, g, split)
+    fixed = panel and not turns
+    if not fixed:
         few = g if g.sum() == least else ~g
         bins = np.unique(t[few]).size if periods <= max_bins else min(max_bins, least // 3)
         use = _in_company(t, g, _sides(t, split), REACH * np.ptp(t) / bins)
@@ -251,7 +266,7 @@ def group_series(
         return b, *(np.bincount(b[one], minlength=edges.size) for one in (g, ~g))
 
     b, n1, n0 = filled(edges)
-    if not panel and not (n1 * n0).all():
+    if not fixed and not (n1 * n0).all():
         edges = edges[_both_in(edges, n1, n0, _sides(edges, split))]
         b, n1, n0 = filled(edges)
     m, keep = edges.size, (n1 > 0) & (n0 > 0)
@@ -273,7 +288,7 @@ def group_series(
     used[rows[keep[b]]] = True
     return GroupSeries(center[keep], start[keep], end[keep], y1[keep], y0[keep],
                        n1[keep].astype(float), n0[keep].astype(float), noise,
-                       n - int(used.sum()), used, panel)
+                       n - int(used.sum()), used, panel, turns)
 
 
 def _gap_noise(
@@ -399,6 +414,7 @@ def held_out_group(
     for find, test in some:
         a = group_series(t[find], y[find], g[find], panel=panel)
         if a is None:
+            some.short += 1
             continue
         scanner = _gap_scanner(a, (kind,), None)
 
@@ -414,7 +430,7 @@ def held_out_group(
         c, sign = scanner.locate(a.difference, kind)
         if np.isfinite(c) and (e := measured(c)) is not None:
             some.seen.append((c, sign, e.estimate, e.p_value))
-    return summarise_halves(some.seen, some.drawn)
+    return summarise_halves(some.seen, some.drawn, some.short)
 
 
 def group_break(

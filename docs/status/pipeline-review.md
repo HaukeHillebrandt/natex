@@ -318,6 +318,17 @@ three were the group that had left the others. Nothing ever happens there, so th
 failed, and a note about a failed computation was all that natex said. Now the nine are the group,
 and the jump is found.
 
+Two halves of a survey that take turns needed more than that. A year that somebody named was "no
+clear jump" (p = 1), because no year has both halves. Where the survey began to take turns in its
+last years only, or asked everybody now and then in one large year, a jump was missed or ended in a
+note about a failed computation: of 24 made-up surveys in which six states rise by 5 SD after the
+turn, one told it, and now all 24 do. And no finding said that what happens to everybody in even
+years looks here as if it had happened to one half alone. Of twelve tables of clinics, six of which
+report in January and ten in July, eleven gave a strong finding about the six because the winters
+had become worse for everybody. Now neighbouring years are put together wherever two groups hardly
+ever appear in the same one. The finding says how many years have both, and is moderate at best
+unless these years show the change by themselves. Winter against summer is weak.
+
 Seventy questions were also fixed before the tables were analysed, each with a date, a group and a
 reason, and natex was asked them by name. That showed other faults than the blind search. Headlines
 claimed "a jump" where p was 1. An interval rested on a single month and was four times too narrow.

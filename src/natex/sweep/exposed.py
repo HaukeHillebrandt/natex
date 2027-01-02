@@ -369,6 +369,7 @@ def held_out(
     for find, test in some:
         shared, usable = ready_for(t[find], y[find], a[find], None if unit is None else unit[find])
         if shared.reason is not None:
+            some.short += 1
             continue
         one = shared.slopes(y[find][usable])
         scanner = shared.scanner(one, (case.kind,), None)
@@ -387,7 +388,7 @@ def held_out(
         c, sign = scanner.locate(one.slope, case.kind)
         if np.isfinite(c):
             some.seen.append((c, sign, *measured(c)))
-    return summarise_halves(some.seen, some.drawn)
+    return summarise_halves(some.seen, some.drawn, some.short)
 
 
 # ---------------------------------------------------------------------------------------

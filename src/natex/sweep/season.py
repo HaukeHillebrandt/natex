@@ -91,6 +91,15 @@ def cycles_of(name: str, x: np.ndarray, dated: bool) -> list[Cycle]:
             for n in lengths]
 
 
+def part_of_year(name: str, x: np.ndarray, dated: bool) -> np.ndarray | None:
+    """The month, quarter or week of the year of every row, -1 where it is unknown; None if the
+    column does not tell it."""
+    for c in cycles_of(name, x, dated):
+        if c.every in ("year", "12 months", "4 quarters", "52 weeks"):
+            return np.where(c.place >= 0, c.place % c.length, -1)
+    return None
+
+
 def _smoother(w: np.ndarray, length: int):
     """Local lines with weights falling to zero one full cycle away, on the grid of places."""
     lag = np.arange(-length + 1, length)

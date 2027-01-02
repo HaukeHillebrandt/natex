@@ -77,6 +77,7 @@ from natex.sweep.did import (
     adoption_effect,
     course_of_others,
     group_break,
+    in_turns,
     independent_rows,
     two_periods,
     with_rows,
@@ -1503,7 +1504,10 @@ def run_job(
             used = np.isfinite(x) & np.isfinite(y) & np.isfinite(g) if s is None else (
                 s.n_treated + s.n_control)
             tests, by_units = dict(result.tests), False
-            if "jump" in tests and table.periods(r.key) and job.ends is None:
+            # where two groups take turns, their units are compared in the few periods that know
+            # both: no use where neighbouring ones put together give an answer
+            if "jump" in tests and table.periods(r.key) and job.ends is None and not (
+                    np.isfinite(tests["jump"].p_value) and in_turns(x, y, g, job.at)):
                 tests["jump"], by_units = clearer(tests["jump"], parted(
                     table.units[table.panel.unit], x, y, g, rng, at=job.at, replicas=replicas,
                     beside=tuple(np.isfinite(job.between or (np.inf, np.inf)))))

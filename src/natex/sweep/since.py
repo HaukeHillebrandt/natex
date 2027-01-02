@@ -151,6 +151,12 @@ def parted(
     first = dates_of(when, at, beside)
     if when.size < FEWEST_PERIODS or not first.size:
         return untestable("jump", f"fewer than {FEWEST_PERIODS} periods", len(d))
+    # what a period does to everybody is only known where both are seen
+    seen = np.isfinite(Y.to_numpy())
+    both = np.flatnonzero(seen[group].any(axis=0) & seen[~group].any(axis=0))
+    if both.size < FEWEST_PERIODS or at is not None and not both[0] < first[0] <= both[-1]:
+        return untestable("jump", "the group and the others are hardly ever seen at the same time",
+                          len(d))
     units = _Units(Y.to_numpy(), when, first)
     if not units.noise.max() > 1e-12 * max(float(np.nanvar(Y.to_numpy())), 1e-300):
         return untestable("jump", "no unit ever changes by itself", len(d))
