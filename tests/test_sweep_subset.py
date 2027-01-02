@@ -197,6 +197,40 @@ def test_places_that_wander_through_years_with_gaps_are_no_group(seed):
     assert found.p_value > 0.05
 
 
+def joining(seed, rise, effect=0.0):
+    """16 places over 40 years that all rise by ``rise`` SD a year. About half of them join in one
+    of the years 5 to 24, and four of the others rise by ``effect`` from year 20 on."""
+    rng = np.random.default_rng([seed, 13])
+    unit, t = np.indices((16, 40))
+    y = rng.normal(size=t.shape) + rng.normal(0, 3, (16, 1))
+    y += rng.normal(rise, 0.5, (1, 40)).cumsum(axis=1)
+    first = rng.integers(5, 25, (16, 1)) * (rng.random((16, 1)) < 0.5)
+    seen, moved = t >= first, np.flatnonzero(first == 0)[:4]
+    y += effect * (np.isin(unit, moved) & (t >= 20))
+    level = np.zeros((16, 1))
+    for _ in range(50):  # as the sweep follows the places
+        course = np.nanmean(np.where(seen, y - level, np.nan), axis=0)
+        level = np.nanmean(np.where(seen, y - course, np.nan), axis=1)[:, None]
+    return (t[seen].astype(float), (y - level)[seen], unit[seen]), moved
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_places_that_join_late_are_no_group_when_everything_rises(seed):
+    """What they all share was taken out as the median of the changes at a date. But for places
+    that had joined only then the time before was shorter and later, so they had risen by less: p
+    was below .001 in 21 of 25 such tables."""
+    found = subset_break(*joining(seed, rise=1.0)[0], np.random.default_rng(0))
+    assert found.p_value > 0.05
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_a_group_is_found_however_fast_everything_rises(seed):
+    for rise in (0.0, 5.0):
+        rows, moved = joining(seed, rise, effect=4.0)
+        found = subset_break(*rows, np.random.default_rng(0))
+        assert found.p_value < 0.01 and sorted(found.moved) == list(moved)
+
+
 @pytest.mark.parametrize("seed", [2, 5, 11, 12])
 def test_years_that_are_missing_here_and_there_do_not_hide_a_group(seed):
     """Two in five years of each place are known. In some year enough places happen to be seen on

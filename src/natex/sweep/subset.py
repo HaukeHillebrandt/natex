@@ -99,13 +99,31 @@ def _over(a: np.ndarray, b: np.ndarray | float) -> np.ndarray:
 
 
 def _cells(value: np.ndarray) -> np.ndarray:
-    """Less the median of its unit and that of its period, twice (Tukey's median polish): not all
-    units are seen in the same periods. Without the first one the second would jump from the level
-    of one unit to that of another as units come and go."""
+    """Less what all units share in a period, and less the level of each unit.
+
+    Where units come and go that takes least squares first. Else the level of a period would jump
+    from that of one unit to that of another, and in a table in which everything rises those who
+    join late would have another past than the rest. Then the median of each unit and that of each
+    period are taken out twice (Tukey's median polish), so that a few units that change do not count
+    as what all share. In whole numbers of a tiny size: equal ones stay equal.
+    """
+    known = np.isfinite(value)
+    tiny = (1e-7 * float(np.std(value[known])) if known.any() else 0.0) or 1.0
+    v = np.round(value / tiny)
+    if not known.all():
+        seen = known.reshape(-1, *value.shape[-2:])[0].astype(float)  # the same in every replica
+        often = np.maximum(seen.sum(axis=1, keepdims=True), 1.0)
+        both = np.diag(seen.sum(axis=0)) - seen.T @ (seen / often)
+        here = np.where(known, v, 0.0)
+        level = here.sum(axis=-1, keepdims=True) / often
+        course = (here - level * seen).sum(axis=-2) @ np.linalg.pinv(both, hermitian=True)
+        course = np.round(course)[..., None, :]
+        level = (here - course * seen).sum(axis=-1, keepdims=True) / often
+        v = v - course - np.round(level)
     for _ in range(2):
-        value = value - _median(value, -1)
-        value = value - _median(value, -2)
-    return value
+        v = v - _median(v, -1)
+        v = v - _median(v, -2)
+    return v * tiny
 
 
 def _shared(own: np.ndarray, n: np.ndarray) -> np.ndarray:
@@ -124,13 +142,13 @@ def _shared(own: np.ndarray, n: np.ndarray) -> np.ndarray:
     return (x * np.where(known, own, 0) + prior * typical) / (x * known + prior)
 
 
-def _step(value: np.ndarray, weight: np.ndarray) -> np.ndarray:
+def _step(cells: np.ndarray, weight: np.ndarray) -> np.ndarray:
     """What every unit usually changes from one period to the next, for a weight of one. A single
     jump hardly counts, nor does one that is undone again. But where most changes are tiny, or none,
     and some are large, like those of a share of three rows that is mostly zero, these are usual."""
     with np.errstate(divide="ignore"):
         noise = 1 / weight[..., 1:] + 1 / weight[..., :-1]
-    d = np.abs(np.diff(_cells(value), axis=-1)) / np.sqrt(noise)
+    d = np.abs(np.diff(cells, axis=-1)) / np.sqrt(noise)
     middle, third = _median(d, -1), np.sort(np.nan_to_num(d), axis=-1)[..., -3:-2]
     d = np.minimum(d, np.where(middle > 0, np.maximum(4 * middle, third), np.inf))
     n = np.isfinite(d).sum(axis=-1, keepdims=True)
@@ -190,6 +208,7 @@ def _looks(value: np.ndarray, weight: np.ndarray, edge: int,
     ``value`` and ``weight`` have units and periods as their last two axes, and so have the
     results, with dates in the place of periods. ``typical`` is measured when it is not given.
     """
+    value = _cells(value)
     step = _step(value, weight)
     out, sizes = [], []
     for i, w in enumerate(_widths(value.shape[-1])):

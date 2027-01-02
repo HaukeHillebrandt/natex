@@ -34,7 +34,8 @@ RULES = ("a rule for a while, independent years", "a rule for a while, years tha
          "a rule for a while, outliers")
 TOGETHER = ("units, independent years", "units, years that carry on", "units, random walks",
             "units, three noisy years", "units, each with a jump at its own date")
-GAPS = ("units, seen every other year", "units, two in five years known")
+GAPS = ("units, seen every other year", "units, two in five years known",
+        "units, random walks, half of the years known")
 NAMED = ("a named group, independent years", "a named group, years that carry on",
          "a named group, random walks")
 MOONS = ("a feast, one row in two days", "a feast, rows that come in lots",
@@ -79,14 +80,14 @@ def for_a_while(case: str, rng: np.random.Generator) -> float:
 
 
 def together(case: str, rng: np.random.Generator) -> float:
-    """16 units over 20 years, or 40 with gaps, where years carry on, too. Is there a group of them
-    that leaves the others at some date?"""
+    """16 units over 20 years, or 40 with gaps, where years carry on, too, or the units wander. Is
+    there a group of them that leaves the others at some date?"""
     units, periods = 16, 40 if case in GAPS else 20
     y = rng.normal(size=(units, periods))
-    if case in (TOGETHER[1], *GAPS):
+    if case in (TOGETHER[1], *GAPS[:2]):
         for t in range(1, periods):
             y[:, t] = 0.8 * y[:, t - 1] + 0.6 * y[:, t]
-    elif case == TOGETHER[2]:
+    elif case in (TOGETHER[2], GAPS[2]):
         y = y.cumsum(axis=1)
     elif case == TOGETHER[3]:
         y[:, 10:13] *= 4
@@ -97,7 +98,8 @@ def together(case: str, rng: np.random.Generator) -> float:
     unit, period = np.indices(y.shape)
     known = np.ones(y.shape, dtype=bool)
     if case in GAPS:
-        known = (unit + period) % 2 == 0 if case == GAPS[0] else rng.random(y.shape) < 0.4
+        known = (unit + period) % 2 == 0 if case == GAPS[0] else (
+            rng.random(y.shape) < (0.4 if case == GAPS[1] else 0.5))
     return subset_break(period[known].astype(float), y[known], unit[known], rng).p_value
 
 

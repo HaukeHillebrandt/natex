@@ -43,7 +43,7 @@ from natex.sweep.columns import ColumnTable, Variable
 from natex.sweep.derived import raw
 from natex.sweep.did import COURSE, DID_BINS, INSIDE_DF, _gap_scanner
 from natex.sweep.season import Cycle, _clearest
-from natex.sweep.subset import _over, _precision, _step
+from natex.sweep.subset import _cells, _over, _precision, _step
 
 FEWEST_ROWS = 60
 FEWEST_PERIODS = 10
@@ -479,7 +479,7 @@ def _weights(count: np.ndarray, total: np.ndarray, squares: np.ndarray) -> np.nd
     moves more than others from one period to the next. A small county is restless. It never
     matters here which amount the unit has, so amounts can still be handed out at random."""
     some = _precision(count, total, squares)
-    step = _step(_over(total, count), some)
+    step = _step(_cells(_over(total, count)), some)
     known = np.isfinite(step) & (step > 0)
     if not known.any():
         return some

@@ -134,7 +134,7 @@ tables in the default suite.
 
 `run_test_calibration.py` does the same for single tests: experiments (`--assigned`) in six kinds of
 tables that are hard for a plain t-test, rules that are in force for a while in three kinds of
-panels, units that change together in seven (two of them with gaps), a named group in three, feasts
+panels, units that change together in eight (three of them with gaps), a named group in three, feasts
 whose date moves in three kinds of dated rows, parts of the rows below or above some value in four,
 amounts that units change in steps in five kinds of panels, dates from which an amount matters more
 in seven kinds of tables, and changes that end again in fourteen kinds of series. A few minutes for
