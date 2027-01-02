@@ -2,6 +2,7 @@
 
 import importlib
 import json
+import re
 from dataclasses import replace
 
 import numpy as np
@@ -253,6 +254,122 @@ def test_two_columns_that_change_at_one_date_are_no_break_along_each_other(bends
         assert out.findings and {f.test.running for f in out.findings} == {"date"}
 
 
+def _along(df, designs, seed=0):
+    """What natex tells along the two columns of ``df`` in which nothing happens."""
+    out = sweep(df, rng=np.random.default_rng(seed), replicas=199, designs=designs)
+    assert out.findings or "waves" in designs
+    return [f.headline for f in out.findings if f.test.design in ("rd", "within")]
+
+
+def test_the_rows_that_a_change_has_left_alone():
+    """Those before it, each group for itself, and after it those of all others. What it has
+    reached is a mixture: a change seldom moves every row by the same amount."""
+    from natex.sweep.runner import _left_alone
+
+    df = pd.DataFrame({
+        "year": np.tile(np.arange(2000.0, 2012), 4), "town": np.repeat(list("abcd"), 12),
+        "region": np.repeat(["north", "north", "south", "south"], 12),
+        "sales": np.random.default_rng(0).normal(size=48)})
+    df["law"] = np.where((df["town"] == "a") & (df["year"] >= 2005), "yes", "no")
+    table = build_table(df)
+    job = Job("its", "year", ("sales",), only=("jump",))
+    t = run_job(table, job, np.random.default_rng(0), replicas=19)[0]
+    t = replace(t, cutoff=2006.0, gap=(2005.0, 2006.0), cutoff_ci=(2006.0, 2007.0))
+
+    def rows(**kw):
+        return _left_alone(table, replace(t, **kw)).reshape(4, 12).tolist()
+
+    assert rows() == [[0] * 6 + [-1] * 6] * 4
+    assert rows(cutoff_ci=(2003.0, 2007.0)) == [[0] * 4 + [-1] * 8] * 4
+    assert rows(design="did", group="region = north") == [
+        [1] * 6 + [-1] * 6] * 2 + [[0] * 6 + [-1] + [2] * 5] * 2
+    assert rows(kind="spell", end=2009.0, cutoff_ci=(2006.0, 2006.0)) == [
+        [0] * 6 + [-1] * 3 + [0] * 3] * 4
+    assert rows(design="policy", group="law", unit="town", cutoff=np.nan) == [
+        [1] * 5 + [-1] * 7] + [[0] * 12] * 3
+    assert rows(design="feast", label="Easter") == [[-1] * 12] * 4
+
+
+def test_days_of_a_feast_make_no_break_along_what_they_change():
+    """Sales and mood are higher in every Ramadan. Before the last one lie nine others, so those
+    rows are a mixture, and there was a jump of the mood at 75 sales in most such tables."""
+    first = np.array(["2015-06-18", "2016-06-06", "2017-05-27", "2018-05-16", "2019-05-06",
+                      "2020-04-24", "2021-04-13", "2022-04-02", "2023-03-23", "2024-03-11"],
+                     dtype="datetime64[D]")
+    for seed in range(2):
+        rng = np.random.default_rng(seed)
+        day = np.sort(np.datetime64("2015-01-01") + rng.integers(0, 3650, 5000))
+        on = ((day[:, None] >= first) & (day[:, None] < first + 30)).any(axis=1)
+        df = pd.DataFrame({"date": day, "sales": (50 + 30 * on + rng.normal(0, 10, 5000)).round(1),
+                           "mood": (5 + 2 * on + rng.normal(0, 1, 5000)).round(2)})
+        assert not _along(df, ["rd", "its", "feast"], seed)
+
+
+@pytest.mark.parametrize("seed", [9, 15])
+def test_a_change_of_some_rows_makes_no_break_along_what_it_changes(seed):
+    """From one day on a part of the rows is higher in both columns, and no column says which. The
+    rows after that day are two clusters, and along one of them the other one jumps."""
+    rng = np.random.default_rng([41, seed])
+    n, (a, b) = int(rng.choice([300, 600, 1000, 2000, 3000])), rng.uniform(1, 4, 2)
+    q = rng.uniform(0.3, 0.7)
+    day = np.sort(rng.integers(0, 2200, n))
+    on = (day >= 1100) & (rng.random(n) < q)
+    df = pd.DataFrame({"date": pd.Timestamp("2015-01-01") + pd.to_timedelta(day, "D"),
+                       "sales": 50 + 10 * (a * on + rng.normal(0, 1, n)),
+                       "mood": 5 + b * on + rng.normal(0, 1, n)})
+    assert not _along(df, ["rd", "its"], seed)
+
+
+@pytest.mark.parametrize("seed", [0, 11])
+def test_a_group_with_another_level_makes_no_break_along_what_changes_for_it(seed):
+    """The North is higher in both columns all along, and rises further in the second year. Also the
+    first year is a mixture then, unless the two regions are looked at one by one."""
+    level = float(np.random.default_rng([56, seed]).uniform(1, 3))
+    rng = np.random.default_rng([18, seed])
+    n, (a, b) = max(600, int(rng.choice([300, 600, 1000, 2000, 3000]))), rng.uniform(1, 4, 2)
+    north, after = rng.random(n) < 0.4, rng.random(n) < 0.5
+    df = pd.DataFrame({
+        "year": np.where(after, 2020, 2015), "region": np.where(north, "North", "South"),
+        "sales": 50 + 10 * (a * (north & after) + level * north + rng.normal(0, 1, n)),
+        "mood": 5 + b * (north & after) + level * north + rng.normal(0, 1, n)})
+    assert not _along(df, ["rd", "waves"], seed)
+
+
+def test_a_limit_makes_no_break_along_the_outcome_that_it_moves():
+    """The outcome rises with the score and jumps at the limit. Among rows below the limit no score
+    is above it, so the score must bend along the outcome there: that is no sign of anything."""
+    for seed in range(8):
+        rng = np.random.default_rng([32, seed])
+        n, _ = int(rng.choice([300, 600, 1000, 2000, 3000])), rng.uniform(1, 4, 2)
+        z = rng.normal(0, 1, n)
+        gain, slope = rng.uniform(1, 3), rng.uniform(0.5, 3)
+        df = pd.DataFrame({"score": 50 + 10 * z,
+                           "result": 5 + slope * z + gain * (z >= 0.2) + rng.normal(0, 1, n)})
+        out = sweep(df, rng=np.random.default_rng(seed), replicas=199, designs=["rd"])
+        assert {f.test.running for f in out.findings} == {"score"}
+
+
+def test_the_size_of_a_break_is_told_without_the_other_change():
+    """A part of the size among all rows is the image of the other change: 1.3 to 1.5 was told where
+    the truth is 1, and the interval did not say so."""
+    rng = np.random.default_rng([21, 5])
+    day = np.sort(rng.integers(0, 2200, 2000))
+    since = day >= 1300
+    sales = np.round(48 + 12 * (2.0 * since + rng.normal(0, 1, 2000)), 1)
+    df = pd.DataFrame({
+        "date": pd.Timestamp("2016-09-01") + pd.to_timedelta(day, "D"), "sales": sales,
+        "mood": np.round(5 + (sales >= 60) + 2.0 * since + rng.normal(0, 1, 2000), 2)})
+    out = sweep(df, rng=np.random.default_rng(5), replicas=199, designs=["rd", "its"])
+    f = next(f for f in out.findings if f.test.running == "sales" and f.test.target == "mood")
+    assert f.test.cutoff == pytest.approx(60, abs=1.5)
+    assert "Both columns also change " in f.sentence and "2020" in f.sentence
+    size, low, high = re.search(
+        r"and a part of this may come from that\. Among the [\d,]+ rows that it did not reach, it "
+        r"is ([\d.]+) higher beyond that point \(95% interval ([\d.]+) to ([\d.]+)\)\.",
+        f.sentence).groups()
+    assert float(low) < 1 < float(high) and abs(float(size) - 1) < f.effect.estimate - 1
+
+
 def test_a_policy_panel_leads_with_the_outcome_not_with_the_policy_itself():
     rng = np.random.default_rng(3)
     rows = []
@@ -423,6 +540,8 @@ def test_results_do_not_depend_on_the_number_of_workers():
     a = sweep(df, rng=np.random.default_rng(1), replicas=99, workers=1)
     b = sweep(df, rng=np.random.default_rng(1), replicas=99, workers=2)
     pd.testing.assert_frame_equal(a.tests, b.tests)
+    assert [(f.headline, f.sentence) for f in a.findings] == [
+        (f.headline, f.sentence) for f in b.findings] != []
 
 
 def test_public_entry_point_and_plain_json(planted, tmp_path):

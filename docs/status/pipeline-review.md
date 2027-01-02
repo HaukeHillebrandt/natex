@@ -257,6 +257,16 @@ natex drops such images. It dropped clear breaks with them. In a made-up firm sa
 jump, in 39 of 59 such tables. Now a break stays if the rows on one side of the other change have it
 as well. That brought all 39 back, and of 349 true images three stayed.
 
+Those 349 were images of changes that move all rows alike, and few changes do. A reviewer tried
+others: sales and mood that are higher in every Ramadan, a change that only some of the rows feel,
+or each by another amount, a region that had been higher in both columns all along, and an outcome
+that also rises with the score. There 119 of 331 images stayed, and some of them were moderate. Now
+only rows that the other change has not reached are asked, each group for itself, and where nobody
+can tell which these are the image is dropped as before. Two of 327 stay, and the 39 jumps are still
+told. Their size was too large where the other change was large, since among all rows a part of it
+is the image. Next to a rise of both columns by 2 SD, 1.3 was told for a jump of 1 at 60 sales. The
+paragraph now also gives the size among the rows that the other change left alone.
+
 One wrong number was enough to hide what several units do, or to make it up. In 30 made-up panels
 four of 16 places rise by 6 SD, and one income of a random place and year is ten times too large.
 natex named the four in 12 of them. In eight it added places that had not moved, in three it told of

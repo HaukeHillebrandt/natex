@@ -1684,6 +1684,34 @@ def _by_itself(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generato
     return f
 
 
+def _size_words(v: Variable, r: Variable, fit: LocalFit) -> str:
+    """What happens at a cutoff among some of the rows, as part of a sentence."""
+    if fit.kind == "kink":
+        return f"the slope changes by {_slope(v, r, fit.estimate, fit.bandwidth)}"
+    size, interval = _change(v, Effect(fit.estimate, fit.se, fit.ci, fit.left, fit.right))
+    return f"it is {size} beyond that point (95% interval {interval})"
+
+
+def left_alone_words(table: ColumnTable, t: Test, rows: np.ndarray, others: Sequence[Test],
+                     rng: np.random.Generator) -> str:
+    """Other breaks change both columns of this one as well, and a part of its size among all rows
+    may be their image. How large is it among the ``rows`` that they left alone?"""
+    r, v = table[t.running], table[t.target]
+    use = rows if t.group is None else rows & (table[t.group].values == 1)
+    fit = measure(np.where(use, r.values, np.nan), v.values, t.cutoff, t.kind, rng,
+                  unit=table.dependent(r.key, v.key))
+    if not np.isfinite(fit.estimate):
+        return ""
+    when = list(dict.fromkeys(
+        f"where {called(table[o.group])} begins" if o.design == "policy" else
+        _where(table[o.running], o) + (f" for {called(table[o.group])}" if o.group else "")
+        for o in others))
+    n = int((use & np.isfinite(r.values) & np.isfinite(v.values)).sum())
+    return (f" Both columns also change {' and '.join(when)}, and a part of this may come from "
+            f"that. Among the {n:,} {table.rows_are} that it did not reach, "
+            f"{_size_words(v, r, fit)}.")
+
+
 def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[Check, LocalFit]:
     """Is a break in one group its own? At the same cutoff all other rows must not move the same
     way, or less than half as much, and the two must differ clearly. Nearly all rows are no group,
@@ -1698,11 +1726,7 @@ def only_there(table: ColumnTable, t: Test, rng: np.random.Generator) -> tuple[C
     clear = apart > np.hypot(np.ptp(own.ci) / 2, np.ptp(rest.ci) / 2)
     everybody = (inside == 1).sum() >= NEARLY_ALL * np.isfinite(inside).sum() and (
         way * np.array(rest.ci) > 0).all()
-    if t.kind == "jump":
-        size, interval = _change(v, Effect(rest.estimate, rest.se, rest.ci, rest.left, rest.right))
-        told = f"it is {size} beyond that point (95% interval {interval})"
-    else:
-        told = f"the slope changes by {_slope(v, r, rest.estimate, rest.bandwidth)}"
+    told = _size_words(v, r, rest)
     return _verdict(
         "only there", apart,
         clear and not everybody and way * rest.estimate < abs(own.estimate) / 2,

@@ -838,18 +838,25 @@ discoveries they would make the other designs less careful.
    it has that is this average minus the effect.
 3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves the
    others, all others leave it. Such mirror images are dropped, and a note names them. An image
-   takes its rows from both sides of what it shows, so a break stays if the rows of one side have it
-   as well: satisfaction jumps at 50 sales, also within the years before both rose. If one town of
-   four is up by 40, the average of the four is up by ten. That is told of the one town if nothing
-   is left of it among the other three. Where more of the mothers work, more of those who work are
-   mothers: of two yes/no columns that change together the one whose own share stays what it was is
-   the group. Counties with low wages are also poor and in the South: if a group moved, or all rows,
-   or if two amounts go together, the change is told as what explains it better when both are
-   measured at once, and the other one is named beside it. Each is told only if it has something of
-   its own to say: next to the other one a third of its change has to be left, in the same
-   direction, and half of it for a set of units that the search put together because they changed
-   most. If a wage floor lifts all low wages, poor states lose jobs because of the wage, and the
-   counties that lost most are those with most of what matters, with some luck added.
+   takes its rows from both sides of what it shows, so a break stays if the rows that the other
+   change left alone have it as well: satisfaction jumps at 50 sales, also within the years before
+   both rose. Left alone are the rows before the change, each group for itself, and those of all
+   other groups after it. The rows that it reached are not asked, since a change seldom moves all of
+   them by the same amount: they are a mixture then, and its image is in there, too. So a break that
+   begins on the very day of the other change is lost. Nobody can tell where a feast comes back
+   every year, or where the rows would be chosen by the values of the very column that is asked for
+   a break, and the image is dropped. The size among all rows can contain a part of the image, so
+   the paragraph also gives the size among the rows that were left alone. If one town of four is up
+   by 40, the average of the four is up by ten. That is told of the one town if nothing is left of
+   it among the other three. Where more of the mothers work, more of those who work are mothers: of
+   two yes/no columns that change together the one whose own share stays what it was is the group.
+   Counties with low wages are also poor and in the South: if a group moved, or all rows, or if two
+   amounts go together, the change is told as what explains it better when both are measured at
+   once, and the other one is named beside it. Each is told only if it has something of its own to
+   say: next to the other one a third of its change has to be left, in the same direction, and half
+   of it for a set of units that the search put together because they changed most. If a wage floor
+   lifts all low wages, poor states lose jobs because of the wage, and the counties that lost most
+   are those with most of what matters, with some luck added.
 4. **Lead with the outcome.** If a yes/no column flips at the cutoff for at least 40% of the
    rows, the finding is what else changed there; the flip is its reason.
 5. **Check and grade.**

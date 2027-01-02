@@ -152,6 +152,7 @@ from natex.sweep.findings import (
     in_step,
     kept_alike,
     known_rule,
+    left_alone_words,
     looked_up,
     name_of,
     one_sided,
@@ -230,6 +231,7 @@ class Event:
     given: str = ""  # what happened there, for a cutoff that somebody named in advance
     calendars: list[str] = field(default_factory=list)  # other date columns that show it as well
     hides: list[Event] = field(default_factory=list)  # what is this one, seen from another side
+    beside: tuple[np.ndarray, list[Test]] | None = None  # rows that these other breaks left alone
 
 
 @dataclass
@@ -837,38 +839,42 @@ def _gone_without(table: ColumnTable, m: Test, o: Test, rng) -> bool:
     return not _still(rest, m, rng).p_value <= 0.05
 
 
-def _sides(table: ColumnTable, o: Test) -> np.ndarray:
-    """Where the rows stand to a break: 0 before it, 1 after it, 2 after it among those that it is
-    not about. -1 where nobody can tell, also so near to it that they may be on either side."""
+def _left_alone(table: ColumnTable, o: Test) -> np.ndarray:
+    """The rows that a break has not reached: 0 before it, 1 the same among those that it is about,
+    2 after it among all others. -1 for the rest: a change seldom moves every row by the same
+    amount, so they are a mixture. And where nobody can tell: so near to it that they may be on
+    either side, or where a feast comes back every year."""
     out = np.full(table.n, -1)
     if o.design == "policy":  # every unit has a date of its own
-        on = table[o.group].values
-        out[np.isfinite(on)] = on[np.isfinite(on)]
+        on, who = table[o.group].values, table.units[o.unit]
+        out[on == 0] = np.isin(who, who[(on == 1) & (who >= 0)])[on == 0]
         return out
-    if o.running not in table or not np.isfinite(o.cutoff):
+    if o.design == "feast" or o.running not in table or not np.isfinite(o.cutoff):
         return out
     x = table[o.running].values
-    known, after = np.isfinite(x), x >= o.cutoff
     first, last = min(o.cutoff, o.cutoff_ci[0], o.gap[0]), max(o.cutoff, o.cutoff_ci[1], o.gap[1])
-    near = (x > first) & (x < last)
+    before, after = (x <= first) & (x < o.cutoff), x >= last
     if o.kind == SPELL:  # its end is as uncertain as its beginning
-        after &= x < o.end
-        near |= (x > o.end - (o.cutoff - first)) & (x < o.end + (last - o.cutoff))
-    out[known] = after[known]
-    out[near] = -1
+        before |= x >= o.end + (last - o.cutoff)
+        after &= (x <= o.end - (o.cutoff - first)) & (x < o.end)
+    out[before] = 0
     if o.group is not None:
         g = table[o.group].values
-        out[(out == 1) & (g == 0)] = 2
-        out[(out == 1) & (g != 1)] = -1
+        out[before & (g == 1)] = 1
+        out[after & (g == 0)] = 2
     return out
 
 
-def _seen_apart(table: ColumnTable, t: Test, others: list[Test], rng) -> bool:
-    """Is a break there as well among rows that stand on one side of all the others? These rows
-    know nothing of the others, so it is no image of them. Where the others bend a series, its
-    straight course on that side is taken out first."""
+def _seen_apart(table: ColumnTable, t: Test, others: list[Test], rng) -> np.ndarray | None:
+    """The rows that show a break although none of the others has reached them, so that it is no
+    image of these; None if there are none. Where the others bend a series, its straight course is
+    taken out first. Rows that were chosen by the very values that are asked for a break have one
+    at the edge of that choice, so then nobody can tell."""
+    if table[t.target].source in {
+            table[k].source for o in others for k in (o.running, o.group) if k in table}:
+        return None
     x, y = table[t.running].values, table[t.target].values
-    sides = np.array([_sides(table, o) for o in others])
+    sides = np.array([_left_alone(table, o) for o in others])
     use = (sides >= 0).all(axis=0) & np.isfinite(x) & np.isfinite(y)
     part = np.unique(sides, axis=1, return_inverse=True)[1].ravel()
     mine = use if t.group is None else use & (table[t.group].values == 1)
@@ -890,8 +896,8 @@ def _seen_apart(table: ColumnTable, t: Test, others: list[Test], rng) -> bool:
         v, now = apart[t.target].values, here & mine
         if again.p_value * len(found) <= 0.01 and way * local_fit(
                 x[now], v[now], t.cutoff, t.kind).estimate > 0:
-            return True
-    return False
+            return here
+    return None
 
 
 def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list[Event], int]:
@@ -903,8 +909,9 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
     Nothing moves time, so breaks along time are never mirrors. The mirror of a break
     in one group is found among all rows too, and is gone without that group.
 
-    An image takes rows from both sides of what it shows. So a break stays if the rows on one
-    side have it too: a bonus from 50 sales on, in a firm where sales and pay went up one day.
+    An image takes rows from both sides of what it shows. So a break stays if the rows that the
+    other one left alone have it too: a bonus from 50 sales on, in a firm where sales and pay went
+    up one day, and had one before.
 
     A group is no group to compare in if another event changed who is in it.
     """
@@ -952,9 +959,10 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
         if e.lead.design == "within" and any(changed_by(e, o) for o in events):
             continue
         if e.lead.design in ALONG and e.lead.label is None and (
-                images := [o.lead for o in events if mirrors(e, o)]) and not _seen_apart(
-                table, e.lead, images, rng):
-            continue
+                images := [o.lead for o in events if mirrors(e, o)]):
+            if (rows := _seen_apart(table, e.lead, images, rng)) is None:
+                continue
+            e.beside = rows, images
         keep.append(e)
     return keep, len(events) - len(keep)
 
@@ -2387,6 +2395,9 @@ def _examine_events(
         if not mine:
             continue
         lead = mine[0]
+        again = next(g for (owner, _), g in zip(picks, turns) if owner is e).spawn(2)
+        if e.beside is not None:
+            lead.sentence += left_alone_words(table, lead.test, *e.beside, again[0])
         if e.rule and lead.test.kind == SPELL:
             lead.sentence += f" {while_words(table, e.lead, e.rule)}"
         elif e.rule:
@@ -2398,10 +2409,9 @@ def _examine_events(
             lead.sentence += (f" That is where {axis} changes its sign."
                               if lead.test.label == "zero" else f" That is one half of {axis}.")
         if e.given and lead.test.label not in NATURAL:
-            g = next(g for (owner, _), g in zip(picks, own) if owner is e)
             title, end = "", _named_off(table, lead.test, e.given, tests)
             if not end:
-                title, end = _named_place(table, lead.test, e.given, g.spawn(1)[0], (
+                title, end = _named_place(table, lead.test, e.given, again[1], (
                     "It is also the point" if e.rule and lead.test.kind != SPELL else
                     point_named(lead.test, e.given, tests)))
             lead.headline, lead.sentence = lead.headline + title, lead.sentence + end
