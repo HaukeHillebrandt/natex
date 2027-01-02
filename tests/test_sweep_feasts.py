@@ -8,7 +8,7 @@ import pytest
 
 from natex.sweep.columns import build_table
 from natex.sweep.designs import plan, run_job
-from natex.sweep.feasts import FEASTS, around, calendars, course, days_of, starts
+from natex.sweep.feasts import FEASTS, _p_value, around, calendars, course, days_of, starts
 from natex.sweep.runner import sweep
 
 NEW_YEAR = """1990-01-27 1991-02-15 1992-02-04 1993-01-23 1994-02-10 1995-01-31 1996-02-19
@@ -260,6 +260,14 @@ def test_what_is_the_same_on_almost_every_day_can_be_answered():
         m = around(day, cal, values=np.ones(day.size))
         assert np.isnan(m.p_value)
         assert m.reason == "the same on every day: nothing says what is usual"
+
+
+def test_a_statistic_that_could_not_be_computed_gives_no_p_value():
+    """A failed computation is no answer, and above all no small p-value."""
+    rng, nan = np.random.default_rng(0), np.full(199, np.nan)
+    for moved in (np.r_[np.zeros(150), np.ones(49)], rng.normal(size=199), np.zeros(199), nan):
+        assert np.isnan(_p_value(np.r_[np.nan, moved]))
+    assert np.isnan(_p_value(np.r_[2.0, nan]))
 
 
 def test_rare_days_that_miss_or_meet_a_feast_by_chance_are_no_effect():

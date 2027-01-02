@@ -262,8 +262,10 @@ def _p_value(z: np.ndarray) -> float:
     a few days of the year is open on nearly all of theirs: there is no such scale then, and what
     counts is how many of them show as much."""
     null = z[1:][np.isfinite(z[1:])] ** 2
-    most = max(null.max(initial=0.0), z[0] ** 2)
-    if not null.size or not most > 0:  # no answer, or the same on every day
+    if not np.isfinite(z[0]) or not null.size:
+        return float("nan")
+    most = max(null.max(), z[0] ** 2)
+    if not most > 0:  # the same on every day
         return float("nan")
     null[null < 1e-18 * most] = 0.0  # rounding
     usual = np.median(null) / CHI2_MEDIAN
