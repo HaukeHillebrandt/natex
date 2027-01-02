@@ -7,22 +7,43 @@ install stays green. The figures test additionally skips without matplotlib.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import shutil
 import sys
+from importlib import resources
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from natex.data.spec import Dataset, DatasetSpec
+from natex.discover import discover
+from natex.intake.profiler import profile
 from natex.report.bundle import ResultsBundle
-from natex.report.paper import BANNER, _fmt, _paper_context, render_paper
-from report_helpers import make_did_bundle, make_rdd_bundle, make_scan_payload_bundle
+from natex.report.paper import (
+    BANNER,
+    _effect_rows,
+    _fmt,
+    _full,
+    _paper_context,
+    _subset,
+    render_paper,
+)
+from natex.report.research_brief import research_brief
+from report_helpers import (
+    make_did_bundle,
+    make_other_winner_bundle,
+    make_rdd_bundle,
+    make_scan_payload_bundle,
+)
 
 CONTEXT_KEYS = {
     "banner", "title", "version", "seed", "created", "data", "intake",
     "designs", "method_cards", "discovery_rows", "best", "validation",
-    "effects_rows", "coverage", "figures", "references", "corrections_note",
+    "effects_rows", "coverage", "figures", "references", "corrections_note", "outcome_note",
+    "verdict", "p_note",
 }
 
 
@@ -41,7 +62,29 @@ def did(tmp_path_factory):
 # ---------------------------------------------------------------------------
 
 
+def test_the_paper_says_what_the_scans_read_of_the_outcome():
+    """'Discovery never reads the outcome column' was printed above a table with the scan of
+    that very column as a treatment."""
+    from natex.report.paper import _outcome_note
+
+    def config(treatment, outcome, forcing):
+        return {"candidate": {"treatment": treatment, "outcome": outcome, "forcing": forcing}}
+
+    best = config("aid", "pay", ["score"])
+    alone = _outcome_note(best, [best, config("aid", "pay", ["age"])])
+    assert "never its outcome" in alone and "itself scanned" not in alone
+    also = _outcome_note(best, [best, config("pay", "aid", ["age"]), config("x", "y", ["pay"])])
+    assert "In 2 other configurations of the same run pay was itself scanned" in also
+    assert "itself scanned" not in _outcome_note(None, [])
+    # Without a declared outcome the search may have read it, and both drafts called it blind.
+    for draft in ("paper.md.j2", "paper.tex.j2"):
+        text = (resources.files("natex.report") / "templates" / draft).read_text(encoding="utf-8")
+        assert "outcome-blind" not in text
+        assert "An outcome that nobody declared is searched like any other column." in text
+
+
 def test_fmt_helper():
+    assert _fmt(2012.0) == "2012" and _fmt(12345.6) == "12,346"
     assert _fmt(None) == "—"
     assert _fmt(float("nan")) == "—"
     assert _fmt(float("inf")) == "—"
@@ -50,9 +93,59 @@ def test_fmt_helper():
     assert _fmt(True) == "yes" and _fmt(False) == "no"
 
 
+def test_places_dates_and_codes_are_written_in_full():
+    """The dates of April 2026 became "2.03e+03" once, then "2026"; 59.98 became 60 and the
+    county 02139 a number."""
+    assert _full(2005.66301369863) == "2005.66"  # was 2006, a year too late
+    assert [_full(x) for x in (41313.25, 41313, 2012.0, 59.98, 2.345, 0.7583412)] == [
+        "41,313.25", "41,313", "2012", "59.98", "2.345", "0.758"]
+    assert _full(2026.291667, clock=True) == "Apr 2026" and _full(2026.0, clock=True) == "2026"
+    assert _full(None) == _full(float("nan")) == "—"
+    groups = {"county": ["02139", "5112"], "fips": [41313, 6037.0], "share": [0.25]}
+    assert _subset({"subset_values": groups}) == (
+        "county in {02139, 5112}; fips in {41313, 6037}; share in {0.25}")
+    assert _subset({}) == "all units"
+
+
 # ---------------------------------------------------------------------------
 # 1. context builder on the rdd bundle (NO jinja2 needed)
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("form", ["md", "latex"])
+def test_the_paper_is_about_the_configuration_that_won(form, tmp_path, monkeypatch):
+    """The run began with lottery and age. It found that the grant raises savings, and the
+    title said "lottery -> age"."""
+    pytest.importorskip("jinja2")
+    monkeypatch.setattr("natex.report.paper.shutil.which", lambda _cmd: None)
+    bundle, report, _ = make_other_winner_bundle(tmp_path)
+    ctx = _paper_context(bundle, form)
+    assert ctx["title"].endswith(": grant -> savings")
+    assert (ctx["data"]["treatment"], ctx["data"]["forcing"]) == ("grant", "income")
+    assert ctx["verdict"] == {"status": "credible", "reason": report.reason}
+    assert ctx["best"]["center"] == "income = 41,313.25"
+    rows = [(r["outcome"], r["estimator"]) for r in ctx["effects_rows"]]
+    assert rows[0] == ("savings", "jump at the cutoff") and ("age", "2sls") in rows
+    assert float(ctx["effects_rows"][0]["tau"]) == pytest.approx(-4, abs=1)
+    res = render_paper(bundle, form)
+    text = (res.markdown or res.tex).read_text(encoding="utf-8")
+    assert "credible" in text and "grant drops at income = 41,313" in text
+    assert "lottery -> age" not in text and "−" not in (res.tex and text or "")
+
+
+def test_the_paper_of_a_run_that_found_nothing_says_so(tmp_path):
+    """It said that no outcome column was available, and reported the closest place as best."""
+    pytest.importorskip("jinja2")
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"coin": rng.integers(0, 2, 200), "age": rng.normal(size=200),
+                       "y": rng.normal(size=200)})
+    ds = Dataset(df, DatasetSpec(treatment="coin", outcome="y", forcing=["age"], covariates=[]))
+    report = discover(ds, rng=rng, budget={"k": 25, "q": 9})
+    bundle = ResultsBundle.from_discover(report, tmp_path, dataset=ds, seed=0)
+    text = render_paper(bundle, "md").markdown.read_text(encoding="utf-8")
+    assert "**null**: no treatment switches at a value of a running variable" in text
+    assert "No outcome column was available" not in text
+    assert "No design was found, so no effect was estimated" in text
 
 
 def test_context_rdd(rdd):
@@ -70,8 +163,8 @@ def test_context_rdd(rdd):
     for key in ("n_total", "n_scanned", "n_skipped_budget", "n_failed", "n_invalid"):
         assert cov[key] == searched[key]
     assert isinstance(cov["not_searched"], list)
-    dump = json.dumps(ctx)
-    assert "nan" not in dump.lower()  # no raw NaN, no 'nan' in any string
+    dump = json.dumps(ctx).replace("\\n", " ")  # a line of the card may begin with "and"
+    assert re.search(r"\bnan\b", dump, re.IGNORECASE) is None  # no raw NaN, none in any string
     assert "None" not in dump  # null is fine; the string "None" never renders
 
 
@@ -238,6 +331,83 @@ def test_render_md_plain_scan_bundle(tmp_path):
     assert re.search(r"\bnan\b|\bNone\b", text) is None
 
 
+def test_a_date_of_birth_is_written_as_a_date(tmp_path):
+    """Dates are counted in years, so a rule from 31 August 2005 on was "birth_date = 2006" in
+    the draft, and the brief asked for laws near 2006."""
+    pytest.importorskip("jinja2")
+    rng = np.random.default_rng(0)
+    days = rng.permutation(np.arange(600) % 365)
+    born = pd.Timestamp("2005-03-01") + pd.to_timedelta(days, unit="D")
+    later = (born >= "2005-08-31").astype(int)
+    df = pd.DataFrame({"starts_later": later, "birth_date": born.strftime("%Y-%m-%d"),
+                       "score": 2 * later + rng.normal(size=600)})
+    df.to_csv(tmp_path / "born.csv", index=False)
+    ds = Dataset.from_csv(tmp_path / "born.csv", treatment="starts_later", outcome="score",
+                          forcing=["birth_date"])
+    report = discover(ds, rng=np.random.default_rng(0), profile=profile(df))
+    bundle = ResultsBundle.from_discover(report, tmp_path / "b", dataset=ds, seed=0)
+    draft = render_paper(bundle, "md").markdown.read_text(encoding="utf-8")
+    brief = research_brief(bundle, tmp_path / "brief.md").read_text(encoding="utf-8")
+    assert "Cutoff center (raw forcing coordinates): birth_date = 31 Aug 2005" in draft
+    assert "a threshold near birth_date = 31 Aug 2005" in brief
+    assert "birth_date = 2" not in draft + brief
+
+
+@pytest.mark.parametrize("fmt", ["md", "latex"])
+def test_a_tiny_p_value_is_not_called_a_rank(fmt, tmp_path):
+    """The best of 200 ranks is 0.005, yet the draft called p = 3e-59 a "+1-rank Monte Carlo
+    estimate". The paper's own scan does count ranks."""
+    pytest.importorskip("jinja2")
+    texts = []
+    for name, make in (("search", make_other_winner_bundle), ("scan", make_scan_payload_bundle)):
+        (tmp_path / name).mkdir()
+        render_paper(make(tmp_path / name)[0], fmt)
+        (path,) = (tmp_path / name).rglob("paper.md" if fmt == "md" else "paper.tex")
+        texts.append(" ".join(path.read_text(encoding="utf-8").split()))
+    search, scan = (text[text.index("Discovery scan"):] for text in texts)
+    assert re.search(r"3\.16e-59, 6\.\d+e-58 after correction for everything that was searched",
+                     search)
+    assert "an exponential tail" in search and "rows in random order" in search
+    assert "+1-rank" not in search and "+1-rank Monte Carlo p = 0.02" in scan
+
+
+@pytest.mark.parametrize("fmt", ["md", "latex"])
+def test_the_draft_of_a_group_search_tells_its_own_tests(fmt, tmp_path):
+    """It told those of a cutoff: replicas of a "fitted null", and "placebo jumps" before the
+    date. A policy is moved to other dates, and the last periods are compared with earlier ones."""
+    pytest.importorskip("jinja2")
+    texts = []
+    for design in ("did", "rdd"):
+        (tmp_path / design).mkdir()
+        render_paper(make_scan_payload_bundle(tmp_path / design, design=design)[0], fmt)
+        (path,) = (tmp_path / design).rglob("paper.md" if fmt == "md" else "paper.tex")
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        texts.append(text[text.index("Discovery scan"):text.index("These checks replace")
+                          if design == "did" else None])
+    did, rdd = texts
+    assert "estimates against tables drawn without a policy" in did and "fitted-null" not in did
+    assert "the last periods before" in did and "jumps before" not in did
+    assert "estimates against fitted-null replicas" in rdd
+
+
+def test_a_missing_slope_is_explained_and_the_plain_ratio_takes_its_place(tmp_path):
+    """The paper's scan on whole years: only 14 on one side, so there is no 2SLS estimate.
+    The draft called that "weak IV (first-stage t = —)" and showed no effect at all."""
+    bundle, payload = make_scan_payload_bundle(tmp_path)
+    effects = payload["effects"]
+    empty = {"tau": None, "se": None, "ci": [None, None], "first_stage_t": None,
+             "weak_instrument": True, "reason": "one side has a single value"}
+    (cfg,) = bundle.results["configs"]
+    cfg["summary"]["effects"] = {"2sls": empty, "wald": effects["wald"]}
+    slopes, wald = _paper_context(bundle, "md")["effects_rows"]
+    assert (slopes["estimator"], slopes["tau"], slopes["flags"]) == (
+        "2sls", "—", "one side has a single value")
+    assert (wald["estimator"], wald["tau"], wald["flags"]) == (
+        "wald", "2.1", "ignores the trends on both sides")
+    cfg["summary"]["effects"] = effects
+    assert [r["estimator"] for r in _paper_context(bundle, "md")["effects_rows"]] == ["2sls"]
+
+
 # ---------------------------------------------------------------------------
 # 6. did bundle renders; bad format raises ValueError naming the value
 # ---------------------------------------------------------------------------
@@ -249,8 +419,28 @@ def test_render_did(did):
     res = render_paper(bundle, "md")
     text = res.markdown.read_text(encoding="utf-8")
     assert "SuDDDS" in text  # the did method card was pulled in
-    assert "Treated subset" in text
+    assert "Group whose treatment changed" in text
     assert "T0" in text
+
+
+def test_drafts_of_older_did_files_do_not_guess(tmp_path):
+    """Up to 0.3.0 the search could return the states that never adopted (effect -3 instead of
+    3), and a check without any p-value was saved as failed. The file does not say which."""
+    pytest.importorskip("jinja2")
+    bundle, payload = make_scan_payload_bundle(tmp_path, design="did")
+    old = copy.deepcopy(payload)
+    old["did"]["validation"].update(anticipation_p_holm=[None, None], anticipation_passed=False)
+    old["did"]["discoveries"][0]["subset_values"] = {"law": ["never"]}
+    (tmp_path / "results.json").write_text(json.dumps(old), encoding="utf-8")
+    bundle = ResultsBundle.load(tmp_path)
+    for path in (render_paper(bundle, "md").markdown, research_brief(bundle, tmp_path)):
+        text = path.read_text(encoding="utf-8")
+        assert "Group whose treatment changed" not in text
+        assert (
+            "Group found, or the side that did not change (old results file): law in {never}"
+            in text
+        )
+        assert "could not be computed" in text and "failed" not in text.split("## Robustness")[-1]
 
 
 def test_render_bad_format(did):
@@ -308,6 +498,12 @@ def test_texesc_escapes_every_special():
 # ---------------------------------------------------------------------------
 # 9. _md_to_tex: bounded method-card converter (lossy by design)
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("n, name", [(1, "the one place that counts"), (3, "average of 3 places")])
+def test_the_average_over_places_says_how_many_count(n, name):
+    average = {"tau": 1.0, "se": 0.5, "ci": [0.0, 2.0], "n_places": n}
+    assert _effect_rows("rdd", {"average": average})[0]["estimator"] == name
 
 
 def test_md_to_tex_bounded_converter():

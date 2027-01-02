@@ -241,7 +241,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--windows", type=float, nargs="+", default=[3.0])
     parser.add_argument("--restarts", type=int, default=8)
     parser.add_argument("--bins", type=int, default=None,
-                        help="panel bins (default: max(V, complexity V) so values stay categorical)")
+                        help="panel bins (default: max(V, complexity V) so values stay "
+                             "categorical)")
     parser.add_argument("--exhaustive-max-values", type=int, default=0,
                         help="0 (default) forces the heuristic priority branches "
                              "(thesis-faithful); >= V benchmarks the repaired exact branch")

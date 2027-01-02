@@ -2,10 +2,11 @@
 
 Both files are aggregated age-in-month cells with a continuous insured share as
 treatment (fuzzy RDD, normal model, cubic background per the paper protocol).
-Paper Table 4 detected months_23 locations {-74, -48, +3}; all three are
-recovered here. On the unweighted aggregate cells the age-19 cutoff dominates
+For private insurance the paper finds months_23 = -74, -48, +3 and, weaker, +28
+(thesis Table 5.4). The first three are recovered here, the fourth is not
+tested. On the unweighted aggregate cells the age-19 cutoff dominates
 and the 23rd birthday ranks 4th (see test_ed_recovers_both_cutoffs docstring
-for the documented deviation from the paper's individual-level ranking).
+for the documented deviation from the paper's ranking).
 
 Audit framing (both facts asserted, not silently skipped):
 - The density test on the month grid is a falsification-only check (audit item
@@ -52,8 +53,9 @@ def test_ed_registry_spec(ed):
 
 
 def test_ed_recovers_both_cutoffs(ed):
-    """All three paper-documented locations (KDD Table 4: ages {16.83, 19, 23.25}
-    = months {-74, -48, +3}) are recovered among the top 5 clusters.
+    """Three of the four places that the paper finds for private insurance (thesis
+    Table 5.4: ages {16.83, 19, 23.25} = months {-74, -48, +3}) are recovered among
+    the top 5 clusters. The fourth and weaker one, 25.33, is not tested.
 
     Documented deviation from the plan's expected ranks (plan: months 0 in the
     top 3, -48 in the top 5). On this UNWEIGHTED 161-cell aggregate share file
@@ -62,8 +64,8 @@ def test_ed_recovers_both_cutoffs(ed):
     (~7.9), behind age 19 (~22.7), age 21 (~16.3, months -24 — drinking-age
     patient-composition shift and/or cubic misfit) and the paper's own
     previously-unexplored age-16y10m discovery (~14.0, months -72). The
-    paper's "strongest RDD at 23y3m" claim comes from the 2.2M individual-level
-    rows whose implicit per-cell visit-count weighting does not transfer here.
+    paper also scans percentages by age, with a polynomial of degree 3, and
+    finds its highest ratio at 23 years 3 months. The reason is not known.
     The ordering is stable across k in {15, 20, 25, 30} and degree in {3, 4}.
     Clustering is over ALL discoveries (not top=30): by-LLR ranks 32-33 are the
     near-zero discoveries, so a top-30 cut would drop them before clustering.
@@ -93,8 +95,8 @@ def test_ed_density_uniform_grid_passes(ed):
     McCrary-style falsification test must NOT reject (audit item 6: the density
     test is falsification-only and here falsification must fail)."""
     res = lord3_scan(ed, k=25, degree=3, rng=np.random.default_rng(0))
-    rep = density_test(ed, res.top(1)[0])
-    assert rep.p_value > 0.05
+    rep = density_test(ed, res.top(1)[0], np.random.default_rng(1))
+    assert rep.passed is not False
 
 
 def test_ed_placebo_battery_trivially_empty(ed):

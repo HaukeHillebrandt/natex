@@ -5,7 +5,7 @@ import pytest
 from scipy import stats
 
 from natex.kink import difference_in_kinks, regression_kink
-from natex.kink.estimate import _fieller, _kernel_weights
+from natex.kink.estimate import _kernel_weights, fieller
 
 
 def _grid(n_side: int = 30) -> np.ndarray:
@@ -701,18 +701,18 @@ def test_clustered_fuzzy_fieller_uses_the_same_t_critical_value():
 def test_fieller_handles_exact_zero_numerator_and_denominator_limits():
     critical = stats.norm.ppf(0.975)
 
-    strong_zero_numerator = _fieller(0.0, 2.0, 0.0, 0.1, 0.0, critical)
-    denominator_zero_numerator_excludes_zero = _fieller(
+    strong_zero_numerator = fieller(0.0, 2.0, 0.0, 0.1, 0.0, critical)
+    denominator_zero_numerator_excludes_zero = fieller(
         1.0, 0.0, 0.1, 0.0, 0.0, critical
     )
-    denominator_zero_numerator_includes_zero = _fieller(
+    denominator_zero_numerator_includes_zero = fieller(
         0.1, 0.0, 0.1, 0.0, 0.0, critical
     )
-    both_exactly_zero = _fieller(0.0, 0.0, 0.0, 0.0, 0.0, critical)
-    tiny_strong_zero_numerator = _fieller(
+    both_exactly_zero = fieller(0.0, 0.0, 0.0, 0.0, 0.0, critical)
+    tiny_strong_zero_numerator = fieller(
         0.0, 2e-200, 0.0, 0.0, 0.0, critical
     )
-    tiny_nonzero_numerator_zero_denominator = _fieller(
+    tiny_nonzero_numerator_zero_denominator = fieller(
         1e-200, 0.0, 0.0, 0.0, 0.0, critical
     )
 
@@ -1337,3 +1337,14 @@ def test_fuzzy_hc3_flows_through_first_stage_and_combined_fit():
     assert est.tau == pytest.approx(plain.tau, rel=1e-12)
     assert np.isfinite(est.se) and est.se > plain.se
     assert est.fieller_kind is not None
+
+
+def test_small_windows_use_the_t_distribution():
+    """Rows minus coefficients, as in any regression: 26 of them do not give 1.96."""
+    rng = np.random.default_rng(0)
+    x = rng.uniform(-1, 1, 30)
+    est = regression_kink(x + rng.normal(size=30), x, policy_kink=1.0, bandwidth=1.0)
+    assert est.extras["critical_df"] == est.n_used - 4
+    critical = stats.t.isf(0.025, est.n_used - 4)
+    assert est.extras["critical_value"] == pytest.approx(critical)
+    assert est.ci[1] - est.ci[0] == pytest.approx(2 * critical * est.se)

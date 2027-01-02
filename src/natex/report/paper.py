@@ -9,7 +9,8 @@ importing this module works on a core-only install; calling
 The context builder :func:`_paper_context` is a pure dict function (fully
 testable without jinja2). Every number passes through :func:`_fmt`: finite
 values become fixed-significant-digit strings, missing values become an em
-dash — the strings "nan" and "None" never reach a rendered page.
+dash — the strings "nan" and "None" never reach a rendered page. Cutoffs and
+dates pass through :func:`_full`, because three digits would move them.
 """
 
 from __future__ import annotations
@@ -22,6 +23,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from natex.data.parse import decimal_year_to_date
+from natex.discover import reported_outcome
+from natex.report.bundle import best_config
+from natex.words import MINUS, all_of, capitalized, exact_number, format_number, is_short
 
 if TYPE_CHECKING:
     from natex.report.bundle import ResultsBundle
@@ -40,7 +46,7 @@ _REFERENCES = (
     "Automated Local Regression Discontinuity Design Discovery. In Proceedings "
     "of the 24th ACM SIGKDD International Conference on Knowledge Discovery & "
     "Data Mining (KDD '18), 1512-1520.",
-    "Herlands, W. (2019). Change modeling for understanding our world and the "
+    "Herlands, W. (2020). Change modeling for understanding our world and the "
     "counterfactual one(s). PhD thesis, Carnegie Mellon University.",
     "Jakubowski, B., Somanchi, S., McFowland III, E., & Neill, D. B. (2023). "
     "Exploiting Discovered Regression Discontinuities to Debias "
@@ -52,10 +58,17 @@ _CORRECTIONS_NOTE = (
     "formulas wherever the two-model math audit found errors — "
     "`docs/math_audit_final.md` is the authoritative document (it wins every "
     "conflict) and the README section \"Corrections vs the papers\" lists the "
-    "headline repairs. In particular, every p-value reported here is a "
-    "+1-rank Monte Carlo estimate calibrated against a fitted null (a "
-    "parametric bootstrap), never an exact randomization p-value (audit "
-    "item 1)."
+    "headline repairs. In particular, the scan for a cutoff is calibrated by Monte "
+    "Carlo against a fitted null (a parametric bootstrap); its p-value is never an "
+    "exact randomization p-value (audit item 1)."
+)
+_BY_RANK = "+1-rank Monte Carlo estimates against"
+_NULLS = {"rdd": "fitted-null replicas", "did": "tables drawn without a policy"}
+_BY_TAIL = (
+    "The p-value of a cutoff compares the best place with the best places of treatments drawn "
+    "from the fitted background: by its rank, or, where hardly any of them come close, by an "
+    "exponential tail fitted to them. For a rule without exceptions it is the chance that rows "
+    "in random order separate that cleanly."
 )
 
 
@@ -93,7 +106,8 @@ def texesc(s) -> str:
 
     Em/en dashes are additionally normalized to the LaTeX en-dash ligature
     ``--`` so :func:`_fmt`'s missing-value em dash renders as an en dash in
-    tables (plan contract) and prose stays inside Latin Modern's glyph set.
+    tables (plan contract), and the minus sign to a hyphen, so that prose
+    stays inside Latin Modern's glyph set.
     NOT idempotent (escaping twice escapes the introduced backslashes) —
     apply exactly once, at render time. No character is ever dropped.
     """
@@ -111,7 +125,7 @@ def texesc(s) -> str:
         ("^", r"\textasciicircum{}"),
     ):
         s = s.replace(ch, rep)
-    return s.replace("—", "--").replace("–", "--")
+    return s.replace("—", "--").replace("–", "--").replace(MINUS, "-")
 
 
 def _tex_emph(text: str) -> str:
@@ -243,7 +257,61 @@ def _fmt(x, nd: int = 3) -> str:
         return s if s else _EM
     if not math.isfinite(v):
         return _EM
-    return f"{v:.{nd}g}"
+    return format_number(v) if abs(v) >= 1000 else f"{v:.{nd}g}"  # 2012, never 2.01e+03
+
+
+def _full(x, clock: bool = False) -> str:
+    """A cutoff or a date as it is: 41,313.25, 2.345, 2012. The dates that natex counts in years
+    are months again on a ``clock``: Apr 2026."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        return _fmt(x)
+    if clock and x != round(x) and 1800 <= x < 2201:
+        return decimal_year_to_date(x).strftime("%b %Y")
+    x = round(x, 2) if abs(x) >= 1000 else x
+    return exact_number(x) if is_short(x) else _fmt(x)
+
+
+def _value(x) -> str:
+    """The value that names a group: text and whole numbers may be codes, 02139 or 41313."""
+    if isinstance(x, str):
+        return x or _EM
+    whole = isinstance(x, (int, float)) and math.isfinite(x) and x == round(x)
+    return f"{x:.0f}" if whole and not isinstance(x, bool) else _full(x)
+
+
+def _center(cand: dict, summ: dict) -> str:
+    """Where the treatment switches, in the units of the running variables."""
+    names = list(cand.get("forcing") or [])
+    if len(names) == 1 and summ.get("where"):
+        return summ["where"]  # as the verdict says it; it knows a date from a number
+    center = [_full(v) for v in summ.get("center_z") or []]
+    if names and len(names) == len(center):
+        center = [f"{n} = {v}" for n, v in zip(names, center, strict=True)]
+    return ", ".join(center) or _EM
+
+
+def _place_lines(cand: dict, summ: dict) -> list[str]:
+    """Every place that stands out in the scan of the LoRD3 paper, measured by itself."""
+    lines = []
+    for place in summ.get("places") or []:
+        effects = place.get("effects") or {}
+        est = effects.get("wald" if (effects.get("2sls") or {}).get("reason") else "2sls") or {}
+        lo, hi = est.get("ci") or (None, None)
+        lines.append(
+            f"{_center(cand, place)}: max LLR = {_fmt(place.get('llr'))}, "
+            f"p = {_fmt(place.get('p_value'))}"
+            + (f", tau = {_fmt(est.get('tau'))} [{_fmt(lo)}, {_fmt(hi)}]" if est else "")
+            + (f". It does not count: {place['left_out']}" if place.get("left_out") else ""))
+    return lines
+
+
+def _subset(summ: dict) -> str:
+    """The treated group of a did configuration."""
+    sv = summ.get("subset_values")
+    if not isinstance(sv, dict) or not sv:
+        return "all units"
+    return "; ".join(f"{dim} in {{{', '.join(_value(v) for v in vals or [])}}}"
+                     for dim, vals in sv.items())
 
 
 def _cards_dir(explicit: str | Path | None) -> Path | None:
@@ -281,6 +349,32 @@ def _passfail(x) -> str:
     if x is None:
         return _EM
     return "passed" if x else "failed"
+
+
+def did_check(summ: dict, name: str) -> str:
+    """Passed, failed, or that the check could not be computed, and why or what stays open."""
+    passed, note = summ.get(f"{name}_passed"), (summ.get("check_notes") or {}).get(name)
+    said = "could not be computed" if passed is None else _passfail(passed)
+    return said + (f" ({note})" if note else "")
+
+
+def _side_unknown(summ: dict) -> bool:
+    """Up to 0.3.0 (null "ar1_unit") the did search also returned the side that never
+    adopted, with the sign of the effect turned around. The file does not say which."""
+    return summ.get("null_kind") == "ar1_unit"
+
+
+def _subset_label(summ: dict) -> str:
+    if _side_unknown(summ):
+        return "Group found, or the side that did not change (old results file)"
+    if summ.get("side_passed") is False:
+        return "Group whose treatment changed, or all the others the other way round (not clear)"
+    return "Group whose treatment changed"
+
+
+def _exact_p(summ: dict) -> bool:
+    """The p-value of a treatment that no unit switches twice is counted, not simulated."""
+    return summ.get("null_kind") == "order"
 
 
 def _data_context(data: dict | None) -> dict | None:
@@ -338,31 +432,76 @@ def _method_cards(designs: list[str], cards_dir: str | Path | None) -> list[dict
     return cards
 
 
-def _effects_rows(design: str, effects) -> list[dict]:
-    """Effects table rows: estimator | tau | SE | 95% CI | flags (all strings).
+def _effects_rows(cfg: dict | None) -> list[dict]:
+    """The effects of a configuration on every outcome that was measured, the one that the
+    verdict names first."""
+    cand, summ = (cfg or {}).get("candidate") or {}, (cfg or {}).get("summary") or {}
+    effects = dict(summ.get("effects_by_outcome") or {})
+    if summ.get("effects"):
+        effects[cand.get("outcome")] = summ["effects"]
+    first = reported_outcome(cfg or {})
+    return [{"outcome": outcome or _EM, **row}
+            for outcome in sorted(effects, key=lambda y: y != first)
+            for row in _effect_rows(cand.get("design"), effects[outcome])]
 
-    rdd flags carry the weak-IV first-stage diagnostic (audit 3/10); did rows
-    compute the CI as tau +/- 1.96 se and carry the placebo p in the flags
-    (the SE footnote lives in the template)."""
+
+def _held(block: dict) -> str:
+    """Which columns, fixed before the treatment, were held constant for this effect."""
+    held = block.get("held_constant")
+    return f"{all_of(held, 4)} held constant" if held else ""
+
+
+def _effect_rows(design: str | None, effects) -> list[dict]:
+    """Effects table rows of one outcome: estimator | tau | SE | 95% CI | flags (all strings).
+
+    rdd: the jump of the outcome, whose flags carry its p-value, then the same per treated row,
+    whose flags carry the first-stage diagnostic (audit 3/10). The Wald ratio ignores every
+    trend, so it stays in results.json as a diagnostic, unless no trend could be estimated.
+    did: the CI is tau +/- 1.96 se, and the flags carry the placebo p and by how much the
+    treatment changed, unless everybody in the group switched it on (the SE footnote lives in
+    the template)."""
     rows: list[dict] = []
     if not isinstance(effects, dict):
         return rows
+    if effects.get("error"):
+        return [{"estimator": "not measured", "tau": _EM, "se": _EM, "ci": _EM,
+                 "flags": str(effects["error"])}]
     if design == "rdd":
-        for name in ("2sls", "wald"):
-            block = effects.get(name)
+        jump = effects.get("jump")
+        if isinstance(jump, dict):
+            ci = jump.get("ci") or [None, None]
+            rows.append({
+                "estimator": "jump at the cutoff", "tau": _fmt(jump.get("estimate")),
+                "se": _fmt(jump.get("se")), "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
+                "flags": f"p = {_fmt(jump.get('p'))} ({_fmt(jump.get('p_corrected'))} "
+                         "corrected for all outcomes)" + ("; " + _held(jump)).rstrip("; ")})
+        mean = effects.get("average")
+        if isinstance(mean, dict):
+            ci, m = mean.get("ci") or [None, None], mean.get("n_places")
+            rows.append({
+                "estimator": "the one place that counts" if m == 1 else f"average of {m} places",
+                "tau": _fmt(mean.get("tau")), "se": _fmt(mean.get("se")),
+                "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
+                "flags": _EM if m == 1 else "every place counts the same"})
+        slopes, wald = effects.get("2sls"), effects.get("wald")
+        missing = isinstance(slopes, dict) and slopes.get("reason")
+        for block in (slopes, wald if missing else None):
             if not isinstance(block, dict):
                 continue
             ci = block.get("ci") or [None, None]
-            if block.get("weak_instrument"):
-                flags = f"weak IV (first-stage t = {_fmt(block.get('first_stage_t'))})"
-            else:
-                flags = _EM
+            flags = ["the best place alone"] if isinstance(mean, dict) else []
+            flags += ["ignores the trends on both sides"] if block is wald else []
+            flags += [_held(block)] if _held(block) else []
+            if block.get("reason"):
+                flags.append(str(block["reason"]))
+            elif block.get("weak_instrument"):
+                flags.append(f"weak IV (first-stage t = {_fmt(block.get('first_stage_t'))})")
             rows.append({
-                "estimator": name,
+                "estimator": "wald" if block is wald else "2sls",
                 "tau": _fmt(block.get("tau")),
                 "se": _fmt(block.get("se")),
                 "ci": f"[{_fmt(ci[0])}, {_fmt(ci[1])}]",
-                "flags": flags,
+                "flags": "; ".join(flags) or _EM,
             })
         return rows
     for name in ("dd", "synthetic", "gess"):
@@ -375,6 +514,8 @@ def _effects_rows(design: str, effects) -> list[dict]:
                 and math.isfinite(float(tau)) and math.isfinite(float(se))):
             lo, hi = tau - 1.96 * se, tau + 1.96 * se
         flags = [f"placebo p = {_fmt(block.get('p'))}"]
+        if block.get("dose") is not None:
+            flags.append(f"per unit of the treatment, which changed by {_fmt(block['dose'])}")
         if block.get("vetoed_by_guidance"):
             flags.append("guidance veto (advisory)")
         rows.append({
@@ -396,33 +537,59 @@ def _best_block(cfg: dict) -> dict:
         "design": design,
         "label": _candidate_label(cand),
         "llr": _fmt(cfg.get("llr")),
-        "p_value": _fmt(cfg.get("p_value")),
+        "p_value": _p_value(cfg),
+        "p_label": "exact p-value" if _exact_p(summ) else "p-value",
     }
+    # effects are measured at designs only; older files do not say whether there was one
+    best["found"] = "where" in summ or "effects_by_outcome" not in summ
     if design == "rdd":
-        names = list(cand.get("forcing") or [])
-        center = summ.get("center_z") or []
-        if names and len(names) == len(center):
-            pairs = zip(names, center, strict=True)
-            best["center"] = ", ".join(f"{n} = {_fmt(v)}" for n, v in pairs)
-        else:
-            best["center"] = ", ".join(_fmt(v) for v in center) or _EM
+        best["center"] = _center(cand, summ)
         infl = summ.get("forcing_influence") or {}
         best["forcing_influence"] = (
             ", ".join(f"{k} = {_fmt(v)}" for k, v in infl.items()) or _EM
         )
         best["density_p"] = _fmt(summ.get("density_p"))
+        best["places"] = _place_lines(cand, summ)
     else:
-        sv = summ.get("subset_values") or {}
-        best["subset"] = (
-            "; ".join(
-                f"{dim} in {{{', '.join(str(v) for v in vals)}}}"
-                for dim, vals in sv.items()
-            )
-            or "all units"
-        )
-        best["t0"] = _fmt(summ.get("t0"))
-        best["window"] = _fmt(summ.get("window"))
+        best["subset"] = _subset(summ)
+        best["subset_label"] = _subset_label(summ)
+        best["t0"] = _full(summ.get("t0"), clock=True)
+        best["window"] = _full(summ.get("window"))
+        best["search_notes"] = [capitalized(note) for note in summ.get("search_notes") or []]
     return best
+
+
+def _not_tested(cfg: dict) -> str | None:
+    """Why the simulation test of a did search cannot judge the group that was found."""
+    return (cfg.get("summary") or {}).get("not_tested")
+
+
+def _p_value(cfg: dict) -> str:
+    """The p-value of a configuration, and what is left of it among all that was searched."""
+    p, corrected = cfg.get("p_value"), cfg.get("p_corrected")
+    if why := _not_tested(cfg):
+        return f"{_EM} (named, not tested: {why})"
+    return _fmt(p) + ("" if corrected is None else
+                      f", {_fmt(corrected)} after correction for everything that was searched")
+
+
+def _p_note(configs: list[dict]) -> str:
+    """Where the p-values of the discovery table come from. Only the search of the survey
+    corrects them for the other configurations; the paper's scan and did count ranks, and where
+    no unit switches twice did needs no simulation (:func:`_exact_p`)."""
+    with_p = [c for c in configs if c.get("p_value") is not None]
+    exact = [c for c in with_p if _exact_p(c.get("summary") or {})]
+    ranks = [c for c in with_p if c.get("p_corrected") is None and c not in exact]
+    tails = len(with_p) - len(exact) - len(ranks)
+    notes = [_BY_TAIL] if tails else []
+    if ranks:
+        nulls = (_NULLS.get((c.get("candidate") or {}).get("design"), "drawn tables")
+                 for c in ranks)
+        notes.append(f"{'The other' if tails or exact else 'All'} p-values are {_BY_RANK} "
+                     f"{' and '.join(dict.fromkeys(nulls))}.")
+    if exact:
+        notes.insert(0, "P-values marked as exact are counted, not simulated.")
+    return " ".join(notes)
 
 
 def _validation_block(cfg: dict) -> dict:
@@ -430,7 +597,8 @@ def _validation_block(cfg: dict) -> dict:
     cand = cfg.get("candidate") or {}
     summ = cfg.get("summary") or {}
     design = cand.get("design") or _EM
-    v = {"design": design, "p_value": _fmt(cfg.get("p_value"))}
+    v = {"design": design, "p_value": _fmt(cfg.get("p_value")),
+         "by_rank": cfg.get("p_corrected") is None, "p_text": _p_value(cfg)}
     if design == "rdd":
         v["placebo"] = _passfail(summ.get("placebo_passed"))
         holm = summ.get("placebo_holm")
@@ -451,9 +619,24 @@ def _validation_block(cfg: dict) -> dict:
         v["density_p"] = _fmt(summ.get("density_p"))
     else:
         v["null_kind"] = str(summ.get("null_kind") or _EM)
-        v["composition"] = _passfail(summ.get("composition_passed"))
-        v["anticipation"] = _passfail(summ.get("anticipation_passed"))
+        v["exact"], v["not_tested"] = _exact_p(summ), _not_tested(cfg)
+        v["composition"] = did_check(summ, "composition")
+        v["anticipation"] = did_check(summ, "anticipation")
+        v["placebo"] = did_check(summ, "placebo") if "placebo_passed" in summ else None
     return v
+
+
+def _outcome_note(best: dict | None, configs: list[dict]) -> str:
+    """What the scans of this run read of the reported outcome, and what they did not."""
+    note = ("The scan of a configuration sees its treatment, its forcing columns and the "
+            "covariates, never its outcome. The outcome enters when the effect is estimated.")
+    y = reported_outcome(best or {})
+    others = [c.get("candidate") or {} for c in configs if c is not best]
+    k = sum(y in (c.get("treatment"), *(c.get("forcing") or [])) for c in others) if y else 0
+    if k:
+        note += (f" In {k} other configuration{'s' if k > 1 else ''} of the same run {y} was "
+                 "itself scanned as a treatment or a forcing column.")
+    return note
 
 
 def _paper_context(bundle: ResultsBundle, fmt: str,
@@ -478,20 +661,19 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
             "source": cfg.get("source") or _EM,
             "status": cfg.get("status") or _EM,
             "llr": _fmt(cfg.get("llr")),
-            "p_value": _fmt(cfg.get("p_value")),
+            "p_value": _fmt(cfg.get("p_value"))
+            + (" (exact)" if _exact_p(cfg.get("summary") or {}) else "")
+            + (" (named, not tested)" if _not_tested(cfg) else ""),
+            "verdict": (cfg.get("summary") or {}).get("status") or _EM,
             "n_discoveries": int(cfg.get("n_discoveries") or 0),
         }
         for cfg in configs
     ]
 
-    best_index = r.get("best_index")
-    best_cfg = None
-    if best_index is not None and 0 <= int(best_index) < len(configs):
-        best_cfg = configs[int(best_index)]
+    best_cfg = best_config(r)
     best = _best_block(best_cfg) if best_cfg else None
     validation = _validation_block(best_cfg) if best_cfg else None
-    effects = (best_cfg.get("summary") or {}).get("effects") if best_cfg else None
-    effects_rows = _effects_rows(best["design"], effects) if best else []
+    effects_rows = _effects_rows(best_cfg)
 
     searched = r.get("searched")
     coverage = None
@@ -501,6 +683,7 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
             for key in ("n_total", "n_scanned", "n_skipped_budget",
                         "n_failed", "n_invalid")
         }
+        coverage["notes"] = searched.get("notes") or []
         coverage["not_searched"] = [
             f"{_candidate_label(cfg.get('candidate') or {})} ({cfg.get('status')})"
             for cfg in configs
@@ -545,6 +728,8 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
         "designs": designs,
         "method_cards": _method_cards(designs, cards_dir),
         "discovery_rows": discovery_rows,
+        "p_note": _p_note(configs),
+        "verdict": {"status": r["status"], "reason": r["reason"]} if r.get("status") else None,
         "best": best,
         "validation": validation,
         "effects_rows": effects_rows,
@@ -552,6 +737,7 @@ def _paper_context(bundle: ResultsBundle, fmt: str,
         "figures": figures,
         "references": references,
         "corrections_note": _CORRECTIONS_NOTE,
+        "outcome_note": _outcome_note(best_cfg, configs),
     }
 
 

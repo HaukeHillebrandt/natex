@@ -1,4 +1,4 @@
-"""DiD treatment background model: theta ~ f(unit, t) (thesis Eq 6.4 lineage).
+"""DiD treatment background model: theta ~ f(unit, t) (after thesis section 6.3.1).
 
 Fits the expected treatment level per record from unit fixed effects plus a
 polynomial in time, so the RDiT scan works on residuals (normal model) or
@@ -8,11 +8,16 @@ this module only ever touches ``panel.theta``, ``panel.t``, ``panel.unit`` and
 
 Design notes (docs/math_audit_final.md):
 
-* **Eq 6.4 rank deficiency** — the printed design (global intercept + full set
-  of unit dummies) is rank-deficient. We drop the global intercept and keep
-  the full dummy set, solving with :func:`numpy.linalg.lstsq` (minimum-norm
-  pseudoinverse solution), so any remaining collinearity (e.g. degree >= 1
-  with few time points) is handled without reference-category bookkeeping.
+* **The thesis** fits a polynomial in the columns and time (6.3.1), and for the
+  traffic stops a level and a time term per state (6.4.4). Here it is a level
+  per unit and one polynomial in time for all units. Other columns stay out,
+  except in tables of single people (:func:`levels_by_value`).
+* **No global intercept** — beside a full set of unit dummies it makes a design
+  rank-deficient, as in Eq 6.4, the regression for the outcome. The normal
+  model takes the unit intercepts out by subtracting each unit's mean, which is
+  the same fit as one dummy column per unit without a matrix of records times
+  units; :func:`numpy.linalg.lstsq` solves for the time powers, so remaining
+  collinearity (few time points) needs no bookkeeping.
 * **Audit item 24** — no absolute variance floor. Per-*profile* residual
   variances are shrunk toward the global residual variance with a
   count-based weight ``lam = n0 / (n0 + n_prof)`` (``n0 = 10``), and the
@@ -32,7 +37,9 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import sparse
 from scipy.optimize import OptimizeWarning
+from scipy.sparse.linalg import lsqr
 from scipy.special import logit
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
@@ -55,28 +62,31 @@ class DiDBackground:
     eta: np.ndarray | None  # logit(clip(p_hat)) (bernoulli only)
 
 
-def _design_matrix(panel: CategoricalPanel, degree: int, unit_effects: bool) -> np.ndarray:
-    """Unit one-hot intercepts (or a single intercept) + standardized-time powers.
-
-    Time is standardized to zero mean / unit sd for conditioning before the
-    polynomial expansion. No global intercept alongside the dummies (Eq 6.4
-    rank fix); residual rank deficiency is left to the lstsq/pinv solver.
-    """
+def _time_powers(t: np.ndarray, degree: int) -> np.ndarray:
+    """(n, degree) powers of time, standardized first to keep them well apart."""
     if degree < 0:
         raise ValueError(f"degree must be >= 0, got {degree}")
-    t = np.asarray(panel.t, dtype=float)
     sd = float(t.std())
-    ts = (t - float(t.mean())) / (sd if sd > 0 else 1.0)
-    cols: list[np.ndarray] = []
-    if unit_effects:
-        one_hot = np.zeros((panel.n, len(panel.unit_values)))
-        one_hot[np.arange(panel.n), panel.unit] = 1.0
-        cols.append(one_hot)
-    else:
-        cols.append(np.ones((panel.n, 1)))
-    for p in range(1, degree + 1):
-        cols.append(ts[:, None] ** p)
-    return np.hstack(cols)
+    return ((t - t.mean()) / (sd if sd > 0 else 1.0))[:, None] ** np.arange(1, degree + 1)
+
+
+def _least_squares(theta: np.ndarray, powers: np.ndarray, unit: np.ndarray) -> np.ndarray:
+    """Residuals of theta ~ one intercept per unit + time powers."""
+    size = np.bincount(unit)
+    x = np.column_stack([theta, powers])
+    x = x - np.column_stack([np.bincount(unit, weights=c) / np.maximum(size, 1) for c in x.T])[unit]
+    y, z = x[:, 0], np.where(np.abs(x[:, 1:]) > 1e-10, x[:, 1:], 0.0)  # rounding is no trend
+    return y - z @ np.linalg.lstsq(z, y, rcond=None)[0]
+
+
+def levels_by_value(x: np.ndarray, columns: list[np.ndarray]) -> np.ndarray:
+    """What is left of ``x`` after a level for every value of every column.
+
+    A level with few rows is drawn to zero, as if ten rows of the average (``_N0``) belonged to it.
+    """
+    rows, y = np.arange(x.size), x - x.mean()
+    A = sparse.hstack([sparse.csr_matrix((np.ones(x.size), (rows, c))) for c in columns]).tocsr()
+    return y - A @ lsqr(A, y, damp=np.sqrt(_N0), atol=1e-8, btol=1e-8)[0]
 
 
 def _profile_sigma2(
@@ -125,8 +135,8 @@ def fit_did_background(
     degree:
         Polynomial order R in (standardized) time.
     unit_effects:
-        Per-unit one-hot intercepts (thesis 6.4.4 uses state fixed effects);
-        ``False`` fits a single global intercept.
+        Per-unit one-hot intercepts (thesis 6.4.4 uses state fixed effects and a
+        time term per state); ``False`` fits a single global intercept.
     shrink:
         ``None`` (default) uses the count-based shrinkage weight
         ``lam = 10 / (10 + n_prof)``; a float in [0, 1] pins ``lam`` for every
@@ -140,14 +150,17 @@ def fit_did_background(
     if model not in ("normal", "bernoulli"):
         raise ValueError(f"model must be 'auto', 'normal' or 'bernoulli', got {model!r}")
 
-    design = _design_matrix(panel, degree, unit_effects)
+    powers = _time_powers(np.asarray(panel.t, dtype=float), degree)
+    unit = panel.unit if unit_effects else np.zeros(panel.n, dtype=np.int64)
 
+    if model == "normal" and unit_effects and panel.thin:
+        r = levels_by_value(theta, [*panel.codes.T, np.unique(panel.t, return_inverse=True)[1]])
+        sigma2 = np.full(panel.n, max(float(np.var(r)), np.finfo(float).tiny))
+        return DiDBackground(kind="normal", fitted=theta - r, r=r, sigma2=sigma2, eta=None)
     if model == "normal":
-        beta, *_ = np.linalg.lstsq(design, theta, rcond=None)
-        fitted = design @ beta
-        r = theta - fitted
+        r = _least_squares(theta, powers, unit)
         sigma2 = _profile_sigma2(r, panel.profile_id, shrink)
-        return DiDBackground(kind="normal", fitted=fitted, r=r, sigma2=sigma2, eta=None)
+        return DiDBackground(kind="normal", fitted=theta - r, r=r, sigma2=sigma2, eta=None)
 
     classes = np.unique(theta[~np.isnan(theta)])
     if classes.size < 2:
@@ -163,6 +176,7 @@ def fit_did_background(
             "background; check the treatment column and any row-dropping "
             "upstream (NaN scan rows are deleted listwise)"
         )
+    design = np.hstack([np.eye(int(unit.max()) + 1)[unit], powers])
     scaler = StandardScaler().fit(design)
     with warnings.catch_warnings():
         # sklearn <= 1.6 still passes the removed 'iprint' option to scipy's

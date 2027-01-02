@@ -28,12 +28,14 @@ Seed 4 pinned; thresholds carry the margins visible above.
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 
-from natex.data.spec import Dataset
+from natex.data.spec import Dataset, DatasetSpec
 from natex.data.synthetic_dee import make_dee_synthetic
 from natex.dee.debias import DEEResult, dee_debias
 from natex.dee.observational import TLearner
+from natex.dee.vknn import Cutoff, VKNNResult, places_along
 from natex.rdd.lord3 import lord3_scan
 
 DATA_SEED = 4  # pinned after calibration (docstring above)
@@ -240,9 +242,9 @@ class _PlaneNaNEstimator:
         return out
 
 
-def _bias_thr(cheap_result, n_finite):
-    """Threshold on Z_std[:, 0] leaving exactly ``n_finite`` used centers finite."""
-    c0 = np.array([float(e.projected_center[0]) for e in cheap_result.vknn.experiments])
+def _bias_thr(ds, cheap_result, n_finite):
+    """Threshold on Z_std[:, 0] leaving all rows of exactly ``n_finite`` used experiments finite."""
+    c0 = np.array([ds.Z_std[e.members, 0].max() for e in cheap_result.vknn.experiments])
     lo = np.sort(c0[cheap_result.used])
     assert lo.size > n_finite and lo[n_finite - 1] < lo[n_finite]
     return float((lo[n_finite - 1] + lo[n_finite]) / 2.0)
@@ -276,7 +278,7 @@ def test_issue_23_two_finite_bias_obs_is_degenerate_not_finite(synth, cheap_resu
     """Exactly 2 finite bias observations sit below the documented 3-experiment
     floor: the bias side must degenerate (NaN, never a finite 2-point surface)."""
     ds, truth, scan = synth
-    thr = _bias_thr(cheap_result, 2)
+    thr = _bias_thr(ds, cheap_result, 2)
     res = _cheap_run(ds, truth.query, scan, factory=lambda: _PlaneNaNEstimator(thr))
     assert res.diagnostics["n_experiments_used"] >= 3
     assert res.diagnostics["n_experiments_used_bias"] == 2
@@ -296,7 +298,7 @@ def test_issue_23_partial_nan_obs_gp_bias_fits_only_finite_rows(synth, cheap_res
     gp_direct keeps every tau/se-usable experiment."""
     ds, truth, scan = synth
     assert int(cheap_result.used.sum()) > 3  # ensure the NaN subset is non-empty
-    thr = _bias_thr(cheap_result, 3)
+    thr = _bias_thr(ds, cheap_result, 3)
     res = _cheap_run(ds, truth.query, scan, factory=lambda: _PlaneNaNEstimator(thr))
     assert res.diagnostics["n_experiments_used_bias"] == 3
     assert res.gp_bias is not None and res.gp_direct is not None
@@ -372,3 +374,29 @@ def test_package_exports():
     from natex import voronoi_knn_repair as vkr
 
     assert callable(vkr) and callable(mds)
+
+
+def test_the_map_can_leave_out_a_forcing_column():
+    """The paper searches in three columns and maps the effect over two of them, assuming that it
+    does not depend on the third. The surfaces are then the same wherever a row lies in that one."""
+    rng = np.random.default_rng(3)
+    x, u = rng.uniform(-1, 1, (2000, 2)), rng.normal(size=2000)
+    T = (np.where(x[:, 0] >= 0, 1.2, -1.2) + u > 0) * 1.0
+    y = (1 + x[:, 1]) * T + 1.5 * u + rng.normal(size=2000)
+    ds = Dataset(pd.DataFrame({"x0": x[:, 0], "x1": x[:, 1], "T": T, "y": y}), DatasetSpec(
+        treatment="T", outcome="y", forcing=["x0", "x1"], covariates=["x0", "x1"]))
+    places = places_along(ds, 0.0, np.arange(ds.n))
+    found = VKNNResult(places, np.arange(len(places)), np.empty(0, int), 0, 0)
+    query = np.array([[-0.9, 0.5], [0.0, 0.5], [0.9, 0.5], [0.0, -0.5]])
+
+    def run(**more):
+        return dee_debias(ds, query, found, cutoffs=[Cutoff(0.0, 0, 1)], balance_alpha=None,
+                          rng=np.random.default_rng(0), **more)
+
+    every, both, one = run(), run(over=[0, 1]), run(over=[1])
+    np.testing.assert_array_equal(every.cate_debiased, both.cate_debiased)
+    assert np.ptp(every.cate_direct[:3]) > 0 and np.ptp(one.cate_direct[:3]) == 0
+    assert one.cate_direct[0] != one.cate_direct[3]
+    assert one.gp_bias.X.shape == (len(places), 1)
+    # rows far from the cutoff are no longer far from every place
+    assert np.sqrt(one.average.var[0]) < np.sqrt(every.average.var[0])

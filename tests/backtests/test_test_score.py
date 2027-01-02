@@ -31,7 +31,8 @@ def test_recovers_cutoff_215_and_forcing_variable(ds):
     res = lord3_scan(ds, k=50, rng=np.random.default_rng(0))
     top = res.top(10)
     hits = [d for d in top if abs(ds.Z[d.center_index][1] - 215) < 5]
-    assert hits, f"no top-10 center near pretest 215; top centers: {[ds.Z[d.center_index].tolist() for d in top]}"
+    centers = [ds.Z[d.center_index].tolist() for d in top]
+    assert hits, f"no top-10 center near pretest 215; top centers: {centers}"
     # pretest must dominate the forcing influence for the best hit
     best = hits[0]
     assert abs(best.normal[1]) > abs(best.normal[0])

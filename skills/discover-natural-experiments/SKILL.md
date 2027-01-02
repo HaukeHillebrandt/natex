@@ -12,11 +12,15 @@ regression discontinuities (RDD), difference-in-differences (DiD) events, instru
 and synthetic-control donor pools — and puts every candidate through a validation
 battery before it may be called a finding. Three hard guarantees hold everywhere:
 
-- **Discovery never reads the outcome variable** — search runs on treatment and
-  covariates only, so discovered designs are not fit to the outcome.
-- **Guidance is advisory only.** Whatever you (or any LLM backend) answer can propose
-  and veto but never fabricate statistics; the statistical output is bitwise identical
-  with and without guidance, and a veto is recorded as a flag only.
+- **The scans for a treatment never read a declared outcome** — search runs on treatment and
+  covariates only, so discovered designs are not fit to the outcome. So declare it (`--outcome`, or
+  `column_roles` in the prep plan): an undeclared one is searched like any other column.
+  (`natex sweep` reads every column. There the column that located a break is never the evidence
+  for what else changed.)
+- **Guidance is advisory only.** Your answers choose which columns play which role, how
+  they are prepared and what is tested first. They never compute or change a statistic: the
+  same test gives the same numbers with and without guidance, and a veto is recorded as a
+  flag only.
 - **`null`/`NaN` means failed or underpowered, never zero.** natex never replaces a
   failed computation with a number, and neither may you.
 
@@ -167,48 +171,59 @@ failed / invalid) are always recorded, never silently dropped.
 
 ## 6. Interpret the results for the user
 
-Plan mode writes `out/discover_report.json`; plain `natex discover` without `--plan`
-writes `out/results.json`. Report to the user:
+`out/discover_report.json` (and `.md`, the same in words) holds the answer; `out/results.json`
+is what `natex paper` and `natex brief` read. Report to the user, in this order:
 
-- coverage first: `searched.role_space` (every treatment x forcing pair and panel that
-  was enumerated — plan mode scans the FULL role space, not only the plan's
-  candidates), `searched.excluded` (columns left out, each with its reason: time-like
-  forcing columns, declared outcomes, mechanical time-step treatments) and the
-  scanned / skipped_budget / failed / invalid counts;
-- a discoveries table: design, location/center values, forcing-variable influence,
-  and the local likelihood ratio (LLR); the best configuration is ranked by scan
-  p-value before LLR (LLRs are not comparable across forcing dimensions);
-- the scan p-value;
-- the validation battery: randomization test, placebo battery (intercept-continuity
-  tests with Holm correction, not side-means), density test;
-- effects, both `2sls` and `wald`: `tau`, `se`, `ci`, `first_stage_t`,
-  `weak_instrument` — and `summary.effects_by_outcome`, the same estimates for every
-  candidate outcome at that boundary: say which outcomes jump there and which do not.
+- **The verdict**, `status` with its `reason`, one plain sentence with the place, the share of
+  treated rows on both sides, and the change of the outcome. `credible`: the treatment jumps
+  there, no check speaks against it, and an outcome jumps too. `design`: the same without a
+  clear effect. `null`: no such place. `inconclusive`: it could not be tested properly, which
+  is never a negative finding.
+- **The places found**, `designs`: treatment, `running`, `cutoff` with the range in which it
+  must lie, `treated_below` and `treated_above`, `p_corrected` (for every place tried), the
+  `checks` (did rows choose their side? could the running variable be a result of the
+  treatment? do things that were fixed before jump as well?), and `also_changes`, the other
+  columns that jump at the same place and could be the real reason.
+- **The effects**, `designs[i].outcomes`, one entry for every candidate outcome: `estimate`
+  with `low` and `high` is the jump of the outcome, `per_treated` the same for each row that
+  takes up the treatment because of the cutoff. Say which outcomes jump and which do not. In
+  `configs`, `summary.effects_by_outcome` holds the same.
+- **What was covered**: `searched.role_space` (every treatment with every running variable,
+  and every panel), `searched.excluded` (columns left out, each with its reason) and the
+  counts scanned / skipped_budget / failed / invalid.
 
-Inference notes — state these ONCE, in a closing paragraph, not after every number:
+Inference notes. State these ONCE, in a closing paragraph, not after every number:
 
-- p-values come from a **fitted-null Monte Carlo** (parametric bootstrap) with the
-  **+1-rank** correction — they are **not exact** and must not be described as exact.
-- Prefer the **honest split** — separate discovery and estimation halves — before
-  making any headline effect claim; estimates from the discovery half are
-  post-selection and optimistic.
-- Always surface `weak_instrument` and `first_stage_t`. Report `ci` exactly as given:
-  AR/Fieller confidence sets may be disjoint, unbounded, or empty, and natex never
-  coerces them into a tidy interval.
-- The density (manipulation) test is a **falsification check only**, computed on the
-  signed distance along the *frozen* discovered normal — passing it does not prove
-  the design.
-- `null`/`NaN`/"—" in any field means the computation **failed or was
-  underpowered** — report it as such and NEVER substitute a number.
-- Guidance (including everything you wrote in step 4) is advisory only: the
-  statistics are identical with and without it.
-- **Single-event time series limitation**: when the treatment is one global step on
-  a monotone time index (a single policy/device change in one unit's history), the
-  smooth background treatment model absorbs the step (perfect separation), so the
-  LoRD3 scan localizes the cutoff well but its LLR/p-value is uninformative about
-  the outcome — expect non-significant scan p-values *by construction*. Treat such
-  designs as **estimation** problems (interrupted time series with HAC errors), not
-  discovery problems, and say so in the summary.
+- `p_corrected` counts every place and every variable that was tried. The scan of the paper
+  (`--design lord3`) gets its p-value from a **fitted-null Monte Carlo** (a parametric bootstrap).
+  The panel search (`--design did`) gets it from tables in which every unit keeps its own history,
+  but at other dates (`null_kind` = `shifted`), or in which single people trade what is unusual
+  about them (`rows`). All use the **+1-rank** correction; a panel search that stops its draws
+  early divides ten by the number drawn. They are **not exact** and must not be described as exact.
+  Only a policy that switches once per unit has an exact p-value (`order`).
+- The panel search can name a group whose change its test cannot judge: one unit alone, a few
+  units, or units that changed at different dates. Then `summary.not_tested` of its entry in
+  `configs` says why (`did.scan.not_tested` in the `results.json` of `--design did`). Report the
+  group as named, not tested, with that reason, and never as a null result.
+- `searched.notes` says what was not searched in full, such as pairs of columns or a part of the
+  rows. A panel search that was not complete has `summary.search_complete` = false and the reason
+  in `summary.search_notes` (`did.searched.complete` and `did.searched.notes` with `--design did`).
+  Tell the user what was not searched.
+- The size of an effect is measured on the rows that also located the cutoff, so just above
+  the detection limit it is too large on average. For a headline number prefer an **honest
+  split**: discovery in one half of the rows, estimation in the other.
+- `per_treated` needs a clear jump of the treatment. Always surface `weak_instrument` and
+  `first_stage_t`, and report an interval exactly as given: Anderson-Rubin and Fieller sets
+  may be disjoint, unbounded or empty, and natex never coerces them into a tidy interval.
+- A passed check does not prove the design. The count of rows at the cutoff is a falsification
+  check, and nothing in a table can rule out that another rule starts at the same place. Look
+  for the law, the age limit or the grant that explains the cutoff before you call it causal.
+- `null`/`NaN`/"—" in any field means the computation **failed or was underpowered**.
+  Report it as such and NEVER substitute a number.
+- Guidance (including everything you wrote in step 4) is advisory only.
+- A treatment that switches once for everybody, at one date, has no comparison: there is no
+  row from the same time without it. `natex sweep` looks for the break of the outcome at that
+  date and grades it as what it is, a series before and after.
 
 ## 7. Known-cutoff kink designs
 

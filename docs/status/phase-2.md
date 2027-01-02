@@ -16,8 +16,9 @@ Date: 2026-07-11. Plan: [docs/plans/phase-2.md](../plans/phase-2.md). Spec gate 
   seeded coarse-to-fine scan with the §6b coverage contract (`frac_centers_scanned` + full
   params always reported).
 - **Synthetic DGP fidelity + benchmark harness** (KDD-2018 ch.5, Eqs 17–22 with the audit's
-  binary log-odds correction): NIG/power/τ̂ curves and the label-noise protocol
-  P(T_ρ = T) = ρ; CI-small seeded slices run by default, full curves via
+  binary log-odds correction): NIG/power/τ̂ curves, and label noise P(T_ρ = T) = ρ on synthetic
+  tables with k = 50 (the paper adds this noise to two real data sets, with k = 100);
+  CI-small seeded slices run by default, full curves via
   `benchmarks/run_nig_curve.py`.
 - **Discovery clustering** (`cluster_discoveries`) for multi-cutoff assertions.
 - **CLI**: `natex datasets` (registry found/missing table, exit 0 always) and
@@ -81,12 +82,21 @@ experiments with p ≤ 0.05.
 | real T, normal model | ζ = 0 | 0.086 ± 0.039 | 0.07 | ≈ α, as it must be under the null; mean p = 0.50 |
 | real T, normal model | ζ = 2.5 | 0.866 ± 0.032 | 1.00 | τ̂₂ₛₗₛ median 4.95 (true 5) |
 | binary T, Bernoulli model | ζ = 0 | 0.038 ± 0.020 | 0.00 | mean p = 0.66; normal model: NIG 0.058 ± 0.034, power 0.07 |
-| binary T, Bernoulli model | ζ = 5 | 0.873 ± 0.032 | 1.00 | normal model 0.871 ± 0.023 (Fig-7 direction Bernoulli ≥ Normal holds, margin small at this saturated endpoint); τ̂₂ₛₗₛ median 5.04 (true 5) |
+| binary T, Bernoulli model | ζ = 5 | 0.873 ± 0.032 | 1.00 | normal model 0.871 ± 0.023 (nearly the same; the paper's Fig 7 shows a gap, see below); τ̂₂ₛₗₛ median 5.04 (true 5) |
 | label noise | ρ = 0.5 | 0.093 ± 0.073 | — | no signal by construction |
 | label noise | ρ = 1.0 | 0.926 ± 0.033 | — | near-sharp recovery |
 
+NIG is not scaled as in the paper. The paper divides the information gain by the largest gain
+that k rows can have, natex by the entropy of the neighbourhood itself. Where 3 of 50 rows are
+cut off exactly, the paper's value is .33 and natex's is 1.0. In this benchmark the averages
+differ by .01 to .03.
+
+For yes/no treatments the paper goes to ζ = 8, and its Normal model stays far behind the
+Bernoulli model (about .46 against .85 near ζ = 5, Fig 7). natex does not reproduce this gap.
+One reason is that it corrects the data generator (Eq 5.21).
+
 Full-run wall-clock at these settings: real endpoints 43 s; binary endpoints + label noise
-11 min 19 s (CSV outputs kept under `benchmarks/out/`, gitignored). The full paper grid
+11 min 19 s (CSV outputs kept under `benchmarks/out/`, gitignored). The full grid
 (six ζ values, degrees 1/2/4, 50 experiments, Q = 99) is a
 `benchmarks/run_nig_curve.py --kind both --label-noise` run, sized for an unattended
 session rather than CI; CI runs the seeded small slices in
@@ -103,9 +113,10 @@ session rather than CI; CI runs the seeded small slices in
   discovered center with k_est = 150 (detection pins location, estimation widens the local
   sample) — standard RD practice, stable in k_est.
 - **ED estimand caveat**: on the unweighted 161 aggregate month cells the age-19 cutoff
-  legitimately dominates (−6.2 pp vs −0.8 pp jump) and the 23rd-birthday cluster ranks 4th;
-  the paper's "strongest RDD at 23y3m" comes from 2.2M individual-level rows whose implicit
-  weighting does not transfer. Only the sign of the local effect is asserted. The
+  legitimately dominates (−6.2 pp vs −0.8 pp jump) and the 23rd-birthday cluster ranks 4th.
+  The paper also scans percentages by age, with a polynomial of degree 3, and finds its highest
+  ratio at 23 years 3 months. The reason for the difference is not known.
+  Only the sign of the local effect is asserted. The
   trend-adjusted 2SLS first stage trips the weak-instrument rule of thumb on power grounds;
   instrument relevance is asserted through the trend-free Wald first stage (t ≈ 8).
 - **Inpatient small-n**: with 73 cells the randomization test is power-limited; the

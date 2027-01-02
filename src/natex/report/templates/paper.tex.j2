@@ -16,10 +16,10 @@
 
 This draft reports the output of an automated natural-experiment discovery run. The
 method lineage is LoRD3: the local regression-discontinuity discovery scan of Herlands,
-McFowland III, Wilson \& Neill (2018, KDD), extended in Herlands (2019, CMU thesis) to
+McFowland III, Wilson \& Neill (2018, KDD), extended in Herlands (2020, CMU thesis) to
 the subset-scan difference-in-differences design (SuDDDS, ch.~6), and connected to
 downstream effect estimation by Jakubowski, Somanchi, McFowland III \& Neill (2023).
-The pipeline fits a smooth treatment model, scans local neighborhoods (rdd) or
+The pipeline fits a smooth treatment model, scans the running variables (rdd) or
 covariate-subset/time configurations (did) for treatment-assignment discontinuities,
 validates each discovery with a falsification battery, and only then estimates effects.
 
@@ -48,8 +48,7 @@ source & {{ data.source | texesc }} \\
 No dataset metadata was recorded in this results bundle.
 {% endif %}
 
-Discovery never reads the outcome column: the scan sees only covariates, forcing
-columns, and the treatment; the outcome enters solely at the effect-estimation stage.
+{{ outcome_note | texesc }}
 {% if intake %}
 
 Intake understanding: shape = {{ intake.shape | texesc }}; unit of observation =
@@ -79,34 +78,44 @@ No configuration was scanned, so no method card applies to this run.
 
 \section{Results}
 
+{% if verdict %}
+Verdict on discontinuities: \textbf{ {{- verdict.status | texesc -}} }: {{ verdict.reason | texesc }}.
+
+{% endif %}
 \subsection{Discovery scan}
 
 \begin{center}
-\begin{tabular}{llllll}
+\begin{tabular}{lllllll}
 \toprule
-configuration & source & status & max LLR & MC p-value & discoveries \\
+configuration & source & status & max LLR & p-value & discoveries & verdict \\
 \midrule
 {% for row in discovery_rows %}
-{{ row.label | texesc }} & {{ row.source | texesc }} & {{ row.status | texesc }} & {{ row.llr | texesc }} & {{ row.p_value | texesc }} & {{ row.n_discoveries }} \\
+{{ row.label | texesc }} & {{ row.source | texesc }} & {{ row.status | texesc }} & {{ row.llr | texesc }} & {{ row.p_value | texesc }} & {{ row.n_discoveries }} & {{ row.verdict | texesc }} \\
 {% endfor %}
 \bottomrule
 \end{tabular}
 \end{center}
 
-All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
+{{ p_note | texesc }}
 {% if best %}
 
 \subsection{Best configuration --- {{ best.label | texesc }}}
 
 \begin{itemize}
-\item Max LLR = {{ best.llr | texesc }}; MC p-value = {{ best.p_value | texesc }}.
+\item Max LLR = {{ best.llr | texesc }}; {{ best.p_label }} = {{ best.p_value | texesc }}.
 {% if best.design == "rdd" %}
 \item Cutoff center (raw forcing coordinates): {{ best.center | texesc }}.
 \item Forcing-variable influence (absolute normal components): {{ best.forcing_influence | texesc }}.
 \item Density falsification p (frozen discovered geometry): {{ best.density_p | texesc }}.
+{% for line in best.places %}
+\item Stands out ({{ loop.index }} of {{ best.places | length }}): {{ line | texesc }}.
+{% endfor %}
 {% else %}
-\item Treated subset: {{ best.subset | texesc }}.
+\item {{ best.subset_label }}: {{ best.subset | texesc }}.
 \item Intervention time $T_0$ = {{ best.t0 | texesc }}; scan window = {{ best.window | texesc }}.
+{% for note in best.search_notes %}
+\item {{ note | texesc }}.
+{% endfor %}
 {% endif %}
 \end{itemize}
 {% endif %}
@@ -115,27 +124,29 @@ All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
 \subsection{Effects}
 
 \begin{center}
-\begin{tabular}{lllll}
+\begin{tabular}{llllll}
 \toprule
-estimator & tau & SE & 95\% CI & flags \\
+estimator & outcome & tau & SE & 95\% CI & flags \\
 \midrule
 {% for row in effects_rows %}
-{{ row.estimator | texesc }} & {{ row.tau | texesc }} & {{ row.se | texesc }} & {{ row.ci | texesc }} & {{ row.flags | texesc }} \\
+{{ row.estimator | texesc }} & {{ row.outcome | texesc }} & {{ row.tau | texesc }} & {{ row.se | texesc }} & {{ row.ci | texesc }} & {{ row.flags | texesc }} \\
 {% endfor %}
 \bottomrule
 \end{tabular}
 \end{center}
 {% if best and best.design == "did" %}
 
-SE is the standard deviation of per-post-period mean gaps divided by the square root
-of the number of post periods --- a documented simple choice, not a model-based
-standard error; the placebo p in the flags column is a two-sided studentized +1-rank
-Monte Carlo p-value over shape-matched placebo subsets.
+The SE compares the changes of single units where the table names them, and of single
+post periods otherwise; the placebo p in the flags column is a two-sided studentized
++1-rank Monte Carlo p-value over other groups that could have been treated.
 {% endif %}
+{% elif not best or not best.found %}
+
+No design was found, so no effect was estimated.
 {% else %}
 
 No outcome column was available for the best configuration, so no effects were
-estimated (discovery and validation ran outcome-blind).
+estimated. An outcome that nobody declared is searched like any other column.
 {% endif %}
 {% if figures %}
 
@@ -154,9 +165,15 @@ estimated (discovery and validation ran outcome-blind).
 
 {% if validation %}
 {% if validation.design == "rdd" %}
+{% if validation.by_rank %}
 The scan max-LLR was calibrated by randomization against fitted-null replicas
 (+1-rank Monte Carlo p = {{ validation.p_value | texesc }}; a parametric bootstrap,
-never an exact test --- audit item 1). Local intercept-continuity placebo tests over
+never an exact test --- audit item 1).
+{% else %}
+The best place has p = {{ validation.p_text | texesc }}
+(where it comes from is said below the scans; never an exact test --- audit item 1).
+{% endif %}
+Local intercept-continuity placebo tests over
 the remaining covariates: {{ validation.placebo | texesc }}, Holm-corrected
 p = {{ validation.placebo_holm | texesc }}. The density falsification test on the
 signed distance along the frozen discovered normal gives
@@ -164,12 +181,28 @@ p = {{ validation.density_p | texesc }}; it is valid only for the frozen discove
 geometry --- search selection is not accounted for (audit item 6) --- and is reported
 as a falsification check, not a confirmation.
 {% else %}
-The scan max-LLR was calibrated by randomization against fitted-null replicas of kind
+{% if validation.exact %}
+No unit switches its treatment more than once, and all switch in the same direction. If the
+treated periods of each unit came in random order, this would happen with probability
+p = {{ validation.p_value | texesc }} (exact, no simulation).
+{% elif validation.not_tested %}
+The group is named, not tested: {{ validation.not_tested | texesc }}. That is no evidence
+against a change of treatment, and none for it.
+{% else %}
+The scan max-LLR was calibrated by randomization against replicas without a policy, of kind
 ``{{ validation.null_kind | texesc }}'' (+1-rank Monte Carlo
-p = {{ validation.p_value | texesc }}; a parametric bootstrap, never an exact test ---
-audit item 1). Composition check (pre/post unit-mix independence inside the window):
-{{ validation.composition | texesc }}. Anticipation placebo jumps before $T_0$ (Holm
-across shifts): {{ validation.anticipation | texesc }}. These checks replace
+p = {{ validation.p_value | texesc }}; a simulation, never an exact test ---
+audit item 1).
+{% endif %}
+Composition check (pre/post unit-mix independence inside the window):
+{{ validation.composition | texesc }}. Anticipation check (did the group leave the others in the
+last periods before $T_0$; Holm across how many periods count as the last):
+{{ validation.anticipation | texesc }}.
+{% if validation.placebo %}
+Mix of the rows in the group by the columns that do not describe it (Holm across columns):
+{{ validation.placebo | texesc }}.
+{% endif %}
+These checks replace
 McCrary-in-time, which is information-free when record times are design-determined
 (audit item 18).
 {% endif %}
@@ -190,6 +223,10 @@ Configurations not scanned:
 {% else %}
 Every enumerated configuration was scanned.
 {% endif %}
+{% for note in coverage.notes %}
+
+{{ note | texesc }}.
+{% endfor %}
 {% endif %}
 
 \begin{thebibliography}{9}

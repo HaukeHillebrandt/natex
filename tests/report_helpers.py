@@ -10,11 +10,13 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pandas as pd
 
 from natex.data.spec import Dataset, DatasetSpec
 from natex.data.synthetic import make_synthetic
 from natex.data.synthetic_did import make_did_synthetic
 from natex.discover import DiscoverReport, discover
+from natex.intake.profiler import profile
 from natex.report.bundle import ResultsBundle
 
 SMALL = {"k": 25, "q": 9}  # every scan here: n <= 400, q = 9, seeded
@@ -90,6 +92,26 @@ def make_scan_payload_bundle(tmp_path, *, design: str = "rdd") -> tuple[ResultsB
     payload = RDD_SCAN_PAYLOAD if design == "rdd" else DID_SCAN_PAYLOAD
     (tmp_path / "results.json").write_text(json.dumps(payload), encoding="utf-8")
     return ResultsBundle.load(tmp_path), payload
+
+
+def make_other_winner_bundle(tmp_path) -> tuple[ResultsBundle, DiscoverReport, Dataset]:
+    """A run that began with a lottery and age, and found a grant below an income of 41,313.25
+    that raises savings by 4. The first yes/no column of a table is only the first guess."""
+    rng = np.random.default_rng(0)
+    income = rng.uniform(20_000, 60_000, 200).round(2)
+    income[:2] = 41_313.24, 41_313.25
+    grant = (income < 41_313.25).astype(int)
+    df = pd.DataFrame({
+        "lottery": rng.integers(0, 2, 200), "age": rng.uniform(18, 70, 200),
+        "income": income, "grant": grant, "savings": 4.0 * grant + rng.normal(size=200)})
+    ds = Dataset(df, DatasetSpec(treatment="lottery", outcome="age", forcing=["income"],
+                                 covariates=["income", "grant", "savings"]))
+    report = discover(ds, rng=rng, budget=SMALL, profile=profile(df), known_outcomes=set(),
+                      outcome_candidates=["age", "savings"])
+    assert report.best().candidate.treatment == "grant" and report.status == "credible"
+    bundle = ResultsBundle.from_discover(report, tmp_path, dataset=ds, seed=0)
+    bundle.save()
+    return bundle, report, ds
 
 
 def make_did_bundle(

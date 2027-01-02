@@ -8,10 +8,10 @@
 
 This draft reports the output of an automated natural-experiment discovery run. The
 method lineage is LoRD3: the local regression-discontinuity discovery scan of Herlands,
-McFowland III, Wilson & Neill (2018, KDD), extended in Herlands (2019, CMU thesis) to
+McFowland III, Wilson & Neill (2018, KDD), extended in Herlands (2020, CMU thesis) to
 the subset-scan difference-in-differences design (SuDDDS, ch. 6), and connected to
 downstream effect estimation by Jakubowski, Somanchi, McFowland III & Neill (2023).
-The pipeline fits a smooth treatment model, scans local neighborhoods (rdd) or
+The pipeline fits a smooth treatment model, scans the running variables (rdd) or
 covariate-subset/time configurations (did) for treatment-assignment discontinuities,
 validates each discovery with a falsification battery, and only then estimates effects.
 
@@ -34,8 +34,7 @@ validates each discovery with a falsification battery, and only then estimates e
 No dataset metadata was recorded in this results bundle.
 {% endif %}
 
-Discovery never reads the outcome column: the scan sees only covariates, forcing
-columns, and the treatment; the outcome enters solely at the effect-estimation stage.
+{{ outcome_note }}
 {% if intake %}
 
 Intake understanding: shape = {{ intake.shape }}; unit of observation =
@@ -63,49 +62,61 @@ No configuration was scanned, so no method card applies to this run.
 
 ## Results
 
+{% if verdict %}
+Verdict on discontinuities: **{{ verdict.status }}**: {{ verdict.reason }}.
+
+{% endif %}
 ### Discovery scan
 
-| configuration | source | status | max LLR | MC p-value | discoveries |
-|---|---|---|---|---|---|
+| configuration | source | status | max LLR | p-value | discoveries | verdict |
+|---|---|---|---|---|---|---|
 {% for row in discovery_rows %}
-| {{ row.label }} | {{ row.source }} | {{ row.status }} | {{ row.llr }} | {{ row.p_value }} | {{ row.n_discoveries }} |
+| {{ row.label }} | {{ row.source }} | {{ row.status }} | {{ row.llr }} | {{ row.p_value }} | {{ row.n_discoveries }} | {{ row.verdict }} |
 {% endfor %}
 
-All p-values are +1-rank Monte Carlo estimates against fitted-null replicas.
+{{ p_note }}
 {% if best %}
 
 ### Best configuration — {{ best.label }}
 
-* Max LLR = {{ best.llr }}; MC p-value = {{ best.p_value }}.
+* Max LLR = {{ best.llr }}; {{ best.p_label }} = {{ best.p_value }}.
 {% if best.design == "rdd" %}
 * Cutoff center (raw forcing coordinates): {{ best.center }}.
 * Forcing-variable influence (|normal| components): {{ best.forcing_influence }}.
 * Density falsification p (frozen discovered geometry): {{ best.density_p }}.
+{% for line in best.places %}
+* Stands out ({{ loop.index }} of {{ best.places | length }}): {{ line }}.
+{% endfor %}
 {% else %}
-* Treated subset: {{ best.subset }}.
+* {{ best.subset_label }}: {{ best.subset }}.
 * Intervention time T0 = {{ best.t0 }}; scan window = {{ best.window }}.
+{% for note in best.search_notes %}
+* {{ note }}.
+{% endfor %}
 {% endif %}
 {% endif %}
 {% if effects_rows %}
 
 ### Effects
 
-| estimator | tau | SE | 95% CI | flags |
-|---|---|---|---|---|
+| estimator | outcome | tau | SE | 95% CI | flags |
+|---|---|---|---|---|---|
 {% for row in effects_rows %}
-| {{ row.estimator }} | {{ row.tau }} | {{ row.se }} | {{ row.ci }} | {{ row.flags }} |
+| {{ row.estimator }} | {{ row.outcome }} | {{ row.tau }} | {{ row.se }} | {{ row.ci }} | {{ row.flags }} |
 {% endfor %}
 {% if best and best.design == "did" %}
 
-SE is the standard deviation of per-post-period mean gaps divided by the square root
-of the number of post periods — a documented simple choice, not a model-based standard
-error; the placebo p in the flags column is a two-sided studentized +1-rank Monte
-Carlo p-value over shape-matched placebo subsets.
+The SE compares the changes of single units where the table names them, and of single
+post periods otherwise; the placebo p in the flags column is a two-sided studentized
++1-rank Monte Carlo p-value over other groups that could have been treated.
 {% endif %}
+{% elif not best or not best.found %}
+
+No design was found, so no effect was estimated.
 {% else %}
 
 No outcome column was available for the best configuration, so no effects were
-estimated (discovery and validation ran outcome-blind).
+estimated. An outcome that nobody declared is searched like any other column.
 {% endif %}
 {% if figures %}
 
@@ -121,20 +132,40 @@ estimated (discovery and validation ran outcome-blind).
 
 {% if validation %}
 {% if validation.design == "rdd" %}
+{% if validation.by_rank %}
 The scan max-LLR was calibrated by randomization against fitted-null replicas
 (+1-rank Monte Carlo p = {{ validation.p_value }}; a parametric bootstrap, never an
-exact test — audit item 1). Local intercept-continuity placebo tests over the
+exact test — audit item 1).
+{% else %}
+The best place has p = {{ validation.p_text }}
+(where it comes from is said below the scans; never an exact test — audit item 1).
+{% endif %}
+Local intercept-continuity placebo tests over the
 remaining covariates: {{ validation.placebo }}, Holm-corrected p = {{ validation.placebo_holm }}.
 The density falsification test on the signed distance along the frozen discovered
 normal gives p = {{ validation.density_p }}; it is valid only for the frozen discovered
 geometry — search selection is not accounted for (audit item 6) — and is reported as
 a falsification check, not a confirmation.
 {% else %}
-The scan max-LLR was calibrated by randomization against fitted-null replicas of kind
-"{{ validation.null_kind }}" (+1-rank Monte Carlo p = {{ validation.p_value }}; a
-parametric bootstrap, never an exact test — audit item 1). Composition check
-(pre/post unit-mix independence inside the window): {{ validation.composition }}.
-Anticipation placebo jumps before T0 (Holm across shifts): {{ validation.anticipation }}.
+{% if validation.exact %}
+No unit switches its treatment more than once, and all switch in the same direction. If the
+treated periods of each unit came in random order, this would happen with probability
+p = {{ validation.p_value }} (exact, no simulation).
+{% elif validation.not_tested %}
+The group is named, not tested: {{ validation.not_tested }}. That is no evidence against a
+change of treatment, and none for it.
+{% else %}
+The scan max-LLR was calibrated by randomization against replicas without a policy, of kind
+"{{ validation.null_kind }}" (+1-rank Monte Carlo p = {{ validation.p_value }}; a simulation,
+never an exact test — audit item 1).
+{% endif %}
+Composition check (pre/post unit-mix independence inside the window): {{ validation.composition }}.
+Anticipation check (did the group leave the others in the last periods before T0; Holm across
+how many periods count as the last): {{ validation.anticipation }}.
+{% if validation.placebo %}
+Mix of the rows in the group by the columns that do not describe it (Holm across columns):
+{{ validation.placebo }}.
+{% endif %}
 These checks replace McCrary-in-time, which is information-free when record times are
 design-determined (audit item 18).
 {% endif %}
@@ -153,6 +184,10 @@ Configurations not scanned:
 {% else %}
 Every enumerated configuration was scanned.
 {% endif %}
+{% for note in coverage.notes %}
+
+{{ note }}.
+{% endfor %}
 {% endif %}
 
 ## References

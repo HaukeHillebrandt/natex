@@ -5,6 +5,8 @@ shrinkage, exact scipy digamma/polygamma constants, df=None fallback,
 data-scaled floor, NaN propagation (never 0.0), rng discipline.
 """
 
+import warnings
+
 import numpy as np
 import pytest
 from scipy.special import digamma, polygamma
@@ -99,6 +101,17 @@ def test_zero_se2_floored_and_nan_propagates():
 # --------------------------------------------------------------- rng discipline
 
 
+def test_an_outcome_that_never_varies_at_a_place_says_nothing_about_the_noise():
+    """Rows that are all 0 leave an SE^2 of 0, rows that are all 1 one of 1e-31. The second was
+    taken for a measurement: the surface through it gave the first place an infinite noise."""
+    X = np.array([[0.0], [-0.06], [-0.03], [0.05]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = smooth_noise(X, np.array([0.0, 0.066, 4e-31, 0.071]), np.full(4, 120.0),
+                           np.random.default_rng(0))
+    assert np.all((out > 0.03) & (out < 0.14)), out
+
+
 def test_requires_explicit_generator():
     X = np.zeros((3, 1))
     se2 = np.ones(3)
@@ -128,3 +141,34 @@ def test_df_below_one_clipped_with_diagnostic():
     with pytest.warns(UserWarning, match="clipped"):
         out = smooth_noise(X, se2, df, rng=np.random.default_rng(0))
     assert np.all(np.isfinite(out)) and np.all(out > 0.0)
+
+
+def test_a_lucky_jump_in_treatment_does_not_buy_weight():
+    """Forty places alike in everything but luck. A larger jump in treatment by luck shrinks
+    the SE of the ratio and, with an unseen trait behind both, pulls the ratio to the plain
+    comparison (here 1.5 too high), so weights by the plain SE^2 favor the wrong ones."""
+    rng = np.random.default_rng(3)
+    X, df = rng.uniform(-1, 1, (40, 2)), np.full(40, 150.0)
+    spread, raw, weighted = [], [], []
+    for _ in range(30):
+        jump = 0.6 + rng.normal(0, 0.12, 40)  # t about 5
+        tau = 1.0 + 1.5 * (jump - 0.6) / jump + rng.normal(0, 0.1, 40)
+        se2, t = (0.2 / jump) ** 2, jump / 0.12
+        nv = smooth_noise(X, se2, df, rng=rng, first_stage_t=t)
+        clear = t**2 >= 10
+        spread.append(np.std(np.log(nv[clear])) / np.std(np.log(se2[clear])))
+        raw.append(np.average(tau, weights=1 / se2) - 1)
+        weighted.append(np.average(tau, weights=1 / nv) - 1)
+    assert np.median(spread) < 0.2  # nearly all of the spread was luck
+    assert np.mean(raw) > 0.05
+    assert abs(np.mean(weighted)) < np.mean(raw)
+
+
+def test_a_weak_place_keeps_its_own_noise():
+    """With hardly any jump the ratio is wild, and its large SE is the only warning."""
+    rng = np.random.default_rng(4)
+    X, df = rng.uniform(-1, 1, (12, 2)), np.full(12, 150.0)
+    se2, t = np.full(12, 0.04), np.full(12, 6.0)
+    se2[5], t[5] = 400.0, 0.3
+    nv = smooth_noise(X, se2, df, rng=rng, first_stage_t=t)
+    assert nv[5] > 100 and np.delete(nv, 5).max() < 0.4

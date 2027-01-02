@@ -560,7 +560,7 @@ def _residual_lag1_autocorr(
     }
 
 
-def _fieller(
+def fieller(
     numerator: float,
     denominator: float,
     se_numerator: float,
@@ -568,6 +568,12 @@ def _fieller(
     correlation: float,
     critical_value: float,
 ) -> tuple[str, tuple[float, float] | None, dict]:
+    """Interval for a ratio of two estimates whose errors have this correlation.
+
+    It holds every ratio for which the numerator minus the ratio times the denominator is zero
+    within its error (Fieller 1954). Returns ("interval", (low, high), {}), or another word and
+    None where these ratios are none, all, or two rays.
+    """
     critical_squared = critical_value**2
     numerator_scale = max(abs(numerator), se_numerator)
     denominator_scale = max(abs(denominator), se_denominator)
@@ -725,12 +731,8 @@ def _estimate(
     elif n_time_points is not None and n_time_points >= 2:
         critical_df = n_time_points - 1
     else:
-        critical_df = None
-    critical_value = float(
-        stats.t.isf(alpha / 2.0, critical_df)
-        if critical_df is not None
-        else stats.norm.isf(alpha / 2.0)
-    )
+        critical_df = n - p  # not positive: the estimate is refused below
+    critical_value = float(stats.t.isf(alpha / 2.0, critical_df))
     if prepared.hac is not None:
         inference = "HAC"
     elif prepared.clusters is not None:
@@ -806,7 +808,8 @@ def _estimate(
             return _nan_estimate(
                 method,
                 prepared,
-                f"cluster-robust inference needs at least two clusters in every cell: {unsupported}",
+                f"cluster-robust inference needs at least two clusters in every cell: "
+                f"{unsupported}",
                 extras,
             )
     small_cells = [
@@ -941,7 +944,7 @@ def _estimate(
                 se = float(np.divide(combined_se, abs(first_stage)))
             ci = (tau - critical_value * se, tau + critical_value * se)
     if not sharp:
-        fieller_kind, fieller_ci, fieller_extras = _fieller(
+        fieller_kind, fieller_ci, fieller_extras = fieller(
             reduced_form,
             first_stage,
             reduced_form_se,

@@ -1,11 +1,13 @@
 #!/usr/bin/env python
 """Full KDD-2018 ch.5 synthetic benchmark curves (natex phase-2 task 7).
 
-Paper protocol: 50 experiments per zeta, n = 1000, k = 50, tau = 5; zeta swept
-up to 2.5 for real-valued T and to ~5 for binary T; polynomial orders 1/2/4;
-label-noise protocol P(T_rho = T) = rho with 25 experiments per rho. Expected
-qualitative shapes: NIG and power increase with zeta; orders 2/4 mildly worse
-than 1; Bernoulli >= Normal NIG on binary T; tau-hat overestimates at low zeta.
+Protocol: 50 experiments per zeta, n = 1000, k = 50, tau = 5; zeta swept
+up to 2.5 for real-valued T and to 5 for binary T (there the paper goes to 8);
+polynomial orders 1/2/4; label noise P(T_rho = T) = rho with 25 experiments per
+rho on synthetic tables (the paper adds it to two real data sets, with k = 100).
+Expected qualitative shapes: NIG and power increase with zeta; orders 2/4 mildly
+worse than 1; Bernoulli >= Normal NIG on binary T; tau-hat overestimates at low
+zeta for real-valued T (for binary T it can also start too low).
 
 Writes ``benchmarks/out/nig_curve_{kind}.csv`` (and ``label_noise.csv`` with
 ``--label-noise``). If matplotlib is importable (optional ``plot`` extra), PNG
@@ -88,9 +90,12 @@ def _plot_label_noise(df: pd.DataFrame, path: Path) -> None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, ax = _styled_axes(plt, "Label-noise protocol: top-1 NIG vs rho", "rho = P(T_rho = T)", "NIG")
+    fig, ax = _styled_axes(plt, "Label-noise protocol: top-1 NIG vs "
+                                "rho", "rho = P(T_rho = T)", "NIG")
     sub = df.sort_values("rho")
-    ax.plot(sub["rho"], sub["nig_mean"], color=_SERIES_COLORS[0], linewidth=2, marker="o", markersize=6)
+    ax.plot(
+        sub["rho"], sub["nig_mean"], color=_SERIES_COLORS[0], linewidth=2, marker="o", markersize=6
+    )
     fig.tight_layout()
     fig.savefig(path, facecolor=_SURFACE)
     plt.close(fig)
@@ -104,7 +109,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="zeta grid (default: per-kind paper grid)")
     parser.add_argument("--degrees", type=int, nargs="+", default=(1, 2, 4))
     parser.add_argument("--models", nargs="+", default=None,
-                        help="treatment models (default: auto for real; normal+bernoulli for binary)")
+                        help="treatment models (default: auto for real; normal+bernoulli for "
+                             "binary)")
     parser.add_argument("--n-experiments", type=int, default=50)
     parser.add_argument("--n", type=int, default=1000)
     parser.add_argument("--k", type=int, default=50)

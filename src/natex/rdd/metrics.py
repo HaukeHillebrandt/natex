@@ -15,7 +15,15 @@ def _entropy(p: float) -> float:
     return float(-p * np.log2(p) - (1 - p) * np.log2(1 - p))
 
 
-def normalized_information_gain(true_D: np.ndarray, members: np.ndarray, group1: np.ndarray) -> float:
+def normalized_information_gain(
+    true_D: np.ndarray, members: np.ndarray, group1: np.ndarray
+) -> float:
+    """Share of the entropy of the true region in the neighbourhood that the split removes, 0 to 1.
+
+    The paper divides the same gain by the largest gain that k rows can have (k·H(1/2), thesis
+    section 5.3.7), natex by the entropy of the neighbourhood itself. Where 3 of 50 rows are cut
+    off exactly, the paper's value is .33 and this one is 1.0.
+    """
     t = true_D[members].astype(bool)
     h = _entropy(t.mean())
     if h == 0.0:

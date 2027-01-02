@@ -8,12 +8,12 @@ deviations logged here and in [docs/method_cards/dee.md](../method_cards/dee.md)
 
 ## What shipped
 
-- **Voronoi–KNN repair** (`dee/vknn.py`): corrected Algorithm 1 (first candidate thresholded,
-  explicit inputs, deterministic direct-projection centroids — repo risks 1–3), audit-23 tie
-  conventions, `select_m_prime` from the phase-1 fitted-null Monte Carlo, `experiment_radius`
-  audit-7 diagnostic, `balance_filter` reusing the phase-1 placebo battery, and
-  `experiment_effects` delegating to the frozen-side 2SLS (HC1, first-stage diagnostics;
-  weak instruments kept, not dropped — audit 10).
+- **Voronoi–KNN repair** (`dee/vknn.py`): Algorithm 1 as printed, without the errors of the
+  released code (first candidate thresholded, explicit inputs, deterministic direct-projection
+  centroids — repo risks 1–3), audit-23 tie conventions, `select_m_prime` from the phase-1
+  fitted-null Monte Carlo, `experiment_radius` (how large a place is), `balance_filter` reusing
+  the phase-1 placebo battery, and `experiment_effects` delegating to the frozen-side 2SLS
+  (HC1, first-stage diagnostics; weak instruments kept, not dropped — audit 10).
 - **Exact heteroskedastic GP** (`dee/gp.py`, core deps): MLL fit with analytic gradients and
   rng-seeded restarts, latent posteriors, closed-form LOO, seeded prior sampling.
 - **Stage-1 noise** (`dee/noise.py`): chi-square measurement model on SE² (audit §3 adopted),
@@ -33,7 +33,7 @@ deviations logged here and in [docs/method_cards/dee.md](../method_cards/dee.md)
   + RBF, `fit_gpytorch_mll`), posterior parity with the numpy GP analytic at fixed
   hyperparameters; `tests/test_dee_optional.py` importorskips both so the extras-free CI
   stays green.
-- **CLI**: `natex debias` (scan → optional `--q-null` M′ selection → `dee_debias` →
+- **CLI**: `natex debias` (scan → optional `--q-null` choice of candidates → `dee_debias` →
   `dee_result.json`), smoke-tested.
 - **Docs**: [DEE method card](../method_cards/dee.md), README roadmap/quickstart.
 
@@ -48,7 +48,7 @@ deviations logged here and in [docs/method_cards/dee.md](../method_cards/dee.md)
 4. `NATEX_DATA=".../RDD/data" uv run pytest -q -m backtest` — **`24 passed in 120.58s`**:
    all 15 phase-2 RDD rows and the 9 phase-3 Prop 99 tests still green. No regressions.
 5. Benchmark run of record: `uv run python benchmarks/run_dee_sim.py` (defaults: 20 seeds ×
-   lengthscales {0.2, 0.5}², n = 4000, k = 100, M′ = 40, k′ = 400, t_side = 25, grid 25,
+   lengthscales {0.2, 0.5}², n = 4000, k = 100, m_prime = 40, k′ = 400, t_side = 25, grid 25,
    stacking) — 80/80 replications finite (no degenerate pipelines), ≈ 20 min wall.
 
 ### Simulation-1 replication (run of record; medians over 20 seeds per config)
@@ -61,9 +61,10 @@ deviations logged here and in [docs/method_cards/dee.md](../method_cards/dee.md)
 | 0.5 | 0.5 | 0.852 | 0.490 | 0.260 | **0.280** | 17/20 | 20/20 |
 
 "raw" is the default core-deps T-learner (spec §8's "raw causal forest" is the paper's grf;
-the natex[ml] adapter is the drop-in equivalent — see deviation 2). The qualitative sim-1
-claim holds: the **mixture beats raw in every config's median** and the debiased model in 3
-of 4. At (0.2, 0.2) — bias surface fast-varying relative to the ~11 repaired experiments per
+the natex[ml] adapter is the drop-in equivalent — see deviation 1). In the paper both surfaces
+and all mixtures beat the causal forest in all four settings. Here only the **mixture beats
+raw in every config's median**; the debiased and the direct model do so in 3 of 4.
+At (0.2, 0.2) — bias surface fast-varying relative to the ~11 repaired experiments per
 seed — the smooth bias GP under-resolves the surface and the median debiased MSE is 0.836 vs
 raw 0.763; the stacking weight responds exactly as designed (median w_debias 0.66 there vs
 0.39 at (0.5, 0.5)), and the mixture still wins. Investigated, not widened: this is a
@@ -106,10 +107,10 @@ median winning).
 
 ## Follow-ups for phase 5+
 
-- Rural-roads-style real-data DEE backtest if a suitable public dataset with known local RDs
-  and an outcome surface materializes.
+- Rural-roads backtest: the paper's data are the replication files of Asher and Novosad, which
+  are on OpenICPSR.
 - Optional overlap-aware (influence-function) aggregation as a documented alternative to VKNN
   disjointness.
 - `run_dee_sim.py --factory forest` arm (natex[ml]) to benchmark the causal forest as the
   observational estimator alongside the T-learner.
-- Larger-|U| configs (higher n / M′) to probe the (0.2, 0.2) bias-resolution limit.
+- Larger-|U| configs (higher n / more candidates) to probe the (0.2, 0.2) bias-resolution limit.

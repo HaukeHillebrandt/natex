@@ -1,4 +1,4 @@
-"""Tests for dee/vknn.py: corrected DEE Algorithm 1 (Voronoi-KNN repair) + M' selection.
+"""Tests for dee/vknn.py: DEE Algorithm 1 (Voronoi-KNN repair) and the number of candidates.
 
 Regression targets from docs/math_audit_final.md: repo risk 1 (explicit inputs),
 risk 2 (first candidate thresholded like every other), risk 3 (deterministic

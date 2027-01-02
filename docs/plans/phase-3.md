@@ -12,7 +12,8 @@ experiments, Table 6.1), `".../RDD/docs/notes/review_data-inventory.md"`.
 
 ## Phase objective (spec §9 phase 3)
 
-1. **SuDDDS** — first public implementation of thesis ch. 6, with every audit repair:
+1. **SuDDDS** — implementation of thesis ch. 6 (we know of no other public one), with every audit
+   repair:
    heterogeneous RDiT search (Algorithms 6–8) over categorical covariate profiles with the
    double-β, corrected single-Δ, and Bernoulli observation models; control identification
    (standard DD, synthetic control, GESS Algorithm 9); validation battery (dependence-preserving
@@ -954,7 +955,7 @@ Fixture: `ds = load_or_skip("prop99")`; `windows=(5.0, 8.0, 10.0)`; `bins=4`; `r
 profiled single-Δ derivation with C̃/B̃, Bernoulli variant), Algorithms 6–9 with each audit
 repair called out (items 5, 11–19, 24 + the Eq 6.18/6.19/6.20/6.21/6.24–6.28 typos), all
 hyperparameters and defaults (W grid, restarts, bins, n_rho, exhaustive_max_values, min_side)
-with the spec-§10 note that the thesis reports none of them, deviations (state-level covariate
+with the spec-§10 note that the thesis reports only the bins, deviations (state-level covariate
 aggregation for Prop 99; composition/anticipation replacing McCrary-in-time; outcome-only
 synthetic control; Poisson count-treatment variant deferred; unbalanced-panel limits of the
 ar1_unit null), and the precise conditional statement replacing the "independent tests" claim.

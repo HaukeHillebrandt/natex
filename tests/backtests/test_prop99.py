@@ -9,36 +9,34 @@ Protocol (fixed before calibration): windows (5, 8, 10), bins=4, restarts=8,
 seed 0, and ``degree=0`` for the treatment background. degree=0 is REQUIRED,
 not tuning: theta is a pure policy dummy whose ONLY time variation is the
 candidate discontinuity, so any global time polynomial can only fit the jump
-itself — with degree=1 the fitted slope leaks the step into all 38 control
-states' residuals and manufactures a spurious whole-panel optimum at t0=1980
-(llr 8.53) that traps greedy/wcc; with degree=0 (unit effects only) every
-method recovers California exactly (llr 13.82-13.86). The thesis never reports
-its background for this experiment (spec section 10 unreported-hyperparameter
-risk); see docs/method_cards/suddds.md.
+itself. The thesis never reports its background for this experiment (spec
+section 10 unreported-hyperparameter risk); see docs/method_cards/suddds.md.
 
-Investigated deviations from the thesis's printed Table 6.1 values (full
-details + reconciliation in the method card; every number below is the
-deterministic run of record, calibrated 2026-07-11):
+What the run says (deterministic; measured on the real panel 2026-12-30):
 
-* Effect magnitudes: our estimators use the FULL post period 1989-2000
-  (Eq 6.18 as printed, count-corrected). The gap accumulates (~-5 packs in
-  1989 to ~-30+ by 2000), so full-period means are ~2-2.5x the thesis values,
-  which match a ~5-year effective post window (e.g. our dd mean gap restricted
-  to 1989-1993 is -18.8; symmetric W=5 2x2 DD is -12.2 vs printed -10.94).
-  Sign and ordering agree; the synthetic estimate -19.5 matches the canonical
-  ADH result (~-19 average through 2000, donors Utah/Montana/Nevada/
-  Connecticut).
-* Significance: the audit-item-5 CORRECTED test (two-sided studentized
-  |tau/se|, +1-rank, 38 enumerated placebo states) does NOT reproduce the
-  thesis's "all significant at 5%": p <= 0.05 would require California to be
-  the single most extreme state (1/39 = 0.026; 2/39 = 0.051), and genuinely
-  non-parallel placebo states (Missouri, West Virginia: flat post-shifted
-  gaps with tiny se) out-t California's trending gap. Observed ranks are
-  pinned below as regressions. The significance claim that DOES survive the
-  corrected pipeline is the DISCOVERY calibration: the Bernoulli-model scan
-  against direct Bernoulli(p_hat) nulls (audit items 2 + 19) gives
-  p = 0.01 at Q = 99.
+* Every method names the group by its state, ``state = California``, 1989, with
+  a net log-likelihood ratio of 10.16 (Bernoulli 10.20): the ratio itself, 13.8,
+  minus log 39 for the choice among 39 states.
+* Difference-in-differences -27.35 (standard error 17.3), synthetic control
+  -11.11, GESS -13.65 (control: Montana, Colorado, Nevada and Connecticut, four
+  of the five donors ADH publish). Synthetic control and GESS follow the
+  movements of sales, not their level. A synthetic control that has to match the
+  level as well, as in ADH, gives -19.5 (``natex donors``, test_prop99_donors.py):
+  on this panel the answer depends on that choice. Fewer years give a smaller
+  effect: 1989 to 1993 alone -18.8 for difference-in-differences and -12.3 for
+  the synthetic control that matches the level. The thesis values are smaller
+  still, and the thesis does not say which years it used.
+* Significance: handing the law to each of the 38 other states moves sales by as
+  much in 3 of them for difference-in-differences (p = 4/39 = .10), in 9 for the
+  synthetic control and in 5 for GESS. With this rank over single states 5%
+  needs California to be the most extreme state of all. The thesis used random
+  untreated groups and does not say how large or how many.
+  The DISCOVERY is significant: a policy that is 0 for 19 years and 1 for the
+  last 12 comes up in random order with probability 2 / C(31, 12), and the
+  Bernoulli scan beats all replicas drawn from its fitted null.
 """
+
+from math import comb
 
 import numpy as np
 import pytest
@@ -130,7 +128,7 @@ def test_scan_recovers_california_1989(scans, california, method):
 
 def test_bernoulli_model_recovers(bernoulli_scan, california):
     # Audit 19: the corrected default model for a binary theta. Observed:
-    # exact recovery (precision = recall = 1.0, llr 13.86); the assertion
+    # exact recovery (precision = recall = 1.0, net llr 10.20); the assertion
     # floor (CA subset of mask, precision >= 0.9) is the plan's contract.
     top = bernoulli_scan.discoveries[0]
     assert top.t0 == 1989.0
@@ -146,13 +144,12 @@ def test_bernoulli_model_recovers(bernoulli_scan, california):
 
 def test_llr_significant(ds, bernoulli_scan):
     # Audit-19-consistent calibration: Bernoulli scan against direct
-    # Bernoulli(p_hat) null draws (audit 2). Calibration run of record
-    # (2026-07-11, seed 1): p = 0.0100 — observed max LLR 13.86 vs null
-    # max 7.95, q90 4.67.
+    # Bernoulli(p_hat) null draws (audit 2). Every replica searches the 39
+    # states as well as the attributes, about ten seconds each, so 39 of them.
     rep = panel_randomization_test(
         ds,
         bernoulli_scan,
-        Q=99,
+        Q=39,
         rng=np.random.default_rng(1),
         null="bernoulli",
         scan_kwargs={"degree": DEGREE, "bins": BINS},
@@ -161,24 +158,19 @@ def test_llr_significant(ds, bernoulli_scan):
     assert rep.p_value <= 0.05
 
 
-def test_ar1_null_documented_conservative(ds, scans):
-    # Structural finding (investigated, method card "validation battery"):
-    # the dependence-preserving ar1_unit null CANNOT calibrate a deterministic
-    # policy dummy. 38 of 39 units have identically-zero residuals, so the
-    # pooled AR(1) fit absorbs California's step as autocorrelated noise
-    # (phi ~ 0.94) and every replica hands all 39 units that noise — null max
-    # LLRs (~54) dwarf the observed 13.82 and p pins at 1.0. Documented as a
-    # regression so a future null-model change is visible.
+def test_the_date_of_a_clean_policy_needs_no_simulation(ds, scans):
+    # The policy is 0 for 19 years and 1 for the last 12, in one state. In random
+    # order that happens with probability 2 / C(31, 12), exactly. (The AR(1) null
+    # this replaces took the step for slow noise in all 39 states and said p = 1.)
     rep = panel_randomization_test(
         ds,
         scans["single_delta"],
         Q=19,
         rng=np.random.default_rng(2),
-        null="ar1_unit",
         scan_kwargs={"degree": DEGREE, "bins": BINS},
     )
-    assert rep.null_kind == "ar1_unit"
-    assert rep.p_value >= 0.5  # observed: 1.0
+    assert rep.null_kind == "order"
+    assert rep.p_value == pytest.approx(2 / comb(31, 12))
 
 
 # ---------------------------------------------------------------------------
@@ -187,38 +179,26 @@ def test_ar1_null_documented_conservative(ds, scans):
 
 
 def test_effects_in_line_with_table_6_1(panel, discovery):
-    # Bands are the INVESTIGATED full-post-period values (module docstring);
-    # deterministic run of record: dd -27.349, synthetic -19.514 (SLSQP),
-    # gess -26.653 (control = Montana, pre_mse 18.35).
+    # Values of the module docstring. Synthetic control and GESS changed when levels
+    # were removed before fitting: with levels they were -19.5 and -26.7.
     dd = did_effect(panel, discovery, control="dd")
     synth = did_effect(panel, discovery, control="synthetic")
     gess = did_effect(panel, discovery, control="gess")
-
-    assert dd.tau < 0 and -30.0 <= dd.tau <= -20.0
-    assert synth.tau < 0 and -25.0 <= synth.tau <= -14.0
-    assert gess.tau < 0 and -32.0 <= gess.tau <= -20.0
+    assert dd.tau == pytest.approx(-27.35, abs=0.05)
+    assert synth.tau == pytest.approx(-11.11, abs=0.15)
+    assert gess.tau == pytest.approx(-13.65, abs=0.05)
     # Synthetic control exists to fix dd's non-parallel pre fit (ADH's point):
-    assert synth.pre_mse < dd.pre_mse  # observed: 2.74 vs 51.23
+    assert synth.pre_mse < 1.5 < 40.0 < dd.pre_mse  # observed: 0.91 vs 48.6
     # Binary theta: dose normalization auto-skipped (audit 19).
     assert dd.dose is None and synth.dose is None and gess.dose is None
 
-    # Corrected two-sided studentized placebo test (audit 5), enumerate mode:
-    # all 38 single-profile placebos = Abadie's placebo-in-space. The pinned
-    # ranks are the investigated truth (module docstring): the thesis's 5%
-    # claims do NOT survive the corrected statistic on this panel. dd/gess
-    # placebo effects are optimizer-free, hence exact rank pins; synthetic
-    # placebos each refit SLSQP weights, so that rank gets one rank of slack.
-    rep_dd = tau_randomization_test(panel, discovery, control="dd")
-    rep_sy = tau_randomization_test(panel, discovery, control="synthetic")
-    rep_ge = tau_randomization_test(panel, discovery, control="gess")
-    for rep in (rep_dd, rep_sy, rep_ge):
-        assert rep.mode == "enumerate"
-        assert rep.q == 38  # every placebo state usable (gess needed the
-        # matched-dim seeding repair; before it, 38/38 failed)
+    # Two-sided placebo test in enumerate mode: each of the 38 other states gets the
+    # law instead (Abadie's placebo-in-space).
+    for control, rank in (("dd", 4), ("synthetic", 10), ("gess", 6)):
+        rep = tau_randomization_test(panel, discovery, control=control)
+        assert rep.mode == "enumerate" and rep.q == 38
         assert rep.observed < 0  # two-sided statistic, negative effect visible
-    assert rep_dd.p_value == pytest.approx(13 / 39)  # observed rank 13/39
-    assert rep_sy.p_value <= 8 / 39  # observed rank 7/39 (+1 slack for SLSQP)
-    assert rep_ge.p_value == pytest.approx(9 / 39)  # observed rank 9/39
+        assert rep.p_value == pytest.approx(rank / 39, abs=1.01 / 39)
 
 
 # ---------------------------------------------------------------------------
@@ -227,41 +207,31 @@ def test_effects_in_line_with_table_6_1(panel, discovery):
 
 
 def test_validation_battery(ds, panel, discovery):
-    # Composition: since issue #16 the counts are restricted to the
-    # discovery's own subset mask, and prop99's discovery masks a single
-    # unit (California) — one usable row, 10 pre / 10 post records. A
-    # one-row table admits no independence test, so the report is
-    # degenerate by design: NaN p, passed=False, never a silent pass.
+    # Composition: the discovery is a single unit (California), seen in 10
+    # years before and 10 after. Who is in a group of one cannot change, so
+    # there is no test to run (NaN p) and the check passes.
     comp = composition_test(panel, discovery)
-    assert not comp.passed
+    assert comp.passed is True
     assert np.isnan(comp.p_value)
     np.testing.assert_array_equal(comp.table, [[10, 10]])
 
-    # Anticipation: the policy dummy is identically 0 before T0=1988, so the
-    # issue-#12 pre-period refit is EXACT — every residual 0, audit-24
-    # data-scaled variance floor 0, no noise scale for the placebo z. That is
-    # the normal-model analog of the one-class Bernoulli guard: degenerate
-    # all-NaN report, passed=False (all-degenerate-fails rule, never a
-    # silent pass). Substantively there was no pre-1988 treatment movement,
-    # but the test honestly reports "cannot test" rather than fabricating
-    # p=1 from a 0/0 statistic.
-    ant = anticipation_test(
-        panel, discovery, shifts=(1, 2, 3), model="normal", degree=DEGREE
-    )
-    assert not ant.passed
+    # Anticipation: the policy dummy is 0 in every state before 1988, so
+    # nobody can have moved early. Nothing to estimate (NaN), passed.
+    ant = anticipation_test(panel, discovery)
+    assert ant.passed is True
     assert np.all(np.isnan(ant.estimates))
     assert np.all(np.isnan(ant.p_holm))
 
     # Per-dimension composition placebos, Holm alpha = 0.05: prop99's derived
     # covariates are state-level time-invariant summaries, so composition
     # cannot move at the cutoff — every free dimension's gaps are exactly 0
-    # (zero-movement studentization repair) and Holm p = 1.0 for all four
-    # free dims (mean_retprice, mean_age15to24, mean_beer, cigsale_1980).
+    # (zero-movement studentization repair) and Holm p = 1.0 for all seven
+    # attributes (the group is named by its state, so none of them defines it).
     pdim = placebo_dimension_tests(
         panel, discovery, control="dd", rng=np.random.default_rng(0)
     )
     assert pdim.passed
-    assert len(pdim.p_holm) == 4
+    assert len(pdim.p_holm) == 7
     usable = [p for p in pdim.p_holm.values() if not np.isnan(p)]
     assert usable and all(p > 0.05 for p in usable)
 

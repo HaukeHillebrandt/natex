@@ -4,6 +4,7 @@ reimplemented per docs/math_audit_final.md."""
 from __future__ import annotations
 
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -59,6 +60,24 @@ class LoRD3Result:
         return self.discoveries[:m]
 
 
+def separate_places(discoveries: Sequence[Discovery]) -> list[Discovery]:
+    """The best neighbourhood of every place: one that scores higher than all it shares rows with.
+
+    Whatever shows the jump at a cutoff holds the rows next to it on both sides, so the
+    neighbourhoods around one cutoff share rows and say the same thing many times. Places have no
+    row in common, so each can be checked and measured by itself. Two cutoffs that are less than
+    a neighbourhood apart count as one place; a smaller ``k`` tells them apart.
+    """
+    ranked = sorted(discoveries, key=lambda d: d.llr, reverse=True)
+    seen = np.zeros(max((int(d.members.max()) for d in ranked), default=-1) + 1, dtype=bool)
+    places = []
+    for d in ranked:
+        if not seen[d.members].any():
+            places.append(d)
+        seen[d.members] = True  # also those of a neighbourhood that is no place of its own
+    return places
+
+
 def fit_treatment_model(X: np.ndarray, T: np.ndarray, model: str, degree: int):
     poly = PolynomialFeatures(degree=degree, include_bias=False)
     Xp = poly.fit_transform(X)
@@ -110,9 +129,8 @@ def lord3_scan(
         classes = np.unique(dataset.T[~np.isnan(dataset.T)])
         if classes.size < 2:
             # Diagnose instead of surfacing sklearn's raw "needs samples of at
-            # least 2 classes" error (dogfood finding): Dataset listwise-deletes
-            # rows with NaN in any forcing/covariate column, which can silently
-            # remove every row on one side of a cutoff.
+            # least 2 classes" error (dogfood finding): rows without a value for the
+            # running variable are not used, which can remove one side of a cutoff.
             top_loss = dataset.top_row_loss()  # issue #1: name the offenders
             detail = ""
             if top_loss:
@@ -122,11 +140,8 @@ def lord3_scan(
                 )
             raise ValueError(
                 f"treatment '{dataset.spec.treatment}' has a single class "
-                f"({classes.tolist()}) across the {dataset.n} scan rows -- "
-                "Dataset drops rows with NaN/inf in any forcing/covariate "
-                "column, which can delete every row on one side of a cutoff; "
-                "check covariate missingness (or drop the offending "
-                f"covariates){detail}"
+                f"({classes.tolist()}) across the {dataset.n} scan rows; rows without a "
+                f"value for the treatment or a running variable are not used{detail}"
             )
     X, T, Z = dataset.X, dataset.T, dataset.Z_std
     predict, kind = fit_treatment_model(X, T, model, degree)

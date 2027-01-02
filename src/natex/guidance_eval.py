@@ -28,8 +28,8 @@ from natex.intake.plans import SearchPlan
 from natex.llm import GuidanceBackend
 
 # Fixed decoy names: binary flags a blind heuristic cannot tell from a real
-# treatment. None may match the profiler's time regex (date|time|year|month|
-# quarter) or NullBackend's count-column regex (n|count|pop|...).
+# treatment. None may speak of time or match NullBackend's count-column regex
+# (n|count|pop|...).
 DECOY_NAMES = ("holiday", "eligible_flag", "promo_flag", "audit_flag", "pilot_flag", "waiver")
 
 EVAL_COLUMNS = [

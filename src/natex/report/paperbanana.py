@@ -27,14 +27,14 @@ _PAPERBANANA_EXTRA_MSG = (
 
 # design -> discovery method name (spec section 7: name the methods, not codes)
 _METHOD_NAMES = {
-    "rdd": "LoRD3 local regression-discontinuity scan",
+    "rdd": "regression-discontinuity scan after LoRD3",
     "did": "SuDDDS subset difference-in-differences scan",
 }
 
 # fixed order keeps the description deterministic across bundles
 _ESTIMATOR_LABELS = (
+    ("jump", "local linear regression on both sides of the cutoff"),
     ("2sls", "2SLS"),
-    ("wald", "Wald"),
     ("dd", "difference-in-differences"),
     ("synthetic", "synthetic control"),
     ("gess", "GESS"),
@@ -74,7 +74,7 @@ def _pipeline_description(bundle: ResultsBundle) -> str:
     methods = [_METHOD_NAMES.get(d, d) for d in designs]
     lines = [
         "natex automated natural-experiment discovery pipeline, as run:",
-        "1. Discovery scan (never reads the outcome): "
+        "1. Discovery scan (never reads a declared outcome): "
         + ("; ".join(methods) if methods else "no designs recorded")
         + ".",
     ]

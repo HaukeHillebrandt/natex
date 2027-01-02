@@ -5,8 +5,8 @@ debiased estimator beats the raw observational T-learner in truth-grid MSE.
 
 Config (the plan's CI-small cell): n=1500, k=50, m_prime=25, k_prime=250,
 t_side=15, grid=15, cate_ls = bias_ls = 0.5, harness-default
-type_probs=(0.1, 0.4, 0.4, 0.1) (see run_dee_sim.py for why the paper's
-uniform types are too weak at scaled-down n).
+type_probs=(0.1, 0.4, 0.4, 0.1) as in the paper (see run_dee_sim.py for why
+equal shares are too weak at scaled-down n).
 
 Calibration table (seeds 0..9, 2026-07-11; secs on an M-series laptop):
 
@@ -28,10 +28,10 @@ median passing margin (~22%), i.e. typical passing seeds, not the best ones
 (4 and 8 have larger margins). Runtime ~1.5 s per replication.
 
 select_m_prime path (q_null=9, same config, seeds 0..9): the 95% quantile of
-9 null max-LLRs sits near the null max, so M' is conservative -- m_prime was
+9 null max-LLRs sits near the null max, so few candidates pass -- m_prime was
 {16, 2, 9, 2, 3, 0, 2, 1, 1, 4} and only seeds 0 and 2 kept >= 3 usable
 experiments (finite MSEs). Seed 0 pinned (m_prime=16, n_exp=7, all finite);
-the small-M' seeds exercise the documented NaN-not-0.0 degenerate path
+the seeds with few candidates exercise the documented NaN-not-0.0 degenerate path
 instead, so they are not gate material.
 """
 
@@ -102,7 +102,7 @@ def test_select_m_prime_path_end_to_end():
     strong-signal DGP => m_prime > 0 and the replication completes finite."""
     row = dee_sim.run_dee_replication(QNULL_SEED, N, LS, LS, q_null=9, **CI_KW)
     assert row["m_prime"] > 0
-    # the null supplied M' (calibrated: 16), not the ignored m_prime=25 kwarg
+    # the null supplied m_prime (calibrated: 16), not the ignored m_prime=25 kwarg
     assert row["m_prime"] != CI_KW["m_prime"]
     assert row["n_experiments"] >= 3
     for key in ("mse_raw", "mse_debiased", "mse_direct", "mse_mixture"):

@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from natex.data.spec import Dataset, DatasetSpec
-from natex.did.panel import build_panel, quantile_bins
+from natex.did.panel import build_panel, fixed_attributes, quantile_bins, why_left_out
 
 # ---------------------------------------------------------------------------
 # quantile_bins
@@ -62,6 +62,9 @@ def panel_df() -> pd.DataFrame:
     )
 
 
+DIMS = ["group", "region", "income", "flag"]
+
+
 def panel_dataset() -> Dataset:
     spec = DatasetSpec(
         treatment="T",
@@ -75,7 +78,7 @@ def panel_dataset() -> Dataset:
 
 
 def test_build_panel_codes_and_dim_sizes():
-    panel = build_panel(panel_dataset(), bins=4)
+    panel = build_panel(panel_dataset(), dims=DIMS, bins=4)
     assert panel.n == 12
     assert panel.m == 4
     assert panel.codes.shape == (12, 4)
@@ -86,15 +89,67 @@ def test_build_panel_codes_and_dim_sizes():
     assert panel.dim_sizes == (2, 3, 4, 2)
 
 
+def test_the_treated_group_is_named_by_lasting_attributes_or_by_unit():
+    # sales moves over time (it could carry the outcome), rain has gaps (it would delete
+    # rows): neither may define a group. The coast and the unit itself may.
+    units = ["CA", "NY", "TX"]
+    df = pd.DataFrame({"state": np.repeat(units, 6), "year": np.tile(np.arange(6), 3)})
+    df["coast"] = (df["state"] != "TX").astype(int)
+    df["income_1990"] = df["state"].map({"CA": 30.0, "NY": 28.0, "TX": 20.0})
+    df["sales"] = np.arange(18.0)
+    df["rain"] = np.where(df["state"] == "CA", np.nan, 1.0)
+    df["T"] = ((df["state"] == "CA") & (df["year"] >= 3)).astype(float)
+    spec = DatasetSpec(treatment="T", outcome=None, forcing=[], time="year", unit="state",
+                       covariates=["year", "coast", "income_1990", "sales"])
+    panel = build_panel(Dataset(df, spec))
+    assert panel.dim_names == ["coast", "income_1990", "state"]
+    assert panel.left_out == {"sales": "the values change within a unit"}
+    assert fixed_attributes(df, "state", ["coast", "sales", "rain"]) == ["coast"]
+    assert why_left_out(df, ["rain", "sales"], "year", "state") == {
+        "rain": "some values are missing", "sales": "the values change within a unit"}
+
+
+def test_a_column_that_only_tells_the_date_names_no_group():
+    """Without a unit, "post" and "era" split every group at the date of the policy itself."""
+    year = np.repeat([2000, 2001, 2002, 2003], 6)
+    df = pd.DataFrame({"year": year, "region": list("aabbcc") * 4, "post": (year >= 2002) * 1,
+                       "era": np.where(year >= 2002, "new", "old"), "gdp": 1.5 * year,
+                       "T": np.arange(24) % 2})
+    columns = ["region", "post", "era", "gdp"]
+    spec = DatasetSpec(treatment="T", outcome=None, forcing=[], time="year", covariates=columns)
+    panel = build_panel(Dataset(df, spec))
+    assert panel.dim_names == ["region"]
+    assert panel.left_out == dict.fromkeys(columns[1:], "the values tell only the period")
+    named = df.assign(note=[f"row {i}" for i in range(24)])
+    assert why_left_out(named, ["note"], "year", None) == {
+        "note": "the values name single rows or tell the time"}
+    # with one row per date every column has one value per date, and it says nothing
+    assert build_panel(Dataset(df.assign(year=np.arange(24)), spec)).dim_names == columns
+
+
+def test_the_treatment_in_other_words_is_left_out_with_that_reason():
+    """People without units: "arm" neither names single rows nor tells the time."""
+    year, arm = np.repeat([2000, 2001, 2002, 2003], 9), np.arange(36) % 3
+    df = pd.DataFrame({"year": year, "town": list("aabbccaab") * 4} | {
+        f"drug_{name}": (arm == i) * 1 for i, name in enumerate("abc")})
+    df["label"] = np.where(arm == 0, "drug a", "no drug a")
+    spec = DatasetSpec(treatment="drug_a", outcome=None, forcing=[], time="year",
+                       covariates=["town", "drug_b", "drug_c", "label"])
+    panel = build_panel(Dataset(df, spec))
+    another = "it is another answer to the same question as drug_a (no row has both)"
+    assert panel.dim_names == ["town"] and panel.left_out == {
+        "drug_b": another, "drug_c": another, "label": "it is drug_a in other words"}
+
+
 def test_build_panel_binary_column_not_quantile_split():
-    panel = build_panel(panel_dataset(), bins=4)
+    panel = build_panel(panel_dataset(), dims=DIMS, bins=4)
     j = panel.dim_names.index("flag")
     np.testing.assert_allclose(np.asarray(panel.dim_values[j], dtype=float), [0.0, 1.0])
     np.testing.assert_array_equal(panel.codes[:, j], panel_df()["flag"].to_numpy())
 
 
 def test_build_panel_arrays_and_unit():
-    panel = build_panel(panel_dataset(), bins=4)
+    panel = build_panel(panel_dataset(), dims=DIMS, bins=4)
     np.testing.assert_allclose(panel.t, panel_df()["year"].to_numpy(dtype=float))
     np.testing.assert_allclose(panel.theta, panel_df()["T"].to_numpy(dtype=float))
     assert panel.y is not None
@@ -120,7 +175,7 @@ def test_profile_id_equal_iff_codes_equal():
         time="year",
         unit="state",
     )
-    panel = build_panel(Dataset(df, spec), bins=4)
+    panel = build_panel(Dataset(df, spec), dims=DIMS, bins=4)
     pid = panel.profile_id
     assert pid.shape == (12,)
     assert pid[0] == pid[11]
@@ -132,7 +187,7 @@ def test_profile_id_equal_iff_codes_equal():
 
 def test_subset_mask_matches_pandas_reimplementation():
     df = panel_df()
-    panel = build_panel(panel_dataset(), bins=4)
+    panel = build_panel(panel_dataset(), dims=DIMS, bins=4)
 
     def masks_for(allowed: dict[str, list]) -> list[np.ndarray]:
         out = []
@@ -157,7 +212,7 @@ def test_subset_mask_matches_pandas_reimplementation():
 
 
 def test_subset_mask_all_true_is_full_dataset():
-    panel = build_panel(panel_dataset(), bins=4)
+    panel = build_panel(panel_dataset(), dims=DIMS, bins=4)
     full = [np.ones(k, dtype=bool) for k in panel.dim_sizes]
     assert panel.subset_mask(full).all()
 
@@ -295,7 +350,7 @@ def test_issue_27_still_collapsing_raises_diagnostic():
 def test_issue_27_ordinary_times_unshifted():
     # Exactly representable times keep their original coordinates: t0 stays
     # user-facing in raw units, t_origin stays 0.
-    panel = build_panel(panel_dataset(), bins=4)
+    panel = build_panel(panel_dataset(), dims=DIMS, bins=4)
     assert panel.t_origin == 0.0
     np.testing.assert_array_equal(panel.t, np.arange(1980.0, 1992.0))
 

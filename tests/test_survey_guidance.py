@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from natex.intake.profiler import profile
 from natex.llm import GuidanceRequest, MockBackend, NullBackend
@@ -172,6 +173,35 @@ def test_hint_hygiene():
     ]
     # explicit declaration is NOT overwritten; the valid new hint merges
     assert merged.cutoffs == {"z": (1.5,), "y": (0.5,)}
+
+
+def test_an_instrument_in_words_is_a_valid_hint():
+    """Which judge or office somebody drew is the classic instrument, and it has a name."""
+    hints = {"config_hints": {"instruments": ["state", "nope"]}, "family": "iv", "run": True,
+             "reason": "cases are assigned to offices by lot"}
+    plans, merged = resolve_applicability(
+        profile(_cross_section()), None, DeclaredInputs(), MockBackend([{"families": [hints]}]))
+    assert merged.instruments == ["state"]
+    assert "nope" in plans["iv"].guidance_error and "state" not in plans["iv"].guidance_error
+
+
+def test_a_date_in_words_is_a_valid_hint():
+    """One hint with the date 2022-11-30 threw away what the analyst had said on all families."""
+    df = _cross_section().assign(day=pd.date_range("2022-01-01", periods=300).strftime("%Y-%m-%d"))
+    kink = {
+        "cutoffs": [{"column": "day", "value": "2022-07-02"}, {"column": "day", "value": "soon"}],
+        "thresholds": [{"column": "z", "value": "1.5"}],
+        "t0": "2022-07-02",
+        "treated_unit": 36,
+    }
+    plans, merged = resolve_applicability(profile(df), None, DeclaredInputs(), MockBackend([
+        {"families": [{"family": "rdd", "run": False, "reason": "assigned by lot"},
+                      {"family": "kink", "run": True, "reason": "a law", "config_hints": kink}]}]))
+    assert not plans["rdd"].run and plans["kink"].run
+    when = 2022 + 182 / 365
+    assert merged.cutoffs["day"] == pytest.approx((when,)) and merged.t0 == pytest.approx(when)
+    assert merged.thresholds == {"z": (1.5,)} and merged.treated_unit == "36"
+    assert "'soon'" in plans["kink"].guidance_error
 
 
 def test_backend_failure_falls_back():

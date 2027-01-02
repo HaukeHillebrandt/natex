@@ -1,35 +1,18 @@
-"""One-command survey runner: every method family against one dataset.
+"""One command for a table: search everything in it, then ask each of seven methods.
 
-Flow (plan task 5):
+1. The table is read once (:func:`natex.intake.study`): what every column is, which could be
+   treatments, outcomes and running variables, what was not used and why.
+2. The search (:func:`natex.sweep.sweep`) tests every column along every other one. Its
+   findings come first on the page, each with its figure.
+3. Every method family (:mod:`natex.survey.families`) whose requirements the table meets gives
+   its own verdict. A rule decides that, and an analyst with a stated reason may overrule it.
+   The cutoffs, thresholds and instruments that somebody named go to the methods, and the
+   cutoffs also to the search. DEE runs last: it checks the discontinuity result.
+4. Figures, ``survey.json``, one file per family with every number, and the page.
 
-1. Load df (csv path or DataFrame), ``declared = DeclaredInputs(...)`` from the
-   kwargs.
-2. ``fam_rngs = dict(zip(FAMILY_ORDER, rng.spawn(7)))`` FIRST (stream
-   stability), then ``intake = study(csv_or_df, context=context,
-   guidance=guidance, rng=rng, out=out_dir/"intake")`` (study-style
-   understanding; NullBackend heuristics when guidance=None; its
-   guidance_log.jsonl is the survey's log).
-3. ``plans, declared = resolve_applicability(intake.profile, None, declared,
-   wrapped_guidance, context=context)`` where wrapped_guidance appends to the
-   SAME ``out_dir/"intake"/guidance_log.jsonl`` via ``LoggedBackend``
-   (GuidanceLog appends); ``guidance_log_path`` = that file when guidance is
-   not None else None.
-4. For each family in FAMILY_ORDER: not run => FamilyResult(status = "skipped"
-   if analyst said no or heuristic inapplicable, "needs_input" if heuristic
-   needs_input and no override, reason from the plan). Run => call
-   ``_run_<family>(...)`` inside the documented isolation boundary
-   (``except Exception``; BaseException still propagates).
-5. Write per-family ``out_dir/families/<name>.json`` (jsonable full detail),
-   figures under ``out_dir/figures/`` (task 7), ``survey.json``, then reports
-   (task 8).
-
-The survey layer adds NO new inference code: rdd and did REUSE
-``natex.discover`` end to end; kink, iv, sc, bunching and dee REUSE
-``regression_kink``/``sensitivity_grid``, ``discover_instruments``,
-``unit_time_matrix``/``select_donors``/``sc_placebo_test``,
-``binned_poisson_jump`` and ``lord3_scan``/``dee_debias`` respectively.
-dee carries one runtime gate ON TOP of applicability: it only runs after a
-CREDIBLE rdd family result (there must be a validated discovery to debias).
+One generator is split before anything runs, one stream per family and one for the search,
+so that a family that does not run changes nothing for the others. A family that fails is
+reported as failed and never ends the run. :mod:`natex.survey` itself computes no statistic.
 """
 
 from __future__ import annotations
@@ -37,71 +20,35 @@ from __future__ import annotations
 import dataclasses
 import json
 import traceback
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
-from natex.data.spec import Dataset, DatasetSpec
-from natex.dee.debias import dee_debias
-
-# _effective_budget is discover's own budget resolution (defaults <- plan
-# hints <- explicit dict); dee reuses it so its scan k matches the rdd
-# family's effective budget exactly.
-from natex.discover import DiscoverReport, _effective_budget, discover
-from natex.intake.analyst import IntakeReport, outcome_candidates, study
-from natex.intake.profiler import mechanical_step_column
-from natex.iv.donors import sc_placebo_test, select_donors, unit_time_matrix
-from natex.iv.pipeline import discover_instruments
+from natex.data.files import read_table
+from natex.data.parse import (
+    decimal_comma,
+    decimal_year_to_date,
+    plain_columns,
+    spelled_out,
+    typed_frame,
+)
+from natex.intake.analyst import study
 from natex.jsonutil import jsonable
-from natex.kink import placebo_calibrated_p, placebo_kinks, regression_kink, sensitivity_grid
 from natex.llm import GuidanceBackend, GuidanceLog, LoggedBackend
-from natex.rdd.lord3 import lord3_scan
-from natex.report.survey_html import render_survey_html, render_survey_md
 from natex.survey.applicability import FamilyPlan, resolve_applicability
+from natex.survey.families import RUNNERS
+from natex.survey.families.common import FamilyResult
 from natex.survey.figures import missing_matplotlib_reason, render_family_figures
-from natex.survey.registry import FAMILIES, FAMILY_ORDER, DeclaredInputs
-from natex.validate.density import binned_poisson_jump
+from natex.survey.registry import FAMILY_ORDER, DeclaredInputs
+from natex.survey.report import write_survey_report
+from natex.sweep.report import sweep_page
+from natex.sweep.runner import sweep
 
-# Holm step-down with NaN entries excluded and preserved — the SAME
-# convention as placebo_tests/did.effects/validate.panel (plan task 6: no
-# new math, plain step-down on the vector of per-cutoff/threshold p-values).
-from natex.validate.placebo import _holm
-
-ALPHA = 0.05  # verdict gate for scan/kink/bunching p-values
-# sc placebo gate: the in-space +1-rank test has granularity 1/(n_used+1), so
-# 0.05 is often unattainable with few donors — documented coarser gate.
-SC_ALPHA = 0.10
-# Calendar-time kinks are gated on the placebo-calibrated p (kink method
-# card, "Time as the running variable"): with N shifted cutoffs the smallest
-# attainable p is 1/(N+1), so fewer than 19 positions cannot clear ALPHA.
-MIN_PLACEBO_CUTOFFS = 19
-_PLACEBO_GRID_TARGET = 49  # at most this many shifted cutoffs per declared cutoff
-
-
-@dataclass
-class FamilyResult:
-    family: str
-    # credible: ran and cleared the family's gate.
-    # null: ran, was testable, and no credible design surfaced.
-    # inconclusive: ran but could not be validly tested — refused inference
-    #   (too few placebos), a degenerate or vacuous configuration (mechanical
-    #   rediscovery of a constructed step, no scannable config, a placebo
-    #   floor above alpha). Never a negative finding.
-    # skipped | needs_input: did not run.  failed: raised.
-    status: str  # credible|null|inconclusive|skipped|needs_input|failed
-    reason: str  # one sentence, always set
-    applicability: dict = field(default_factory=dict)  # FamilyPlan serialized
-    key_numbers: dict = field(default_factory=dict)  # flat name->number (NaN -> null)
-    diagnostics: dict = field(default_factory=dict)  # extras incl. attached caveats
-    figures: dict[str, str] = field(default_factory=dict)  # name -> out_dir-relative posix path
-    no_figure_reason: str | None = None  # set whenever figures are absent or incomplete
-    details_path: str | None = None  # families/<name>.json relative to out_dir
-    error: str | None = None  # verbatim str(exc) when status == "failed"
+USABLE = ("credible", "design")  # verdicts of a discontinuity at which treatment does jump
 
 
 @dataclass
@@ -109,13 +56,14 @@ class SurveyResult:
     out_dir: Path
     families: dict[str, FamilyResult]  # ALWAYS all seven, FAMILY_ORDER order
     coverage: dict  # {"ran", "not_run", "rdd": <discover.searched or None>, "did": <...>}
-    dataset: dict  # source/n_rows/n_cols/columns_truncated/time_column/time_range
+    dataset: dict  # source, size, first columns, time column, how columns were read, not used
     natex_version: str
     seed: int | None
     created: str  # UTC isoformat — the ONLY nondeterministic survey.json field
     context: str | None
     guidance_log_path: str | None
-    report_html: str | None = None  # set by task 8
+    search: dict | None = None  # findings of the sweep, as a page (natex.report.page)
+    report_html: str | None = None
     report_md: str | None = None
 
     def to_json(self) -> str:
@@ -131,6 +79,7 @@ class SurveyResult:
             "created": self.created,
             "context": self.context,
             "guidance_log_path": self.guidance_log_path,
+            "search": self.search,
             "report_html": self.report_html,
             "report_md": self.report_md,
         }
@@ -156,6 +105,7 @@ class SurveyResult:
             created=d["created"],
             context=d.get("context"),
             guidance_log_path=d.get("guidance_log_path"),
+            search=d.get("search"),
             report_html=d.get("report_html"),
             report_md=d.get("report_md"),
         )
@@ -177,1083 +127,25 @@ def _plan_dict(plan: FamilyPlan) -> dict:
     }
 
 
-def _finite(v) -> bool:
-    return v is not None and bool(np.isfinite(v))
-
-
 def _natex_version() -> str:
     import natex  # lazy: natex/__init__ imports this module
 
     return natex.__version__
 
 
-# ---------------------------------------------------------------------------
-# Dataset construction for the rdd/did families (REUSING the intake report).
-# ---------------------------------------------------------------------------
-
-
-def _first_candidate_index(intake: IntakeReport, design: str) -> int | None:
-    ranked = intake.search_plan.ranked()
-    return next((i for i, c in enumerate(ranked) if c.design == design), None)
-
-
-def _outcome_role_columns(intake: IntakeReport) -> set[str]:
-    """Every known outcome-roled column (understanding guesses + prep roles)."""
-    roles = {col for col, role in intake.prep_plan.column_roles.items() if role == "outcome"}
-    return roles | {g.column for g in intake.understanding.outcomes}
-
-
-def _rdd_dataset(df: pd.DataFrame, intake: IntakeReport) -> Dataset:
-    """First ranked rdd candidate via ``intake.prepare``; else a constructed spec
-    mirroring ``Dataset.from_csv`` defaults (covariates = all minus outcome-role
-    columns; forcing = profiled forcing candidates minus {treatment, outcome})."""
-    idx = _first_candidate_index(intake, "rdd")
-    if idx is not None:
-        return intake.prepare(df, candidate=idx)
-    df2, _ = intake.prep_plan.apply(df)
-    profile = intake.profile
-    if not profile.treatment_candidates:
-        raise ValueError("no treatment candidate available for a constructed rdd spec")
-    treatment = profile.treatment_candidates[0]
-    outcome = next(
-        (g.column for g in intake.understanding.outcomes
-         if g.column != treatment and g.column in df2.columns),
-        None,
-    )
-    reserved = {treatment, outcome} | _outcome_role_columns(intake)
-    covariates = [c for c in df2.columns if c not in reserved]
-    forcing = [c for c in profile.forcing_candidates if c in covariates]
-    spec = DatasetSpec(
-        treatment=treatment, outcome=outcome, forcing=forcing, covariates=covariates
-    )
-    return Dataset(df2, spec)
-
-
-def _did_dataset(df: pd.DataFrame, intake: IntakeReport, declared: DeclaredInputs) -> Dataset:
-    """First ranked did candidate CONSISTENT with the declared inputs via
-    ``intake.prepare``; else a constructed spec with unit/time from the
-    declared inputs or the first profiled panel candidate (the unit column may
-    be non-numeric: it stays out of forcing).
-
-    Issue #49: declared inputs bind every family runner — a ranked did
-    candidate whose time (or unit) contradicts an explicit ``--time``/
-    ``--unit`` declaration must not shadow it (the null backend's own
-    candidate can pick a string date column and crash the family with
-    'time column must be numeric' despite a declared numeric time).
-    """
-    idx = next(
-        (
-            i
-            for i, c in enumerate(intake.search_plan.ranked())
-            if c.design == "did"
-            and (declared.time is None or c.time == declared.time)
-            and (declared.unit is None or c.unit == declared.unit)
-        ),
-        None,
-    )
-    if idx is not None:
-        return intake.prepare(df, candidate=idx)
-    df2, _ = intake.prep_plan.apply(df)
-    profile = intake.profile
-    panel = profile.panel_candidates[0] if profile.panel_candidates else (None, None)
-    unit = declared.unit or panel[0]
-    time = declared.time or panel[1]
-    if unit is None or time is None:
-        raise ValueError("no panel structure (unit, time) declared or profiled for did")
-    if not profile.treatment_candidates:
-        raise ValueError("no treatment candidate available for a constructed did spec")
-    treatment = profile.treatment_candidates[0]
-    outcome = next(
-        (g.column for g in intake.understanding.outcomes
-         if g.column not in (treatment, unit, time) and g.column in df2.columns),
-        None,
-    )
-    reserved = {treatment, outcome, unit, time} | _outcome_role_columns(intake)
-    covariates = [c for c in df2.columns if c not in reserved]
-    spec = DatasetSpec(
-        treatment=treatment, outcome=outcome, forcing=[], covariates=covariates,
-        time=time, unit=unit,
-    )
-    return Dataset(df2, spec)
-
-
-# ---------------------------------------------------------------------------
-# Per-family runners. Each returns a FamilyResult; exceptions are handled by
-# the survey()'s documented isolation boundary. ``artifacts`` is the family's
-# live-object figure payload (plan task 7): the runner stashes the arrays and
-# objects it already has in hand so the figure glue never re-reads the CSV.
-# ---------------------------------------------------------------------------
-
-
-def _scanless_result(family: str, rep: DiscoverReport, diagnostics: dict) -> FamilyResult:
-    """No scanned config: failed with the first config error verbatim, unless
-    every enumerated config was invalid — then inconclusive (nothing was
-    tested, so there is no null result to report) with a coverage reason."""
-    searched = rep.searched
-    first_error = next(
-        (r.error for r in rep.configs if r.status == "failed" and r.error), None
-    )
-    if first_error is not None:
-        return FamilyResult(
-            family=family, status="failed",
-            reason=f"no {family} configuration scanned — first config error recorded",
-            diagnostics=diagnostics, error=first_error,
-        )
-    reason = (
-        f"no {family} configuration could be scanned "
-        f"({searched['n_invalid']} invalid of {searched['n_total']} enumerated)"
-    )
-    return FamilyResult(
-        family=family, status="inconclusive", reason=reason, diagnostics=diagnostics,
-        no_figure_reason=f"no figure: no {family} configuration scanned",
-    )
-
-
-def _outcome_candidates(
-    intake: IntakeReport, df: pd.DataFrame, declared: DeclaredInputs | None = None
-) -> list[str]:
-    """Every numeric outcome guess that survives the issue-#52 role bans (plus
-    the declared time/unit), in guess order — the outcomes each discovered rdd
-    boundary is estimated against (the scan never reads any of them)."""
-    extra = () if declared is None else (declared.time, declared.unit)
-    return outcome_candidates(intake.profile, intake.understanding, df, extra_banned=extra)
-
-
-def _declared_outcomes(intake: IntakeReport) -> set[str]:
-    """Prep-plan-declared outcome columns: the only outcomes reserved from
-    the forcing space (a search-plan candidate's outcome is a guess)."""
-    return {col for col, role in intake.prep_plan.column_roles.items() if role == "outcome"}
-
-
-def _best_effects_by_outcome(rep: DiscoverReport) -> dict:
-    """Per candidate outcome, the effects at the highest-LLR scanned boundary
-    that could estimate it (an outcome used as a forcing column in one
-    configuration is estimable in another) — the "which outcome jumps where"
-    table an exhaustive scan exists to answer."""
-    table: dict = {}
-    for rec in rep.configs:
-        if rec.status != "scanned" or rec.llr is None or not np.isfinite(rec.llr):
-            continue
-        for col, block in (rec.summary.get("effects_by_outcome") or {}).items():
-            if "error" in block:
-                continue
-            current = table.get(col)
-            if current is not None and current["llr"] >= rec.llr:
-                continue
-            table[col] = {
-                "treatment": rec.candidate.treatment,
-                "forcing": list(rec.candidate.forcing),
-                "llr": rec.llr,
-                "p_value": rec.p_value,
-                **block,
-            }
-    return table
-
-
-def _run_rdd(
-    df: pd.DataFrame,
-    intake: IntakeReport,
-    declared: DeclaredInputs,
-    plan: FamilyPlan,
-    budget: dict | None,
-    fam_rng: np.random.Generator,
-    fam_dir: Path,
-    artifacts: dict,
-) -> FamilyResult:
-    ds = _rdd_dataset(df, intake)
-    # The bound outcome is a search-plan GUESS, not a declared fact, so it
-    # stays in the forcing space and is estimated as an outcome wherever it
-    # is not a role; only prep-plan-declared outcomes are reserved.
-    rep = discover(
-        ds, design="rdd", search_plan=intake.search_plan, rng=fam_rng,
-        budget=budget, out=fam_dir, profile=intake.profile,
-        outcome_candidates=_outcome_candidates(intake, df, declared),
-        known_outcomes=_declared_outcomes(intake),
-    )
-    diagnostics = {"caveats": [FAMILIES["rdd"].caveat], "searched": rep.searched}
-    best = rep.best()
-    if best is None:
-        return _scanless_result("rdd", rep, diagnostics)
-    s = best.summary
-    diagnostics["effects_by_outcome"] = _best_effects_by_outcome(rep)
-    mechanical = _mechanical_step_column(df, best.candidate.treatment, declared, intake)
-    if mechanical is not None:
-        diagnostics["mechanical_step"] = {
-            "treatment": best.candidate.treatment, "column": mechanical,
-        }
-        diagnostics["caveats"].append(
-            f"treatment {best.candidate.treatment!r} is a global deterministic step in the "
-            f"time column {mechanical!r}: the scan re-finds the design's own adoption "
-            "boundary (issue #52) — a deterministic step in time is not scan evidence of "
-            "a natural experiment"
-        )
-    # Figure payload (task 7): the glue re-scans ds at the same effective
-    # k/degree — presentational only, the randomization test is NOT re-run.
-    eff_budget = _effective_budget(intake.search_plan, budget)
-    artifacts.update(
-        ds=ds, k=int(eff_budget["k"]), degree=int(eff_budget["degree"]),
-        rng=fam_rng, summary=s,
-    )
-    p, density_p = best.p_value, s.get("density_p")
-    if mechanical is not None:
-        # The configuration is vacuous, whatever its p: nothing was tested.
-        status, reason = "inconclusive", (
-            f"mechanical rediscovery — treatment {best.candidate.treatment!r} is a "
-            f"deterministic step in the time column {mechanical!r}, not a natural experiment"
-        )
-    elif not _finite(p):
-        status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
-    elif p > ALPHA:
-        status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
-    elif s.get("placebo_passed") is False:
-        # audit 3 phrasing: a failed placebo battery demotes the discovery.
-        # Issue #34: None means the battery was VACUOUS (nothing testable) —
-        # only an actual False is a failure.
-        status, reason = "null", "descriptive only — placebo battery failed"
-    elif not _finite(density_p):
-        status, reason = (
-            "inconclusive", "density diagnostic unavailable — manipulation check not run"
-        )
-    elif density_p <= ALPHA:
-        status, reason = "null", f"density test rejects (p={density_p:.3f}) — manipulation risk"
-    else:
-        status = "credible"
-        placebo_txt = (
-            "placebo battery vacuous (no covariate was testable)"
-            if s.get("placebo_passed") is None
-            else "placebo battery passed"
-        )
-        reason = (
-            f"scan p={p:.3f} at or below {ALPHA}, {placebo_txt}, "
-            f"density p={density_p:.2f}"
-        )
-    # placebo_holm in the scan summary is a per-covariate dict; key_numbers is
-    # FLAT, so report the battery's decisive number — the min Holm-adjusted p
-    # over usable entries (plain min over the reported vector, no new math) —
-    # and keep the full dict in diagnostics. None when nothing is usable.
-    holm = s.get("placebo_holm") or {}
-    usable = [v for v in holm.values() if _finite(v)]
-    key_numbers = {
-        "llr": best.llr,
-        "p_value": p,
-        "density_p": density_p,
-        "placebo_holm": min(usable) if usable else None,
-        "n_configs_scanned": rep.searched["n_scanned"],
-    }
-    diagnostics["placebo_holm_by_covariate"] = holm
-    eff = (s.get("effects") or {}).get("2sls")
-    if eff:
-        key_numbers.update(
-            tau_2sls=eff["tau"], se_2sls=eff["se"],
-            ci_low_2sls=eff["ci"][0], ci_high_2sls=eff["ci"][1],
-        )
-    diagnostics["best_candidate"] = best.candidate.model_dump()
-    return FamilyResult(
-        family="rdd", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
-    )
-
-
-def _run_did(
-    df: pd.DataFrame,
-    intake: IntakeReport,
-    declared: DeclaredInputs,
-    plan: FamilyPlan,
-    budget: dict | None,
-    fam_rng: np.random.Generator,
-    fam_dir: Path,
-    artifacts: dict,
-) -> FamilyResult:
-    ds = _did_dataset(df, intake, declared)
-    rep = discover(
-        ds, design="did", search_plan=intake.search_plan, rng=fam_rng,
-        budget=budget, out=fam_dir, profile=intake.profile,
-        known_outcomes=_declared_outcomes(intake),
-    )
-    diagnostics = {"caveats": [FAMILIES["did"].caveat], "searched": rep.searched}
-    best = rep.best()
-    if best is None:
-        return _scanless_result("did", rep, diagnostics)
-    s = best.summary
-    # Figure payload (task 7): the glue rebuilds the panel and re-runs the
-    # scan at the same effective budget to recover the pretrend discovery.
-    artifacts.update(
-        ds=ds, budget=_effective_budget(intake.search_plan, budget),
-        rng=fam_rng, summary=s,
-    )
-    p = best.p_value
-    if not _finite(p):
-        status, reason = "inconclusive", "scan p-value unavailable — the design was not tested"
-    elif p > ALPHA:
-        status, reason = "null", f"scan p={p:.2f} above {ALPHA}"
-    elif not s.get("composition_passed"):
-        status, reason = (
-            "null", "composition check failed — the treated subset's makeup shifts at adoption"
-        )
-    elif not s.get("anticipation_passed"):
-        status, reason = (
-            "null", "anticipation check failed — pre-adoption trend break in the treated subset"
-        )
-    else:
-        status = "credible"
-        reason = f"scan p={p:.3f} at or below {ALPHA}, composition and anticipation checks passed"
-    key_numbers = {
-        "llr": best.llr,
-        "p_value": p,
-        "t0": s.get("t0"),
-        "window": s.get("window"),
-        "n_configs_scanned": rep.searched["n_scanned"],
-    }
-    for name in ("dd", "synthetic", "gess"):
-        eff = (s.get("effects") or {}).get(name)
-        if eff:
-            key_numbers[f"tau_{name}"] = eff.get("tau")
-            key_numbers[f"se_{name}"] = eff.get("se")
-            key_numbers[f"p_{name}"] = eff.get("p")
-            key_numbers[f"dose_{name}"] = eff.get("dose")  # audit 19: dose shown
-    diagnostics["best_candidate"] = best.candidate.model_dump()
-    diagnostics["subset_values"] = s.get("subset_values")
-    return FamilyResult(
-        family="did", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
-    )
-
-
-# ---------------------------------------------------------------------------
-# kink / iv / sc / bunching / dee runners (plan task 6). Shared helpers first.
-# ---------------------------------------------------------------------------
-
-_NO_OUTCOME_REASON = "no numeric outcome column identified"
-
-# audit 18: McCrary/density on calendar time is information-free when record
-# times are design-determined; composition/anticipation carry the burden.
-_AUDIT18_CAVEAT = (
-    "a density test on the calendar-time column {col!r} is information-free when "
-    "record times are design-determined (audit 18); composition and anticipation "
-    "checks are the informative diagnostics"
-)
-
-_CALENDAR_KINK_CAVEAT = (
-    "the running variable {col!r} is calendar time: this kink is a before/after "
-    "slope contrast gated on the placebo-calibrated p over shifted cutoffs — the "
-    "nominal HC1 p is oversized on serially correlated series (issue #51) and is "
-    "reported for reference only; composition and anticipation caveats apply, "
-    "not a density test (audit 18)"
-)
-
-
-def _placebo_cutoff_grid(
-    r: np.ndarray, cutoff: float, bandwidth: float,
-    n_target: int = _PLACEBO_GRID_TARGET, exclusion_frac: float = 0.25,
-) -> list[float]:
-    """Shifted placebo cutoffs for one declared cutoff: distinct running values
-    inside the central 10–90% of the support, excluding a quarter-bandwidth
-    around the true cutoff (placebos must sit away from the hypothesized
-    kink), thinned evenly to at most ``n_target``. Distinct values only —
-    two cutoffs between the same observations would be one placebo twice."""
-    finite = r[np.isfinite(r)]
-    if finite.size == 0:
-        return []
-    lo, hi = np.quantile(finite, (0.1, 0.9))
-    values = np.unique(finite)
-    keep = (values >= lo) & (values <= hi) & (np.abs(values - cutoff) > exclusion_frac * bandwidth)
-    inside = values[keep]
-    if inside.size > n_target:
-        idx = np.unique(np.linspace(0, inside.size - 1, n_target).round().astype(int))
-        inside = inside[idx]
-    return [float(v) for v in inside]
-
-
-def _numeric_columns(intake: IntakeReport) -> set[str]:
-    return {c.name for c in intake.profile.columns if c.is_numeric}
-
-
-def _time_like_columns(intake: IntakeReport) -> set[str]:
-    return {c.name for c in intake.profile.columns if c.is_time_like}
-
-
-def _first_outcome_guess(
-    intake: IntakeReport,
-    df: pd.DataFrame,
-    exclude: set[str],
-    declared: DeclaredInputs | None = None,
-) -> str | None:
-    """First Understanding outcome guess that exists, is numeric, and is not excluded.
-
-    Issue #52 hygiene: design and bookkeeping columns are never auto-assigned
-    as outcomes — the declared time and unit, profiled panel unit/time
-    columns, proposed did-structure unit/time columns, time-like columns, and
-    monotone integer counters are all banned. An analyst can still study such
-    a column deliberately through the dedicated CLIs; the survey's automatic
-    role assignment must not.
-    """
-    numeric = _numeric_columns(intake)
-    banned = set(exclude) | _time_like_columns(intake)
-    if declared is not None:
-        banned |= {c for c in (declared.time, declared.unit) if c is not None}
-    for unit_col, time_col in intake.profile.panel_candidates:
-        banned |= {unit_col, time_col}
-    for structure in intake.understanding.did_structures:
-        banned |= {structure.unit, structure.time}
-    banned |= {
-        c.name
-        for c in intake.profile.columns
-        if c.is_monotone and str(c.dtype).lower().startswith(("int", "uint"))
-    }
-    return next(
-        (g.column for g in intake.understanding.outcomes
-         if g.column not in banned and g.column in df.columns and g.column in numeric),
-        None,
-    )
-
-
-def _mechanical_step_column(
-    df: pd.DataFrame,
-    treatment: str,
-    declared: DeclaredInputs | None,
-    intake: IntakeReport,
-) -> str | None:
-    """First time column in which ``treatment`` is a global deterministic
-    monotone 0/1 step, or None (issue #52).
-
-    Such a treatment IS the design's own adoption boundary: any scan
-    "discovery" of it re-finds the construction, not a natural experiment.
-    Staggered (unit-specific) adoption is deliberately NOT flagged — the
-    per-time treated share is then strictly between 0 and 1.
-    """
-    candidates = _time_like_columns(intake)
-    if declared is not None and declared.time is not None:
-        candidates = candidates | {declared.time}
-    return mechanical_step_column(df, treatment, candidates)
-
-
-def _two_sided_p(tau: float, se: float) -> float:
-    """Normal two-sided p for tau/se; NaN — never 0.0 — when undefined."""
-    if not (np.isfinite(tau) and np.isfinite(se)) or se <= 0.0:
-        return float("nan")
-    return float(2.0 * stats.norm.sf(abs(tau / se)))
-
-
-def _nanmean(a) -> float:
-    """Mean over finite entries; NaN (never 0.0, never a warning) when none."""
-    arr = np.asarray(a, dtype=float).ravel()
-    finite = arr[np.isfinite(arr)]
-    return float(finite.mean()) if finite.size else float("nan")
-
-
-def _min_holm(p_values: dict[str, float]) -> tuple[dict[str, float], float]:
-    """Holm-adjust the vector; return (adjusted dict, min finite adjusted p or NaN)."""
-    p_holm = _holm(p_values)
-    usable = [v for v in p_holm.values() if np.isfinite(v)]
-    return p_holm, (min(usable) if usable else float("nan"))
-
-
-def _run_kink(
-    df: pd.DataFrame,
-    intake: IntakeReport,
-    declared: DeclaredInputs,
-    plan: FamilyPlan,
-    budget: dict | None,
-    fam_rng: np.random.Generator,
-    fam_dir: Path,
-    artifacts: dict,
-) -> FamilyResult:
-    numeric = _numeric_columns(intake)
-    time_like = _time_like_columns(intake)
-    caveats = [FAMILIES["kink"].caveat]
-    skipped: dict[str, str] = {}  # per-cutoff recorded reasons (plan task 6)
-    used_cutoffs: dict[str, float] = {}
-    per_cutoff: dict[str, dict] = {}
-    sensitivity: dict[str, list[dict]] = {}
-    sensitivity_errors: dict[str, str] = {}
-    p_values: dict[str, float] = {}
-    saw_no_outcome = False
-
-    for col, cuts in declared.cutoffs.items():
-        if col not in df.columns:
-            skipped[col] = f"cutoff column {col!r} not in the dataset"
-            continue
-        if col not in numeric:
-            skipped[col] = f"cutoff column {col!r} is not numeric"
-            continue
-        outcome = _first_outcome_guess(intake, df, exclude={col}, declared=declared)
-        if outcome is None:
-            saw_no_outcome = True
-            skipped[col] = _NO_OUTCOME_REASON
-            continue
-        r = df[col].to_numpy(dtype=float)
-        y = df[outcome].to_numpy(dtype=float)
-        for cut in cuts:
-            c = float(cut)
-            # Issue #48: several cutoffs may share one column; results keep
-            # the bare column key for the single-declaration case and
-            # qualify as ``col=value`` only under multiplicity.
-            key = col if len(cuts) == 1 else f"{col}={c:g}"
-            # Documented default with NO optimality claim: the median absolute
-            # distance to the cutoff puts about half the sample in-window.
-            bw = float(np.nanquantile(np.abs(r - c), 0.5))
-            if not (np.isfinite(bw) and bw > 0.0):
-                skipped[key] = (
-                    "default bandwidth (median |running - cutoff|) is not finite and positive"
-                )
-                continue
-            try:
-                est = regression_kink(y, r, policy_kink=1.0, cutoff=c, bandwidth=bw)
-            except (ValueError, np.linalg.LinAlgError) as exc:
-                skipped[key] = f"kink fit failed: {exc}"
-                continue
-            used_cutoffs[key] = c
-            # With policy_kink=1, tau IS the reduced-form outcome slope kink
-            # (right-minus-left, kink-card convention).
-            nominal_p = _two_sided_p(est.tau, est.se)
-            per_cutoff[key] = {
-                "cutoff": c, "outcome": outcome, "tau": est.tau, "se": est.se,
-                "ci": list(est.ci), "bandwidth": bw, "n_used": est.n_used,
-                "p_value": nominal_p, "nominal_p": nominal_p, "inference": "nominal_hc1",
-            }
-            if col in time_like:
-                # Calendar time: the gate is the placebo-calibrated p over
-                # shifted cutoffs (kink method card); HC1 is nominal only.
-                grid_cutoffs = _placebo_cutoff_grid(r, c, bw)
-                calibrated = float("nan")
-                n_placebos, floor, size = 0, float("nan"), float("nan")
-                if grid_cutoffs:
-                    try:
-                        grid = placebo_kinks(y, r, grid_cutoffs, bandwidth=bw)
-                    except (ValueError, np.linalg.LinAlgError) as exc:
-                        per_cutoff[key]["placebo_error"] = str(exc)
-                    else:
-                        n_placebos = grid.n_evaluated
-                        floor, size = grid.min_attainable_p, grid.empirical_size
-                        if n_placebos >= MIN_PLACEBO_CUTOFFS:
-                            calibrated = placebo_calibrated_p(est, grid)
-                per_cutoff[key].update({
-                    "inference": "placebo_calibrated",
-                    "p_value": calibrated,
-                    "placebo_calibrated_p": calibrated,
-                    "n_placebos": n_placebos,
-                    "min_attainable_p": floor,
-                    "placebo_rejection_rate": size,  # empirical size at nominal ALPHA
-                })
-                if n_placebos < MIN_PLACEBO_CUTOFFS:
-                    per_cutoff[key]["inference_note"] = (
-                        f"only {n_placebos} usable placebo cutoff positions: the calibrated "
-                        f"floor 1/(n+1) sits above {ALPHA}, so this cutoff is not gateable"
-                    )
-                p_values[key] = calibrated
-            else:
-                p_values[key] = nominal_p
-            # Figure payload (task 7): kink_fit_plot per usable cutoff.
-            artifacts.setdefault("cutoffs", []).append({
-                "key": key, "column": col, "running": r, "outcome_values": y, "cutoff": c,
-                "bandwidth": bw, "estimate": est,
-            })
-            bws = [0.5 * bw, bw, 2.0 * bw]
-            try:
-                grid = sensitivity_grid(y, r, bandwidths=bws, policy_kink=1.0, cutoff=c)
-                sensitivity[key] = [
-                    {"bandwidth": h, "tau": g.tau, "se": g.se}
-                    for h, g in zip(bws, grid, strict=True)
-                ]
-            except (ValueError, np.linalg.LinAlgError) as exc:
-                sensitivity_errors[key] = str(exc)
-        if col in time_like:
-            caveats.append(_CALENDAR_KINK_CAVEAT.format(col=col))
-
-    # Issue #52: the survey kink pools ALL rows — with a binary group column
-    # in the data, a treated-vs-control (group DiK) contrast is out of its
-    # vocabulary, and a pooled null must say so instead of implying it.
-    group_columns = [
-        c for c in intake.profile.treatment_candidates if c in df.columns
-    ]
-    if group_columns and per_cutoff:
-        caveats.append(
-            f"binary group column(s) {group_columns} present: the pooled survey kink "
-            "cannot express a group (difference-in-kinks) contrast, so a pooled null "
-            "does not rule out a group-specific kink — run "
-            "natex kink --design dik --group <col> for that contrast"
-        )
-
-    diagnostics = {
-        "caveats": caveats, "cutoffs": used_cutoffs, "per_cutoff": per_cutoff,
-        "sensitivity": sensitivity,
-    }
-    if skipped:
-        diagnostics["skipped_cutoffs"] = skipped
-    if sensitivity_errors:
-        diagnostics["sensitivity_errors"] = sensitivity_errors
-
-    if not per_cutoff:
-        reason = _NO_OUTCOME_REASON if saw_no_outcome else (
-            "no usable declared cutoff ("
-            + "; ".join(f"{c}: {r}" for c, r in skipped.items()) + ")"
-        )
-        return FamilyResult(
-            family="kink", status="needs_input", reason=reason,
-            diagnostics=diagnostics,
-        )
-
-    p_holm, min_holm = _min_holm(p_values)
-    diagnostics["p_holm"] = p_holm
-    m = len(p_values)
-    calibrated_keys = [k for k, d in per_cutoff.items() if d["inference"] == "placebo_calibrated"]
-    label = "placebo-calibrated kink p" if calibrated_keys else "kink p"
-    floored = {
-        k: per_cutoff[k]["n_placebos"]
-        for k in calibrated_keys
-        if per_cutoff[k]["n_placebos"] < MIN_PLACEBO_CUTOFFS
-    }
-    if not np.isfinite(min_holm):
-        status = "inconclusive"
-        if floored:
-            detail = ", ".join(f"{k}: {n}" for k, n in floored.items())
-            reason = (
-                "calendar-time kink not gateable: too few placebo cutoff positions for a "
-                f"placebo-calibrated p at or below {ALPHA} ({detail}; {MIN_PLACEBO_CUTOFFS} "
-                "needed) — the nominal HC1 p is not trusted on a calendar-time running variable"
-            )
-        else:
-            reason = "kink fits degenerate — no finite kink p-value at any declared cutoff"
-    elif min_holm <= ALPHA:
-        status = "credible"
-        reason = (
-            f"min Holm-adjusted {label}={min_holm:.3g} at or below {ALPHA} "
-            f"across {m} declared cutoff(s)"
-        )
-    else:
-        status = "null"
-        reason = (
-            f"min Holm-adjusted {label}={min_holm:.2f} above {ALPHA} "
-            f"across {m} declared cutoff(s)"
-        )
-        if group_columns:
-            reason += " (pooled across groups; a group-DiK contrast is not expressible here)"
-    first = per_cutoff[next(iter(per_cutoff))]
-    key_numbers = {
-        "tau": first["tau"], "se": first["se"],
-        "ci_low": first["ci"][0], "ci_high": first["ci"][1],
-        "bandwidth": first["bandwidth"], "n_used": first["n_used"],
-        "p_value": first["p_value"], "min_holm_p": min_holm,
-    }
-    if first["inference"] == "placebo_calibrated":
-        key_numbers.update(
-            nominal_p=first["nominal_p"],
-            placebo_calibrated_p=first["placebo_calibrated_p"],
-            n_placebos=first["n_placebos"],
-        )
-    return FamilyResult(
-        family="kink", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
-    )
-
-
-def _run_iv(
-    df: pd.DataFrame,
-    intake: IntakeReport,
-    declared: DeclaredInputs,
-    plan: FamilyPlan,
-    budget: dict | None,
-    fam_rng: np.random.Generator,
-    fam_dir: Path,
-    artifacts: dict,
-) -> FamilyResult:
-    numeric = _numeric_columns(intake)
-    treatment = next(
-        (g.column for g in intake.understanding.treatments if g.column in df.columns),
-        None,
-    )
-    if treatment is None:
-        if not intake.profile.treatment_candidates:
-            raise ValueError("no treatment candidate available for the iv family")
-        treatment = intake.profile.treatment_candidates[0]
-
-    dropped: dict[str, str] = {}
-    pool: list[str] = []
-    for col in declared.instruments:
-        if col not in df.columns:
-            dropped[col] = "not in the dataset"
-        elif col not in numeric:
-            dropped[col] = "not numeric"
-        elif col == treatment:
-            dropped[col] = "is the treatment column"
-        else:
-            pool.append(col)
-    if not pool:
-        reason = (
-            "no usable declared instrument column ("
-            + "; ".join(f"{c}: {r}" for c, r in dropped.items()) + ")"
-        )
-        return FamilyResult(
-            family="iv", status="needs_input", reason=reason,
-            diagnostics={"caveats": [FAMILIES["iv"].caveat],
-                         "dropped_instruments": dropped},
-        )
-    outcome = _first_outcome_guess(intake, df, exclude={treatment, *pool}, declared=declared)
-
-    res = discover_instruments(
-        df, treatment, pool, outcome=outcome, honest=True, rng=fam_rng
-    )
-    search, est = res.search, res.estimate
-    diagnostics = {
-        "caveats": [FAMILIES["iv"].caveat],
-        "honest_split": (
-            f"instruments selected on a {res.n_discovery}-row discovery half and "
-            f"estimated on a held-out {res.n_estimation}-row half"
-        ),
-        "treatment": treatment, "outcome": outcome, "pool": pool,
-        "selected": list(search.selected),
-        "first_stage_F_discovery": search.first_stage_F,
-        "partial_r2_discovery": search.partial_r2,
-    }
-    if dropped:
-        diagnostics["dropped_instruments"] = dropped
-    key_numbers: dict = {
-        "n_selected": len(search.selected),
-        "first_stage_F": est.first_stage_F if est is not None else search.first_stage_F,
-        "partial_r2": est.partial_r2 if est is not None else search.partial_r2,
-        "n_discovery": res.n_discovery, "n_estimation": res.n_estimation,
-    }
-    if est is not None:
-        key_numbers.update(
-            tau=est.tau, se=est.se, ci_low=est.ci[0], ci_high=est.ci[1],
-            j_p=est.j_p, ar_kind=est.ar_kind,
-        )
-        if est.ar_ci is not None:
-            key_numbers.update(ar_ci_low=est.ar_ci[0], ar_ci_high=est.ar_ci[1])
-        # Figure payload (task 7): forest of the 2SLS row (+ finite AR interval).
-        artifacts["estimate"] = est
-
-    if not search.selected:
-        status, reason = "null", "no instrument selected from the declared pool"
-    elif search.weak or (est is not None and est.weak_instrument):
-        # audit 10: first-stage relevance is measured, never assumed — a weak
-        # first stage on EITHER half demotes the family.
-        weak_f = search.first_stage_F if search.weak else est.first_stage_F
-        half = "discovery" if search.weak else "estimation"
-        status = "null"
-        if _finite(weak_f):
-            reason = (
-                f"weak first stage (F={weak_f:.1f} on the {half} half) — "
-                "instrument relevance not established (audit 10)"
-            )
-        else:
-            reason = (
-                f"first-stage F unavailable on the {half} half — "
-                "instrument relevance not established (audit 10)"
-            )
-    else:
-        f_used = key_numbers["first_stage_F"]
-        tail = (
-            " (selection only — no outcome column identified)"
-            if est is None else " on the held-out estimation half"
-        )
-        status = "credible"
-        reason = (
-            f"{len(search.selected)} instrument(s) selected with "
-            f"first-stage F={f_used:.1f}{tail}"
-        )
-    return FamilyResult(
-        family="iv", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
-        no_figure_reason=(
-            "no figure: selection-only run (no outcome column)"
-            if outcome is None else None
-        ),
-    )
-
-
-def _run_sc(
-    df: pd.DataFrame,
-    intake: IntakeReport,
-    declared: DeclaredInputs,
-    plan: FamilyPlan,
-    budget: dict | None,
-    fam_rng: np.random.Generator,
-    fam_dir: Path,
-    artifacts: dict,
-) -> FamilyResult:
-    profile = intake.profile
-    panel = profile.panel_candidates[0] if profile.panel_candidates else (None, None)
-    unit = declared.unit or panel[0]
-    time = declared.time or panel[1]
-    if unit is None or time is None:
-        raise ValueError("no panel structure (unit, time) declared or profiled for sc")
-    outcome = _first_outcome_guess(
-        intake, df, exclude={unit, time, *profile.treatment_candidates}, declared=declared
-    )
-    diagnostics: dict = {
-        "caveats": [FAMILIES["sc"].caveat], "unit": unit, "time": time,
-        "outcome": outcome,
-    }
-    if outcome is None:
-        return FamilyResult(
-            family="sc", status="needs_input", reason=_NO_OUTCOME_REASON,
-            diagnostics=diagnostics,
-        )
-    Y, units, times = unit_time_matrix(df, unit, time, outcome)
-
-    treated = declared.treated_unit
-    t0 = declared.t0
-    if treated is None or t0 is None:
-        tcol = next((c for c in profile.treatment_candidates if c in df.columns), None)
-        if tcol is None:
-            return FamilyResult(
-                family="sc", status="needs_input",
-                reason=(
-                    "could not identify a treated unit (no binary treatment column "
-                    "profiled); provide treated_unit/t0 via guidance"
-                ),
-                diagnostics=diagnostics,
-            )
-        t_on = df[tcol].to_numpy(dtype=float) == 1.0
-        if treated is None:
-            ever = pd.unique(df.loc[t_on, unit])  # per-unit ever-treated set
-            if len(ever) == 0:
-                return FamilyResult(
-                    family="sc", status="needs_input",
-                    reason=(
-                        f"could not identify a treated unit from {tcol!r} "
-                        "(no row has value 1); provide treated_unit/t0 via guidance"
-                    ),
-                    diagnostics=diagnostics,
-                )
-            if len(ever) > 1:
-                # Issue #50: a treated indicator marking several units is a
-                # legitimate design — aggregate the ever-treated units into
-                # one treated series (mean by time) instead of refusing.
-                treated_units = [str(u) for u in ever]
-                mask = np.isin(units, ever)
-                block = Y[mask]
-                finite = np.isfinite(block)
-                counts = finite.sum(axis=0)
-                sums = np.where(finite, block, 0.0).sum(axis=0)
-                aggregate_row = np.where(counts > 0, sums / np.maximum(counts, 1), np.nan)
-                treated = f"aggregate({len(treated_units)} treated units)"
-                Y = np.vstack([Y[~mask], aggregate_row])
-                units = np.append(units[~mask], treated)
-                adoption = sorted(
-                    float(df.loc[t_on & (df[unit] == u), time].min()) for u in ever
-                )
-                diagnostics["treated_units_aggregated"] = treated_units
-                diagnostics["treated_adoption_times"] = adoption
-                caveat = (
-                    f"multi-treated aggregate: {treated_units} pooled as the per-time "
-                    "mean outcome; unit-level effect heterogeneity is not identified"
-                )
-                if len(set(adoption)) > 1:
-                    caveat += (
-                        f"; adoption is staggered ({adoption}) and t0 uses the "
-                        "earliest adoption"
-                    )
-                diagnostics["caveats"].append(caveat)
-            else:
-                treated = ever[0]
-        if t0 is None:
-            t0 = float(df.loc[t_on, time].min())  # min(time where T == 1)
-    t0 = float(t0)
-    diagnostics["treated_unit"] = treated
-    diagnostics["t0"] = t0
-
-    sel = select_donors(Y, units, times, treated, t0)
-    if "failure" in sel.extras:
-        failure = str(sel.extras["failure"])
-        return FamilyResult(
-            family="sc", status="failed", reason=failure, error=failure,
-            diagnostics=diagnostics,
-        )
-    treated = sel.treated_unit
-    diagnostics["treated_unit"] = treated
-    # Figure payload (task 7): per-period treated-minus-synthetic gap.
-    artifacts.update(times=sel.times, gaps=sel.effect_by_time, t0=t0)
-    rep = sc_placebo_test(Y, units, times, treated, t0)
-    diagnostics["n_skipped_placebos"] = rep.n_skipped
-    key_numbers = {
-        "att_post": sel.att_post, "pre_rmspe": sel.pre_rmspe,
-        "post_rmspe": sel.post_rmspe, "ratio_treated": rep.ratio_treated,
-        "p_value": rep.p_value, "n_donors": len(sel.donors),
-        "n_placebos": len(rep.ratios),
-    }
-    p = rep.p_value  # audit 5: the +1-rank RMSPE-ratio p, verbatim
-    if not _finite(p):
-        status, reason = (
-            "inconclusive",
-            "too few usable placebos (<5) for the RMSPE-ratio placebo test — not tested",
-        )
-    elif p <= SC_ALPHA:
-        status = "credible"
-        reason = f"in-space placebo RMSPE-ratio p={p:.3f} at or below {SC_ALPHA}"
-    else:
-        status = "null"
-        reason = f"in-space placebo RMSPE-ratio p={p:.2f} above {SC_ALPHA}"
-    return FamilyResult(
-        family="sc", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
-    )
-
-
-def _run_bunching(
-    df: pd.DataFrame,
-    intake: IntakeReport,
-    declared: DeclaredInputs,
-    plan: FamilyPlan,
-    budget: dict | None,
-    fam_rng: np.random.Generator,
-    fam_dir: Path,
-    artifacts: dict,
-) -> FamilyResult:
-    numeric = _numeric_columns(intake)
-    time_like = _time_like_columns(intake)
-    caveats = [FAMILIES["bunching"].caveat]
-    skipped: dict[str, str] = {}
-    per_threshold: dict[str, dict] = {}
-    p_values: dict[str, float] = {}
-
-    for col, thrs in declared.thresholds.items():
-        if col not in df.columns:
-            skipped[col] = f"threshold column {col!r} not in the dataset"
-            continue
-        if col not in numeric:
-            skipped[col] = f"threshold column {col!r} is not numeric"
-            continue
-        for thr in thrs:
-            t = float(thr)
-            # Issue #48 key convention: bare column when one declared value,
-            # ``col=value`` under multiplicity.
-            key = col if len(thrs) == 1 else f"{col}={t:g}"
-            s = df[col].to_numpy(dtype=float) - t
-            # drops non-finite s itself; issue #42: an analyst-declared window
-            # restricts the fit to |s| <= window (local jump, not full support)
-            rep = binned_poisson_jump(s, window=declared.bunching_window)
-            p_values[key] = rep.p_value
-            per_threshold[key] = {
-                "threshold": t, "p_value": rep.p_value, "theta": rep.theta,
-                "se": rep.se, "window": declared.bunching_window,
-                "n_finite": int(np.isfinite(s).sum()),
-                # issue #44 audit trail: side counts and the refusal reason
-                "n_left": rep.n_left, "n_right": rep.n_right, "note": rep.note,
-            }
-            # Figure payload (task 7): bunching_hist per usable threshold.
-            artifacts.setdefault("thresholds", []).append({
-                "key": key, "column": col, "values": df[col].to_numpy(dtype=float),
-                "threshold": t, "p_value": rep.p_value,
-            })
-        if col in time_like:
-            caveats.append(_AUDIT18_CAVEAT.format(col=col))
-
-    diagnostics: dict = {"caveats": caveats, "per_threshold": per_threshold}
-    if skipped:
-        diagnostics["skipped_thresholds"] = skipped
-    if not per_threshold:
-        reason = (
-            "no usable declared threshold ("
-            + "; ".join(f"{c}: {r}" for c, r in skipped.items()) + ")"
-        )
-        return FamilyResult(
-            family="bunching", status="needs_input", reason=reason,
-            diagnostics=diagnostics,
-        )
-
-    p_holm, min_holm = _min_holm(p_values)
-    diagnostics["p_holm"] = p_holm
-    if not np.isfinite(min_holm):
-        status = "inconclusive"
-        reason = "density fits degenerate at every declared threshold"
-    elif min_holm <= ALPHA:
-        status = "credible"
-        reason = (
-            "density discontinuity at a declared threshold — bunching/manipulation "
-            f"signal (min Holm-adjusted p={min_holm:.3g})"
-        )
-    else:
-        status = "null"
-        reason = (
-            "no density discontinuity at the declared threshold(s) "
-            f"(min Holm-adjusted p={min_holm:.2f})"
-        )
-    first = per_threshold[next(iter(per_threshold))]
-    key_numbers = {
-        "p_value": first["p_value"], "theta": first["theta"],
-        "n_finite": first["n_finite"], "min_holm_p": min_holm,
-    }
-    return FamilyResult(
-        family="bunching", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
-    )
-
-
-# dee query lattice: fewer points per forcing dim than the CLI debias
-# default (15) — the survey favors breadth over surface resolution.
-_DEE_GRID = 8
-
-
-def _run_dee(
-    df: pd.DataFrame,
-    intake: IntakeReport,
-    declared: DeclaredInputs,
-    plan: FamilyPlan,
-    budget: dict | None,
-    fam_rng: np.random.Generator,
-    fam_dir: Path,
-    artifacts: dict,
-) -> FamilyResult:
-    # The survey() loop already gated on a CREDIBLE rdd family result; this
-    # runner rebuilds the same rdd Dataset and debiases over its discoveries.
-    ds = _rdd_dataset(df, intake)
-    eff = _effective_budget(intake.search_plan, budget)
-    scan = lord3_scan(ds, k=int(eff["k"]), degree=1, rng=fam_rng)
-    # query lattice: _DEE_GRID points per forcing dim over observed ranges
-    axes = [
-        np.linspace(ds.Z[:, j].min(), ds.Z[:, j].max(), _DEE_GRID)
-        for j in range(ds.Z.shape[1])
-    ]
-    mesh = np.meshgrid(*axes, indexing="ij")
-    query = np.column_stack([m.ravel() for m in mesh])
-    res = dee_debias(
-        ds, query, scan, m_prime=min(10, len(scan.discoveries)), rng=fam_rng
-    )
-    n_experiments = len(res.vknn.experiments)
-    n_used = int(np.asarray(res.used, dtype=bool).sum())
-    # Figure payload (task 7): forest of per-experiment local-2SLS taus.
-    artifacts.update(
-        tau=[e.tau for e in res.effects], se=[e.se for e in res.effects]
-    )
-    key_numbers = {
-        "w_debias": res.weights.w_debias,
-        "n_experiments": n_experiments,
-        "n_experiments_used": n_used,
-        "mean_cate_raw": _nanmean(res.cate_raw),
-        "mean_cate_debiased": _nanmean(res.cate_debiased),
-        "mean_cate_direct": _nanmean(res.cate_direct),
-    }
-    diagnostics = {
-        "caveats": [FAMILIES["dee"].caveat],
-        "weights_strategy": res.weights.strategy,
-        "scan_k": int(eff["k"]),
-        "n_query": int(query.shape[0]),
-        "n_experiments_used_bias": res.diagnostics.get("n_experiments_used_bias"),
-        "dropped_experiments": res.diagnostics.get("dropped"),
-    }
-    if "reason" in res.diagnostics:
-        # A degenerate experiment ensemble is a surface that could not be fitted.
-        status, reason = "inconclusive", str(res.diagnostics["reason"])
-    else:
-        # Documented status-semantics stretch: dee is a surface fit, not a
-        # hypothesis test — "credible" here means the fit completed with a
-        # usable experiment ensemble (the method card explains).
-        status = "credible"
-        reason = f"debiased CATE surface fitted over {n_used} experiments"
-    return FamilyResult(
-        family="dee", status=status, reason=reason,
-        key_numbers=key_numbers, diagnostics=diagnostics,
-    )
-
-
-# ---------------------------------------------------------------------------
-# survey()
-# ---------------------------------------------------------------------------
-
-
-def _dataset_meta(df: pd.DataFrame, source: str, declared: DeclaredInputs, intake) -> dict:
+def _spelled_out(df: pd.DataFrame, declared: dict | None) -> dict:
+    """Declared values as the cells of their columns say: see :func:`spelled_out`."""
+    df, out = plain_columns(df), dict(declared or {})
+    comma = bool(out) and decimal_comma(df)
+    for c in [c for c in out if c in df]:
+        several = isinstance(out[c], Iterable) and not isinstance(out[c], str)
+        out[c] = [spelled_out(v, df[c], comma) for v in (out[c] if several else [out[c]])]
+    return out
+
+
+def _dataset_meta(raw: pd.DataFrame, df: pd.DataFrame, source: str, declared: DeclaredInputs,
+                  intake) -> dict:
+    """What there was to work with. ``df`` is the typed ``raw``, with a column per category."""
     time_col = declared.time or next(
         (c.name for c in intake.profile.columns if c.is_time_like), None
     )
@@ -1262,14 +154,36 @@ def _dataset_meta(df: pd.DataFrame, source: str, declared: DeclaredInputs, intak
         col = df[time_col].dropna()
         if len(col):
             time_range = [col.min(), col.max()]
+            if intake.read_as.get(time_col) == "date":
+                time_range = [decimal_year_to_date(x).date().isoformat() for x in time_range]
     return {
         "source": source,
-        "n_rows": int(len(df)),
-        "n_cols": int(df.shape[1]),
-        "columns_truncated": [str(c) for c in df.columns[:20]],
+        "n_rows": int(len(raw)),
+        "n_cols": int(raw.shape[1]),
+        "columns_truncated": [str(c) for c in raw.columns[:20]],
         "time_column": time_col,
         "time_range": time_range,
+        "read_as": dict(intake.read_as),
+        "not_searched_along": dict(intake.profile.not_scanned),
+        "preparation": [*raw.attrs.get("notes", []), *intake.prep_log],
+        "advice_not_used": list(intake.guidance_errors),
     }
+
+
+def _search(df: pd.DataFrame, declared: DeclaredInputs, out_dir: Path, notes: list[str],
+            **options) -> dict | None:
+    """The exhaustive search; the cutoffs and thresholds somebody named are tested as such."""
+    named = [(column, value, None) for where in (declared.cutoffs, declared.thresholds)
+             for column, values in where.items() for value in values]
+    for at in (named, []) if named else ([],):
+        try:
+            found = sweep(df, at=list(dict.fromkeys(at)), targets=declared.outcomes or None,
+                          **options)
+        except ValueError as exc:  # e.g. a cutoff outside the data: the methods say so too
+            notes.append(f"the search ignored what was named in advance: {exc}")
+            continue
+        return sweep_page([found], out_dir, workers=options["workers"])
+    return None
 
 
 def survey(
@@ -1286,6 +200,11 @@ def survey(
     instruments: list[str] | None = None,
     thresholds: dict[str, float | Sequence[float]] | None = None,
     bunching_window: float | None = None,  # issue #42: |x - threshold| <= window
+    treatment: str | None = None,  # default: every 0/1 column in turn
+    outcomes: Sequence[str] | None = None,  # default: every candidate outcome
+    search: bool = True,  # False runs only the seven methods
+    replicas: int = 499,  # of the search, see natex.sweep
+    workers: int = 1,  # processes of the search; the result does not depend on it
     seed: int | None = None,  # metadata only; rng governs randomness
 ) -> SurveyResult:
     """Run every applicable method family against one dataset; see module docstring."""
@@ -1294,19 +213,24 @@ def survey(
     out_dir = Path(out_dir)
     if isinstance(csv_or_df, (str, Path)):
         source = str(csv_or_df)
-        df = pd.read_csv(csv_or_df)
+        df = read_table(csv_or_df)
     else:
         source = "<dataframe>"
         df = csv_or_df
+    raw, (df, _) = df, typed_frame(df)
+    unknown = [c for c in (time, unit, treatment, *(outcomes or ())) if c and c not in df.columns]
+    if unknown:
+        raise ValueError(f"declared columns not in the table: {unknown}")
     declared = DeclaredInputs(
-        time=time, unit=unit,
-        cutoffs=dict(cutoffs or {}), instruments=list(instruments or []),
-        thresholds=dict(thresholds or {}), bunching_window=bunching_window,
+        time=time, unit=unit, treatment=treatment, outcomes=tuple(outcomes or ()),
+        cutoffs=_spelled_out(raw, cutoffs), instruments=list(instruments or []),
+        thresholds=_spelled_out(raw, thresholds), bunching_window=bunching_window,
     )
 
     # ONE upfront spawn in registry order, BEFORE any other rng use: a skipped
-    # family never shifts another family's stream.
-    fam_rngs = dict(zip(FAMILY_ORDER, rng.spawn(7), strict=True))
+    # family never shifts another family's stream. The last stream is the search's.
+    *streams, search_rng = rng.spawn(len(FAMILY_ORDER) + 1)
+    fam_rngs = dict(zip(FAMILY_ORDER, streams, strict=True))
 
     intake = study(csv_or_df, context=context, guidance=guidance, rng=rng,
                    out=out_dir / "intake")
@@ -1321,6 +245,14 @@ def survey(
     plans, declared = resolve_applicability(
         intake.profile, None, declared, wrapped, context=context
     )
+
+    notes: list[str] = []
+    ignored = [c for c, role in intake.prep_plan.column_roles.items() if role == "ignore"]
+    page = _search(
+        raw, declared, out_dir, notes, rng=search_rng, ignore=ignored, replicas=replicas,
+        workers=workers, name=Path(source).name if source != "<dataframe>" else "table",
+        about=(context or "").strip(),
+    ) if search else None
 
     families: dict[str, FamilyResult] = {}
     ran: list[str] = []
@@ -1341,10 +273,8 @@ def survey(
             )
             not_run[name] = plan.reason
             continue
-        if name == "dee" and families["rdd"].status != "credible":
-            # Runtime gate ON TOP of applicability (plan task 6): dee debiases
-            # a VALIDATED rdd discovery; without one there is nothing to debias.
-            reason = "no validated rdd discovery to debias"
+        if name == "dee" and families["rdd"].status not in USABLE:
+            reason = "no usable discontinuity with which the plain comparison could be checked"
             families[name] = FamilyResult(
                 family=name, status="skipped", reason=reason,
                 applicability=_plan_dict(plan),
@@ -1352,17 +282,19 @@ def survey(
             )
             not_run[name] = reason
             continue
+        if name == "dee":  # it checks what was found, not a configuration of its own
+            family_artifacts["dee"] = {"rdd": family_artifacts["rdd"].pop("dee", {})}
         fam_dir = out_dir / "families" / name
-        runner_fn = globals()[f"_run_{name}"]  # module attribute: monkeypatchable
         try:
-            result = runner_fn(df, intake, declared, plan, budget, fam_rngs[name],
+            result = RUNNERS[name](df, intake, declared, plan, budget, fam_rngs[name],
                                fam_dir, family_artifacts.setdefault(name, {}))
         except Exception as exc:  # noqa: BLE001 — DOCUMENTED isolation boundary (plan task 5):
             # a family failure must never abort the survey; BaseException
             # (KeyboardInterrupt/SystemExit) still propagates.
             result = FamilyResult(
-                family=name, status="failed", reason="family raised",
-                error=str(exc),
+                family=name, status="failed",
+                reason=f"stopped with an error: {str(exc) or type(exc).__name__}",
+                error=str(exc) or type(exc).__name__,
                 diagnostics={"traceback": traceback.format_exc()},
             )
         result.applicability = _plan_dict(plan)
@@ -1407,30 +339,23 @@ def survey(
         "not_run": not_run,
         "rdd": families["rdd"].diagnostics.get("searched"),
         "did": families["did"].diagnostics.get("searched"),
+        "notes": notes,
     }
     result = SurveyResult(
         out_dir=out_dir,
         families=families,
         coverage=coverage,
-        dataset=jsonable(_dataset_meta(df, source, declared, intake)),
+        dataset=jsonable(_dataset_meta(raw, df, source, declared, intake)),
         natex_version=_natex_version(),
         seed=seed,
         created=datetime.now(UTC).isoformat(),
         context=context,
         guidance_log_path=guidance_log_path,
+        search=page,
+        report_html="report.html",
+        report_md="report.md",
     )
     result.save()
-
-    # Reports (plan task 8): report.md ALWAYS (pure Python); report.html only
-    # with the report extra — a missing jinja2 degrades to the md report plus
-    # a recorded install message, never an exception. Both renderers consume
-    # the JSON-NATIVE dict, the same path a re-render from survey.json takes.
-    payload = json.loads(result.to_json())
-    result.report_md = render_survey_md(payload, out_dir).name  # out_dir-relative
-    try:
-        result.report_html = render_survey_html(payload, out_dir).name
-    except ImportError as exc:  # message names natex-discovery[report]
-        result.report_html = None
-        coverage.setdefault("notes", []).append(str(exc))
-    result.save()  # re-save with the report paths recorded
+    # written from the saved form, so that the page can be made again from survey.json
+    write_survey_report(json.loads(result.to_json()), out_dir)
     return result

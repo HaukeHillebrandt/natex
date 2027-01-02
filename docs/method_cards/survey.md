@@ -1,213 +1,147 @@
 # Method card — one-command survey (`natex survey`)
 
-**Modules:** `natex.survey.registry` / `natex.survey.applicability` / `natex.survey.runner` /
-`natex.survey.figures`; report renderers in `natex.report.survey_html`.
-**CLI:** `natex survey CSV [--context ...] [--backend ...] [--seed N] [--cutoff COL=VALUE ...]
-[--instrument COL ...] [--threshold COL=VALUE ...] [--time COL --unit COL] [--out DIR]`.
+**Modules:** `natex.survey` (`registry`, `applicability`, `runner`, `families/`, `figures`,
+`drawings`, `report`); the search is `natex.sweep`, the page `natex.report.page`.
+**CLI:** `natex survey CSV [--context ...] [--backend ...] [--seed N] [--treatment COL]
+[--outcome COL ...] [--time COL --unit COL] [--cutoff COL=VALUE ...] [--threshold COL=VALUE ...]
+[--instrument COL ...] [--workers N] [--out DIR]`.
 **Skill:** [skills/natex-survey](../../skills/natex-survey/SKILL.md).
-**Governing math:** [docs/math_audit_final.md](../math_audit_final.md) — the audit wins every
+**Governing math:** [docs/math_audit_final.md](../math_audit_final.md): the audit wins every
 conflict. **Plan of record:** [docs/plans/phase-survey.md](../plans/phase-survey.md).
 
 Fixed family order: `rdd, did, kink, iv, sc, bunching, dee`
 
 ## What it does
 
-ONE command runs a dataset systematically against ALL seven natex method families and writes
-one visual report with an applicability verdict per family — including reasoned skips. The
-survey layer adds NO new inference code: every statistic comes from the existing per-family
-modules (`natex.discover` for rdd and did; `regression_kink` + `sensitivity_grid`;
-`discover_instruments`; `select_donors` + `sc_placebo_test`; `binned_poisson_jump`;
-`lord3_scan` + `dee_debias`).
-
-## Flow
+One command takes a table, searches everything in it for causal evidence, and then asks each
+of seven methods for a verdict. It writes one page that leads with figures.
 
 ```
-CSV (or DataFrame)
-   │
-   ▼
-profile + study-style understanding    natex.intake.analyst.study — column roles, prep plan,
-   │                                   ranked candidates; NullBackend heuristics offline, or
-   │                                   an agent/LLM guidance backend
-   ▼
-applicability                          registry predicates over the profile and declared
-   │                                   inputs only; optional analyst override, every
-   │                                   override recorded
-   ▼
-per-family pipelines                   FAMILY_ORDER: rdd → did → kink → iv → sc → bunching
-   │                                   → dee; each family isolated — a failure is recorded
-   │                                   and the survey continues
-   ▼
-figures                                presentation-only glue over natex.report.figures;
-   │                                   needs the plot extra
-   ▼
-report                                 survey.json → report.md (always) + report.html
-                                       (report extra; self-contained, base64 figures)
+table
+  │
+  ▼
+read once             natex.intake.study: dates and numbers in text, what every column is,
+  │                   which could be treatments, outcomes, running variables; heuristics
+  │                   offline, or an analyst (agent or LLM)
+  ▼
+search                natex.sweep: every column along every date and measured column, for all
+  │                   rows and each group. Its findings open the page, figure first
+  ▼
+which methods fit     requirements of each family, checked against what was read and declared;
+  │                   an analyst with a stated reason may overrule them, and that is recorded
+  ▼
+seven verdicts        rdd → did → kink → iv → sc → bunching → dee; each on its own, so an
+  │                   error in one is reported and the others go on
+  ▼
+figures and report    survey.json and report.md always, report.html with the report extra
 ```
 
-Determinism: `survey()` raises ValueError without an explicit `numpy.random.Generator`; the
-first stochastic act is ONE upfront `rng.spawn(7)` in registry order, so a skipped family
-never shifts another family's random stream. Same seed ⇒ same `survey.json` (the `created`
-timestamp is the single nondeterministic field).
+The survey layer computes no statistic. `survey()` needs a `numpy.random.Generator` and splits
+it once, before anything runs: one stream per family and one for the search. So a family that
+does not run changes nothing for the others, and the same seed gives the same `survey.json`
+(except for `created`).
 
-## Applicability verdicts
+## The verdicts
 
-Heuristic verdicts come from declarative requirements registered per family
-(`natex.survey.registry`): predicates over the intake profile, an optional declared
-`DatasetSpec`, and user-declared inputs ONLY — never over dataset content. No predicate
-accepts a DataFrame, and a recording-stub test proves the profile attributes they may touch.
-All requirements met ⇒ `applicable`; every unmet requirement user-suppliable (kink cutoffs,
-iv instruments, bunching thresholds) ⇒ `needs_input`; otherwise ⇒ `inapplicable`.
-
-The optional `method_applicability` guidance task lets the analyst override heuristics BOTH
-ways. Every override is recorded (`heuristic_said` vs `analyst_said` plus the analyst's
-reason) — a report reader can always see who decided what. Hint hygiene: proposed cutoff,
-instrument, and threshold columns must exist in the profile and be numeric; invalid hints
-are dropped and recorded, and explicit user declarations always win. Analyst proposals feed
-config (cutoffs, instruments, thresholds, treated unit, t0) — never statistics: the
-statistics are bitwise identical with and without guidance.
-
-## Status semantics
-
-| status | meaning |
+| Status | Means |
 |---|---|
-| `credible` | the family ran and its design-specific gate passed (see below) |
-| `null` | the family ran, the design was testable, and no credible design surfaced — a real, reported outcome |
-| `inconclusive` | the family ran but the design could not be validly tested: a refused placebo test (too few placebos), a configuration that could not be scanned, a mechanical rediscovery of a constructed time step, a degenerate kink/density fit or DEE ensemble, or a calendar-time kink with fewer than 19 placebo positions (floor above alpha). Never a negative finding |
-| `skipped` | the family did not run: heuristics said inapplicable, the analyst said skip, or a runtime gate held it back (dee without a credible rdd) |
-| `needs_input` | requirements unmet that only the user can supply — declare them and re-run |
-| `failed` | the family raised; the verbatim error is recorded and other families are unaffected |
+| `credible` | a usable natural experiment, and an outcome that clearly moved |
+| `design` | a usable natural experiment, but no measured outcome clearly moved |
+| `null` | tested: no usable natural experiment here, or a check speaks against it |
+| `inconclusive` | could not be tested properly, so this says nothing either way |
+| `needs_input` | has to be told where to look: a cutoff, a threshold, an instrument |
+| `skipped` | does not fit this table, an analyst turned it off, or (DEE) there is nothing to check |
+| `failed` | stopped with an error, which is quoted; the other families are not affected |
 
-Design-specific `credible` gates (ALPHA = 0.05 unless stated):
+What each family asks before it says `credible`; the numbers behind these rules, with their
+measured error rates, are in the card of each method:
 
-- **rdd** — scan p ≤ ALPHA, placebo battery passed, density p > ALPHA. A failed placebo
-  battery demotes with the audit-3 phrasing "descriptive only — placebo battery failed".
-  A treatment that is a global deterministic step in a time column is a mechanical
-  rediscovery of the design's own adoption boundary (issue #52) and is `inconclusive`
-  whatever its scan p.
-- **did** — scan p ≤ ALPHA plus the composition and anticipation checks passed.
-- **kink** — min Holm-adjusted kink p across the declared cutoffs ≤ ALPHA, where the
-  per-cutoff p is the nominal HC1 p for a cross-sectional running variable and the
-  **placebo-calibrated p** for a calendar-time (time-like) running variable: the same
-  estimator at up to 49 shifted placebo cutoffs (distinct running values in the central
-  80% of the support, a quarter-bandwidth away from the declared cutoff), add-one rank of
-  the headline |z| among them. With N placebo positions the floor is 1/(N+1), so fewer
-  than 19 positions cannot reach ALPHA and the cutoff is `inconclusive`. The nominal p,
-  N, the floor (`min_attainable_p`) and the placebo rejection rate (empirical size of
-  the nominal test at non-event dates) are reported beside the verdict.
-- **iv** — instruments selected AND a strong first stage on BOTH halves of the honest
-  split; a weak half demotes to `null` (audit 10).
-- **sc** — in-space +1-rank RMSPE-ratio placebo p ≤ SC_ALPHA = 0.10. The coarser gate is a
-  granularity rationale, not a lower bar: the +1-rank p has granularity 1/(n_used+1), so
-  with few usable placebo donors 0.05 is often unattainable by construction. Fewer than 5
-  usable placebos is a refusal (p = NaN) and the verdict is `inconclusive`.
-- **bunching** — min Holm-adjusted binned-Poisson p at the declared thresholds ≤ ALPHA.
-- **dee** — a documented status-semantics stretch: dee is a surface fit, not a hypothesis
-  test. `credible` means the debiased CATE surface was fitted over a usable ensemble of
-  discovered experiments; a degenerate ensemble reports `null` with the diagnostic reason.
+| Family | `credible` needs | Card |
+|---|---|---|
+| rdd | a treatment that jumps somewhere, after correction for every place tried; no sign that rows chose their side; nothing declared as fixed that jumps as well; an outcome that jumps | [lord3](lord3.md) |
+| did | units that took up a policy and others that did not; an outcome that left the path of the others, judged by re-assigning the policy among the units; no drift before | [suddds](suddds.md) |
+| kink | a jump or bend of an outcome at a point you named, not at a clearer break elsewhere; no pile of rows on one side; along time, a bend that a smooth curve cannot describe | [kink](kink.md) |
+| iv | instruments you named that clearly move the treatment and no other column; an outcome that moved, with an interval that holds for weak instruments | [iv_sc](iv_sc.md) |
+| sc | a mix of other units that followed the treated ones well before, and a gap larger than almost all gaps of units treated only on paper (p ≤ 0.10, because few units allow no smaller p) | [iv_sc](iv_sc.md) |
+| bunching | more rows at a threshold you named than the rest of the distribution and other round values explain. A lasting jump in the number of rows is a `design`: a warning, not bunching | [kink](kink.md) |
+| dee | never `credible`: it checks the discontinuity result and says how far the plain comparison of treated and untreated rows is off | [dee](dee.md) |
 
-## Coverage: the role space scanned by rdd and did
+`null` is never "no effect": a small table can miss a large one. `inconclusive` is neither for
+nor against.
 
-The search plan (null-backend heuristics or an LLM analyst) ORDERS the scan; it never
-bounds it. The rdd and did families pass the intake profile into `natex.discover`, which
-enumerates the full role space (`enumerate_role_configs`): every profiled binary
-treatment candidate x every single non-time-like forcing column, plus the joint
-all-forcing candidate per treatment, and every treatment x profiled `(unit, time)` panel
-for did. The LoRD3 scan inside each configuration is itself exhaustive (every point's
-k-neighborhood, every hyperplane through its center). Coverage is always recorded in the
-family's `searched` block: `role_space` (the treatments, forcing columns and panels
-enumerated), `excluded` (columns left out, each with its reason: time-like forcing
-columns, declared outcome columns, mechanical time-step treatments), and the usual
-`n_scanned / n_skipped_budget / n_failed / n_invalid` counts. `--max-configs` bounds the
-scan attempts and lists the remainder as `skipped_budget`.
+## Which methods run
 
-A search-plan candidate's outcome is a guess, not a declaration: it stays in the forcing
-space and is estimated as an outcome wherever it is not a role. Only prep-plan-declared
-outcome roles are reserved from forcing (issue #7). Every scanned rdd boundary is
-estimated against every candidate outcome (`summary.effects_by_outcome`; the scan never
-reads any of them), and the family's `effects_by_outcome` diagnostic — rendered as its
-own table in the report — gives, per outcome, the highest-LLR boundary that could
-estimate it. The family's headline configuration is ranked by fitted-null scan p before
-raw LLR: LLRs are not comparable across forcing dimensions.
+Each family registers its requirements (`natex.survey.registry`). They read the profile of the
+table and what was declared, never the data themselves. A missing cutoff, threshold or
+instrument gives `needs_input`; any other missing requirement gives `skipped`, with the reason.
 
-## Defaults that carry NO optimality claim
+With `--backend agent` or an LLM, the `method_applicability` task lets an analyst turn families
+on or off, name cutoffs, thresholds and instruments, and choose a treated unit and start date
+for synthetic control. Whatever was overruled is recorded with both opinions and the reason. A
+hint must name an existing column of numbers or dates, otherwise it is dropped and listed. What
+you declare on the command line always wins.
 
-- **kink bandwidth** — the median absolute distance |running − cutoff| (about half the
-  sample in-window), with a 0.5× / 1× / 2× sensitivity grid recorded per cutoff. A survey
-  convenience; the dedicated `natex kink` command requires an explicit bandwidth for a
-  reason.
-- **dee query lattice** — 8 points per forcing dimension (the `natex debias` default is
-  15): breadth over surface resolution for a survey pass.
-- **ALPHA = 0.05 and SC_ALPHA = 0.10** — conventional reporting gates for the verdict
-  table, not tuned decision thresholds; the underlying p-values are always reported
-  alongside.
+Hints choose questions, never statistics: no backend computes, changes or drops a number, and
+one and the same test gives the same result with and without an analyst. But what is tested may
+differ, and with it the correction for the number of tests. `--context` reaches an analyst
+only; with the default backend nobody reads it, and the page says so.
 
-## dee gates
+DEE runs after a `credible` or `design` verdict of rdd, along every clear cutoff of the best
+place's treatment. Without one it is `skipped`.
 
-dee carries two gates on top of the shared row/column requirements:
+## Coverage
 
-- **gp-extra applicability gate** — dee is `inapplicable` unless torch + gpytorch are
-  installed (`pip install "natex-discovery[gp]"`). This is an environment predicate (still
-  content-blind) marking an explicit opt-in to the heaviest family. The GP the survey run
-  actually fits is the CORE numpy `HeteroskedasticGP` — the gp extra's GPyTorch backend
-  exists only for scale and is not exercised by the survey.
-- **runtime gate** — dee runs only after a `credible` rdd family result: it debiases a
-  VALIDATED discovery, and without one it is `skipped` with the reason "no validated rdd
-  discovery to debias".
+The search plan only decides what comes first. The rdd family asks where every yes/no column
+jumps along every measured column, alone and together with others (`role_space`); did reads
+every policy recorded in the table and tests it on every outcome. `coverage` in `survey.json`
+says how many configurations were scanned, failed, invalid or beyond the budget
+(`--max-configs`), and lists the columns that were left out with the reason. The families put
+every outcome they measured into `diagnostics`; for rdd, `effects_by_outcome` has the clearest
+place for each outcome.
 
-## Report anatomy
+The page also names columns that were not used or read in a special way (text that holds
+numbers, an id, a copy of another column) and advice of an analyst that could not be followed.
 
-- **Header** — title with the dataset source; the banner "**AI-generated — verify before
-  citing**"; dataset shape; time column and range; natex version, seed, and created
-  timestamp; the free-text context when given.
-- **Verdict table** — one row per family: name, status badge, one-sentence reason. Badges
-  use the Okabe–Ito palette (✓ credible, ○ null, – skipped, ⚠ needs input, ✗ failed).
-- **Per-family sections** — the registry's plain-language description verbatim; the verdict
-  and reason; the applicability line (heuristic status and whether the family ran); any
-  recorded analyst override; a key-numbers table; embedded figures (base64 in the HTML,
-  relative paths in the markdown) or the recorded no-figure reason; diagnostics; the
-  verbatim error for failed families; and the family's honest-inference caveat lines.
-- Missing or non-finite numbers render as the em dash "—" at every depth — a literal
-  missing-value token never reaches a rendered page.
+## What the page shows
 
-## Extras degradation matrix
+1. The findings of the search: a figure, then a paragraph, strongest first.
+2. One line per family: verdict and reason.
+3. One section per family that ran: its question, the verdict, its figures, the numbers, what
+   could not be checked, and the caveat that always applies.
+4. What was read and what was left out.
 
-The survey degrades gracefully: `survey.json`, per-family `families/<name>.json`, and
-`report.md` are ALWAYS written on a core-only install, and a degraded artifact is a
-recorded outcome, never a crash (`natex survey` exits 0 whenever `survey.json` was
-written).
+Every method draws its own evidence next to a raincloud of the rows, units or places behind
+it: the jump, the treated units against the others, the mix, the pile, the correction of DEE.
+A missing number is shown as "—".
 
-| extras installed | figures | report.html | report.md + survey.json |
-|---|---|---|---|
-| core only | per-family reason: `no figure: matplotlib not installed (pip install "natex-discovery[plot]")` | absent; install note recorded under coverage notes and echoed by the CLI | always |
-| `plot` | rendered (PNG + PDF under `figures/`) | absent; install note recorded and echoed | always |
-| `report` | per-family no-figure reason as above | rendered; figure slots show the no-figure reason | always |
-| `plot` + `report` | rendered | rendered, self-contained with base64-embedded PNGs | always |
+## With fewer extras
 
-The `gp` extra gates dee applicability (above); the `llm` extra enables the
-anthropic/gemini guidance backends (`--backend agent` and the default `--backend null` work
-without it).
+`survey.json`, `families/<name>.json` and `report.md` are always written, and the command exits
+0 whenever `survey.json` was written.
+
+| Extras | Figures | report.html |
+|---|---|---|
+| core only | each family says `no figure: matplotlib not installed (pip install "natex-discovery[plot]")` | not written; a note says how to get it |
+| `plot` | PNG and PDF under `figures/` | not written |
+| `report` | as with core only | written, with the reason in place of each figure |
+| `plot` + `report` | PNG and PDF | written; one file with all figures inside |
+
+The `llm` extra enables the anthropic and gemini backends. No family needs the `gp` extra.
 
 ## Audit corrections that bind the survey
 
-Verbatim from the phase plan (audit numbers refer to `docs/math_audit_final.md`):
+Numbers refer to `docs/math_audit_final.md`.
 
 | Audit item | Obligation here |
 |---|---|
-| 1 (+1-rank fitted-null MC, never exact) | every scan p in the report carries the caveat "fitted-null Monte Carlo p-value, not exact"; wording in registry caveat lines |
-| 3 (placebo redefinition) | rdd family verdict `null` when placebo fails uses the "descriptive only — placebo battery failed" phrasing |
-| 5 (two-sided studentized τ̂ / SC ratio test) | sc key numbers report the +1-rank RMSPE-ratio p verbatim from `sc_placebo_test`; never recomputed |
-| 6 (density test valid only for frozen geometry) | density caveat kept for rdd; bunching at DECLARED thresholds states "declared threshold — not searched, so no selection correction is needed; binned-Poisson approximation" |
-| 10 (first-stage relevance not implied) | iv family surfaces `weak` flags from both halves; weak ⇒ verdict `null` with reason |
-| 18 (calendar-time McCrary information-free; composition/anticipation instead) | bunching on a time-like column attaches the audit-18 caveat; kink on a time-like running variable attaches the calendar-time RKD caveat (docs/method_cards/kink.md, e077462) |
-| 19 (dose normalization; model matching) | did effects rows show `dose`; no new estimand math |
-| NaN policy (item 8 / spec 5.8) | failed families: `status="failed"`, key_numbers absent — never fabricated zeros |
+| 1 (Monte Carlo, never exact) | p-values from drawn tables count the observed one (+1 rule); small ones come from a tail fitted to the drawn maxima and are called estimates |
+| 3 (placebo test redefined) | only columns declared as fixed before the treatment can reject a discontinuity; any other column that jumps is listed as a possible effect |
+| 5 (synthetic control) | the p-value re-assigns the policy among the units and repeats everything; the interval comes from the same re-assignments |
+| 6 (density test for a frozen cutoff) | the count of rows is tested at the place that was found or declared, and passing proves nothing |
+| 10 (relevance does not follow) | a treatment jump below 3.2 standard errors is `inconclusive`; ratios carry an Anderson-Rubin interval |
+| 18 (rows per date say nothing about sorting) | along calendar time no count of rows can reject or support a design; a pile at a date carries that caveat |
+| 19 (dose) | effects are per unit of the policy where a policy has a size |
+| NaN policy (item 8) | what could not be computed is missing, never zero; a failed family has no numbers |
 
-## Isolation and failure policy
-
-Each family runs inside a documented isolation boundary: an exception is caught and
-recorded (`status="failed"`, verbatim error, traceback in the family's JSON) and the survey
-moves on — KeyboardInterrupt and SystemExit still propagate. Figure rendering has its own
-narrower isolation (a named exception list): a rendering failure records `figure rendering
-failed: ...` and never changes a family's statistical verdict. Discovery never reads the
-outcome column (delegated to the reused modules), and failed statistics propagate as
-missing values — never fabricated zeros.
+An error in a family is caught, quoted and stored with its traceback in the file of the family;
+an error in a drawing never changes a verdict.

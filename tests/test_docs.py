@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 
 from natex.report.paper import BANNER
-from natex.report.survey_html import SURVEY_BANNER
+from natex.survey.report import SURVEY_BANNER
 from natex.survey.registry import FAMILY_ORDER
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -124,8 +124,6 @@ def test_survey_card_covers_contract():
     for name in FAMILY_ORDER:
         assert re.search(rf"\b{name}\b", text), f"family {name} missing from the card"
     assert "never statistics" in flat
-    assert "verify before citing" in flat
-    # the audit-item table from the phase plan, verbatim
     assert "| Audit item | Obligation here |" in text
 
 

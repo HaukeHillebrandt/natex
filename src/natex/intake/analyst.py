@@ -15,18 +15,26 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 import numpy as np
 import pandas as pd
 from pydantic import ValidationError
 
-from natex.data.spec import Dataset, DatasetSpec
-from natex.intake.plans import DesignCandidate, SearchPlan, Understanding
+from natex.data.files import read_table
+from natex.data.levels import same_category
+from natex.data.parse import typed_frame
+from natex.data.spec import Dataset, DatasetSpec, group_columns
+from natex.intake.plans import DesignCandidate, SearchPlan, Understanding, own_settings
 from natex.intake.prep import PrepPlan
-from natex.intake.profiler import ColumnProfile, IntakeProfile, profile
+from natex.intake.profiler import (
+    IntakeProfile,
+    describe,
+    nothing_to_search,
+    running_variables,
+)
 from natex.jsonutil import jsonable
 from natex.llm import (
     GuidanceBackend,
@@ -60,6 +68,9 @@ class IntakeReport:
     # LATER working directory, so ``prepare()`` prefers this over ``source``.
     # None for dataframe input and for reports saved by older natex versions.
     source_resolved: str | None = None
+    # What was not a plain number in the file: column -> "date" (now decimal years),
+    # "number" ("$1,200") or "yes/no" (now 1/0). See ``natex.data.parse``.
+    read_as: dict[str, str] = field(default_factory=dict)
     _df: pd.DataFrame | None = field(default=None, repr=False, compare=False)  # not serialized
 
     def to_json(self) -> str:
@@ -74,6 +85,7 @@ class IntakeReport:
             "source_resolved": self.source_resolved,
             "guidance_errors": list(self.guidance_errors),
             "prep_log": list(self.prep_log),
+            "read_as": dict(self.read_as),
         }
         return json.dumps(jsonable(payload), indent=1)
 
@@ -92,20 +104,14 @@ class IntakeReport:
     @classmethod
     def load(cls, path: str | Path) -> IntakeReport:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
-        p = d["profile"]
-        prof = IntakeProfile(
-            n_rows=int(p["n_rows"]),
-            columns=[ColumnProfile(**c) for c in p["columns"]],
-            panel_candidates=[tuple(pair) for pair in p.get("panel_candidates", [])],
-            forcing_candidates=list(p.get("forcing_candidates", [])),
-            treatment_candidates=list(p.get("treatment_candidates", [])),
-            # JSON stringifies the int row-boundary keys; restore them
-            boundary_values={
-                int(b): dict(v) for b, v in (p.get("boundary_values") or {}).items()
-            },
-        )
+        try:
+            profile = IntakeProfile.from_dict(d["profile"])
+        except (KeyError, TypeError) as exc:
+            raise ValueError(
+                f"{path} was written by another version of natex ({exc}): run natex study again"
+            ) from exc
         return cls(
-            profile=prof,
+            profile=profile,
             understanding=Understanding.model_validate(d["understanding"]),
             prep_plan=PrepPlan.model_validate(d["prep_plan"]),
             search_plan=SearchPlan.model_validate(d["search_plan"]),
@@ -115,17 +121,28 @@ class IntakeReport:
             source_resolved=d.get("source_resolved"),
             guidance_errors=list(d.get("guidance_errors", [])),
             prep_log=list(d.get("prep_log", [])),
+            read_as=dict(d.get("read_as", {})),
         )
+
+    def role(self, column: str) -> str | None:
+        """The role that the preparation plan gives a column. A column made from a
+        category ("country = fr") shares the role of the category."""
+        roles = self.prep_plan.column_roles
+        source = next((c.made_from for c in self.profile.columns if c.name == column), None)
+        return roles.get(column, roles.get(source))
 
     def known_outcomes(self) -> set[str]:
         """Columns an analyst DECLARED as outcomes (prep-plan roles). Only these
         are reserved from the scan's forcing space; a search-plan candidate's
-        outcome is a guess and stays scannable (``discover(known_outcomes=)``)."""
-        return {col for col, role in self.prep_plan.column_roles.items() if role == "outcome"}
+        outcome is a guess and stays scannable (``discover(known_outcomes=)``).
+        One value of a category brings the whole category."""
+        columns = {*self.prep_plan.column_roles, *(c.name for c in self.profile.columns)}
+        return same_category({c for c in columns if self.role(c) == "outcome"}, columns)
 
     def outcome_candidates(self, df: pd.DataFrame) -> list[str]:
         """See :func:`outcome_candidates`; the frame is the prepared one."""
-        return outcome_candidates(self.profile, self.understanding, df)
+        return outcome_candidates(
+            self.profile, self.understanding, df, roles=self.prep_plan.column_roles)
 
     def prepare(self, df: pd.DataFrame | None = None, candidate: int = 0) -> Dataset:
         """Re-apply the prep plan and build a :class:`Dataset` for one candidate.
@@ -153,25 +170,26 @@ class IntakeReport:
         if frame is None:
             for recorded in (self.source_resolved, self.source):
                 if recorded and recorded != "<dataframe>" and Path(recorded).exists():
-                    frame = pd.read_csv(recorded)
+                    frame = read_table(recorded)
                     break
         if frame is None:
             raise ValueError("no dataframe available; pass df=")
-        df2, _ = self.prep_plan.apply(frame)
+        df2, _ = self.prep_plan.apply(typed_frame(frame)[0])
         ranked = self.search_plan.ranked()
+        if not ranked:
+            raise ValueError(nothing_to_search(self.profile) or "the search plan is empty")
         if not 0 <= candidate < len(ranked):
             raise ValueError(
                 f"candidate index {candidate} out of range for {len(ranked)} ranked candidates"
             )
         c = ranked[candidate]
-        roles = self.prep_plan.column_roles
         used = {c.treatment, c.outcome, c.unit, c.time, *c.forcing}
         # Issue #7: reserve EVERY known outcome, not just this candidate's —
         # unless the candidate itself uses the column in a non-outcome role
         # (its own role wins; the collision is recorded, advisory only).
         own_roles = {col for col in (c.treatment, c.unit, c.time, *c.forcing) if col is not None}
         known_outcomes = {cand.outcome for cand in ranked if cand.outcome is not None}
-        known_outcomes |= {col for col, role in roles.items() if role == "outcome"}
+        known_outcomes |= self.known_outcomes()
         for col in sorted(known_outcomes & own_roles):
             msg = (
                 f"prepare: candidate {candidate} uses column '{col}' as "
@@ -180,11 +198,12 @@ class IntakeReport:
             )
             if msg not in self.guidance_errors:
                 self.guidance_errors.append(msg)
-        reserved = {c.treatment, c.outcome} | (known_outcomes - own_roles)
+        reserved = {c.treatment, c.outcome} | (
+            same_category(known_outcomes, set(df2.columns)) - own_roles)
         covariates = [
             col for col in df2.columns
             if col not in reserved
-            and not (roles.get(col) in ("ignore", "time", "unit") and col not in used)
+            and not (self.role(col) in ("ignore", "time", "unit") and col not in used)
         ]
         if c.design == "rdd":
             spec = DatasetSpec(
@@ -192,6 +211,7 @@ class IntakeReport:
                 forcing=list(c.forcing), covariates=covariates,
             )
         else:  # did
+            covariates = group_columns(df2, covariates, c.time, c.unit)
             spec = DatasetSpec(
                 treatment=c.treatment, outcome=c.outcome, forcing=[],
                 covariates=covariates, time=c.time, unit=c.unit,
@@ -205,13 +225,19 @@ def outcome_candidates(
     profile: IntakeProfile,
     understanding: Understanding,
     df: pd.DataFrame,
-    extra_banned=(),
+    extra_banned: Iterable[str | None] = (),
+    roles: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """Numeric outcome guesses that survive the issue-#52 role bans, in guess
-    order: never a time-like column, a profiled or proposed panel unit/time
-    column, a monotone integer counter, or anything in ``extra_banned``.
-    These are the outcomes a discovered boundary is estimated against; the
-    scan itself never reads them."""
+    """Every outcome to test in a prepared frame.
+
+    The columns that the preparation plan (``roles``) declares as outcomes come first and
+    are never doubted. Then the numeric guesses that survive the issue-#52 role bans, in
+    guess order: never a time-like column, a profiled or proposed panel unit/time column,
+    a column that numbers the rows, or anything in ``extra_banned``. These are the outcomes a
+    discovered boundary is estimated against; the scan itself never reads the declared ones.
+    """
+    declared = [c for col, role in (roles or {}).items() if role == "outcome"
+                for c in profile.stands_for(col)]
     numeric = {c.name for c in profile.columns if c.is_numeric}
     banned = {c.name for c in profile.columns if c.is_time_like}
     banned |= {c for c in extra_banned if c is not None}
@@ -219,15 +245,10 @@ def outcome_candidates(
         banned |= {unit_col, time_col}
     for structure in understanding.did_structures:
         banned |= {structure.unit, structure.time}
-    banned |= {
-        c.name
-        for c in profile.columns
-        if c.is_monotone and str(c.dtype).lower().startswith(("int", "uint"))
-    }
-    return [
-        g.column for g in understanding.outcomes
-        if g.column not in banned and g.column in df.columns and g.column in numeric
-    ]
+    banned |= {c.name for c in profile.columns if c.counts_rows}
+    guessed = [c for g in understanding.outcomes for c in profile.stands_for(g.column)
+               if c not in banned and c in numeric]
+    return [c for c in dict.fromkeys([*declared, *guessed]) if c in df.columns]
 
 
 def _candidate_columns(c: DesignCandidate) -> list[str]:
@@ -262,14 +283,16 @@ def study(
         # Absolute replay path (issue #33): resolved NOW, against the study()
         # invocation's cwd, so a saved report replays after any later chdir.
         source_resolved = str(Path(csv_or_df).resolve())
-        df = pd.read_csv(csv_or_df)
+        df = read_table(csv_or_df)
     else:
         source = "<dataframe>"
         source_resolved = None
         df = csv_or_df
+    df, read_as = typed_frame(df)
 
     backend: GuidanceBackend = guidance if guidance is not None else NullBackend()
     fallback: GuidanceBackend = NullBackend()
+    alone = backend.name == fallback.name  # nobody to ask: the rules below decide
     guidance_log_path: str | None = None
     if out is not None:
         log = GuidanceLog(Path(out) / "guidance_log.jsonl")
@@ -278,6 +301,12 @@ def study(
         guidance_log_path = str(log.path)
 
     errors: list[str] = []
+    if alone and (context or "").strip():
+        errors.append(
+            "the context was not used: only a language model can read it (--backend). Without one, "
+            "tell natex survey what you know with --treatment, --outcome, --time, --unit, "
+            "--cutoff COL=VALUE, --threshold COL=VALUE and --instrument"
+        )
 
     def ask(request: GuidanceRequest, validate: Callable):
         """Uniform fallback policy: the failed attempt stays in the log (it was
@@ -290,7 +319,7 @@ def study(
             errors.append(f"{request.task}: {exc} -- fell back to NullBackend heuristics")
             return validate(fallback.complete(request).content)
 
-    prof = profile(df)
+    prof = describe(df)
     prof_dict = json.loads(prof.to_json())
 
     understanding: Understanding = ask(
@@ -306,12 +335,17 @@ def study(
     # identical on every path, so identical seed => identical report.
     subsample_seed = int(rng.integers(2**31 - 1))
 
-    def validate_prep(content: dict) -> PrepPlan:
+    def validate_prep(content: dict) -> tuple[PrepPlan, pd.DataFrame, list[str]]:
         plan = PrepPlan.model_validate(content)
-        plan.validate_against(df)  # spec 6a: validate against the ACTUAL dataframe
-        return plan
+        plan.read_values(df, read_as)
+        if plan.subsample is not None:
+            plan.subsample.seed = subsample_seed  # plan-carried seed: bitwise replay
+        prepared, log = plan.apply(df)  # spec 6a: validated against the ACTUAL dataframe
+        if len(df) and not len(prepared):
+            raise ValueError("no row passes the filters")
+        return plan, prepared, log
 
-    prep_plan: PrepPlan = ask(
+    prep_plan, df2, prep_log = ask(
         GuidanceRequest(
             task="prepare",
             payload={
@@ -324,11 +358,9 @@ def study(
         ),
         validate_prep,
     )
-    if prep_plan.subsample is not None:
-        prep_plan.subsample.seed = subsample_seed  # plan-carried seed: bitwise replay
-
-    df2, prep_log = prep_plan.apply(df)
-    prof2 = profile(df2)
+    for col in prep_plan.drop_cols:
+        prof.not_scanned.setdefault(col, "dropped by the preparation plan")
+    prof2 = describe(df2)
 
     search_request = GuidanceRequest(
         task="search_plan",
@@ -342,35 +374,67 @@ def study(
     search_plan: SearchPlan = ask(search_request, SearchPlan.model_validate)
 
     known = set(df2.columns)
+    numbers = {c.name for c in prof2.columns if c.is_numeric}
 
     def keep_known(plan: SearchPlan, origin: str = "") -> SearchPlan:
-        """Drop candidates naming columns absent from the PREPARED frame."""
+        """Drop candidates that the PREPARED frame cannot serve. A category named as treatment
+        or outcome stands for the yes/no columns made from it, one candidate each, and a
+        period in words for the column that tells before from after."""
         surviving: list[DesignCandidate] = []
         for i, c in enumerate(plan.candidates):
+            treatments = prof2.stands_for(c.treatment)
+            outcomes = [None] if c.outcome is None else prof2.stands_for(c.outcome)
+            time = None if c.time is None else prof2.clock(c.time)
             unknown = sorted({col for col in _candidate_columns(c) if col not in known})
-            if unknown:
-                errors.append(
-                    f"search_plan{origin}: dropped candidate {i} ({c.design}, "
-                    f"treatment='{c.treatment}'): unknown columns {unknown}"
-                )
-            else:
-                surviving.append(c)
+            text = sorted({*treatments, *outcomes, *c.forcing} - {None} - numbers)
+            fault = (
+                f"unknown columns {unknown}" if unknown
+                else f"{', '.join(text)}: text without values to compare" if text
+                else f"it is not clear which value of {c.time} comes first"
+                if time is None and c.time is not None else "")
+            if fault:
+                errors.append(f"search_plan{origin}: dropped candidate {i} ({c.design}, "
+                              f"treatment='{c.treatment}'): {fault}")
+                continue
+            surviving += [c.model_copy(update={"treatment": t, "outcome": y, "time": time})
+                          for t in treatments for y in outcomes]
         return SearchPlan(candidates=surviving, budget=plan.budget)
 
     search_plan = keep_known(search_plan)
-    if not search_plan.candidates:
+    if not search_plan.candidates and not alone:
         errors.append(
             "search_plan: no candidates survived column validation "
             "-- fell back to NullBackend heuristics"
         )
-        # The fallback plan is column-validated too: without this, a fallback
-        # that repeats the same invalid candidates (dogfood finding: with the
-        # Null backend the fallback IS the backend that just failed) would put
-        # unknown columns straight back into the final plan.
+        # The fallback plan is column-validated too, so that no unknown column
+        # gets back into the final plan.
         search_plan = keep_known(
             SearchPlan.model_validate(fallback.complete(search_request).content),
             " (fallback)",
         )
+    # No column of the table is called "tier = gold", so an analyst may not think of it, and
+    # natex.discover searches columns only. What nobody named comes last.
+    roles = {c.name: prep_plan.column_roles.get(c.name, prep_plan.column_roles.get(c.made_from))
+             for c in prof2.columns}
+    along = [c for c in running_variables(prof2) if roles[c] in (None, "forcing", "covariate")]
+    wanted = "treatment" if "treatment" in roles.values() else None
+    last = max((c.priority for c in search_plan.candidates), default=-1)
+    search_plan.candidates += [
+        DesignCandidate(design="rdd", treatment=level, forcing=along, priority=last + i,
+                        rationale=f"does '{level}' jump along {' or '.join(along)}?")
+        for i, level in enumerate(prof2.level_candidates, start=1)
+        if along and roles[level] == wanted]
+    if not search_plan.candidates and (nothing := nothing_to_search(prof2)):
+        errors.append(nothing)
+
+    settings = own_settings(len(df2))
+    wanted = sorted(k for k, v in search_plan.budget.items() if settings.get(k) != v)
+    if wanted:
+        errors.append(
+            f"search_plan: the suggested settings ({', '.join(wanted)}) were not used: guidance "
+            "decides what is looked at first, never how it is tested"
+        )
+    search_plan.budget = settings
 
     # Snooping guard (audit 1 lineage): prep steps that touch a surviving
     # candidate's outcome column are flagged — warning only, never a failure.
@@ -397,6 +461,7 @@ def study(
         source_resolved=source_resolved,
         guidance_errors=errors,
         prep_log=prep_log,
+        read_as=read_as,
         _df=df,
     )
     if out is not None:

@@ -7,94 +7,61 @@ brief) reads ONLY ``results.json``. Serialization goes through
 so NaN/inf become JSON null — never 0.0 (house rule). Coverage
 (``searched``) is carried verbatim from the DiscoverReport (spec 6b).
 
-No new inference code lives here except :func:`ivw_pooled`, a PRESENTATIONAL
-fixed-effect combiner whose output must always be labeled indicative.
+No inference code lives here.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-import numpy as np
-
 from natex.data.spec import Dataset
-from natex.discover import DiscoverReport
+from natex.discover import DiscoverReport, reported_outcome
 from natex.intake.analyst import IntakeReport
 from natex.jsonutil import jsonable
 
 BUNDLE_SCHEMA = 1  # top-level "natex_bundle" marker distinguishes bundle vs raw scan payloads
 
 
-@dataclass(frozen=True)
-class PooledEffect:
-    tau: float  # NaN when no usable input — never 0.0
-    se: float  # NaN when no usable input
-    ci: tuple[float, float]
-    n_used: int
-
-
-def ivw_pooled(tau, se) -> PooledEffect:
-    """Fixed-effect inverse-variance pooling; PRESENTATIONAL ONLY.
-
-    Drops entries where tau or se is non-finite or se <= 0. weights = 1/se^2;
-    pooled se = sqrt(1/sum w); ci = tau +/- 1.96 se. All-NaN input -> PooledEffect
-    with NaN tau/se/ci and n_used=0. Callers must label the pooled row as
-    indicative (the per-estimator inputs are NOT independent).
-    """
-    t = np.asarray(tau, dtype=float).ravel()
-    s = np.asarray(se, dtype=float).ravel()
-    if t.shape != s.shape:
-        raise ValueError(f"tau and se must have equal length, got {t.size} and {s.size}")
-    ok = np.isfinite(t) & np.isfinite(s) & (s > 0)
-    n_used = int(ok.sum())
-    if n_used == 0:
-        nan = float("nan")
-        return PooledEffect(tau=nan, se=nan, ci=(nan, nan), n_used=0)
-    w = 1.0 / s[ok] ** 2
-    pooled = float(np.sum(w * t[ok]) / np.sum(w))
-    pooled_se = float(np.sqrt(1.0 / np.sum(w)))
-    ci = (pooled - 1.96 * pooled_se, pooled + 1.96 * pooled_se)
-    return PooledEffect(tau=pooled, se=pooled_se, ci=ci, n_used=n_used)
+def best_config(results: dict) -> dict | None:
+    """The configuration that the report is about, or None when nothing was scanned."""
+    configs = [c for c in (results.get("configs") or []) if isinstance(c, dict)]
+    i = results.get("best_index")
+    return configs[int(i)] if i is not None and 0 <= int(i) < len(configs) else None
 
 
 def _data_block(dataset: Dataset | None, report: DiscoverReport) -> dict | None:
-    """The ``data`` block: from the bound spec when given, else the best (or
-    first) config's candidate with ``n_rows`` null — never fabricated."""
-    if dataset is not None:
-        spec = dataset.spec
-        return {
-            "n_rows": len(dataset.df),
-            # Issue #1: rows used alone hides listwise deletion — surface the
-            # input size and the top per-column attributable losses.
-            "n_rows_input": dataset.n_rows_input,
-            "row_loss": dataset.top_row_loss(),
-            "treatment": spec.treatment,
-            "outcome": spec.outcome,
-            "forcing": list(spec.forcing),
-            "time": spec.time,
-            "unit": spec.unit,
-            "covariates": list(spec.covariates),
-            "source": None,
-        }
+    """The table as the reported configuration sees it: the best one, else ``dataset``, else the
+    first candidate. A run begins with a guess, and often another treatment wins. What is not
+    known stays null, never fabricated."""
     rec = report.best()
-    if rec is None and report.configs:
+    if rec is None and dataset is None and report.configs:
         rec = report.configs[0]
-    if rec is None:
+    if rec is not None:
+        roles, outcome = rec.candidate, reported_outcome(rec.to_dict())
+        n_rows, n_rows_input, row_loss = rec.n_rows_used, rec.n_rows_input, rec.row_loss
+    elif dataset is not None:
+        roles, outcome = dataset.spec, dataset.spec.outcome
+        n_rows, n_rows_input, row_loss = (
+            len(dataset.df), dataset.n_rows_input, dataset.top_row_loss())
+    else:
         return None
-    c = rec.candidate
+    columns = None if dataset is None else dict.fromkeys(
+        [*dataset.spec.covariates, dataset.spec.treatment, dataset.spec.outcome])
     return {
-        "n_rows": None,
-        "n_rows_input": None,
-        "row_loss": None,
-        "treatment": c.treatment,
-        "outcome": c.outcome,
-        "forcing": list(c.forcing),
-        "time": c.time,
-        "unit": c.unit,
-        "covariates": None,
+        "n_rows": n_rows,
+        # Issue #1: rows used alone hides listwise deletion — surface the
+        # input size and the top per-column attributable losses.
+        "n_rows_input": n_rows_input,
+        "row_loss": row_loss,
+        "treatment": roles.treatment,
+        "outcome": outcome,
+        "forcing": list(roles.forcing),
+        "time": roles.time,
+        "unit": roles.unit,
+        "covariates": None if columns is None else [
+            c for c in columns if c not in (None, roles.treatment, outcome)],
         "source": None,
     }
 
@@ -116,7 +83,7 @@ def _scan_payload_config(payload: dict) -> dict | None:
 
     The non-plan ``natex discover`` payload (rdd: params/scan/discoveries/
     validation/effects; did: the same nested under ``"did"``) becomes a single
-    ``status="scanned"`` config so ``_paper_context``/``_scanned_configs`` —
+    ``status="scanned"`` config so ``_paper_context``/``_reported_configs`` —
     and therefore ``natex paper`` / ``natex brief`` — render the run (F-D1).
     Returns None when the payload has neither shape (nothing is fabricated).
     """
@@ -127,6 +94,10 @@ def _scan_payload_config(payload: dict) -> dict | None:
         discoveries = did.get("discoveries") or []
         validation = did.get("validation") or {}
         top = discoveries[0] if discoveries else {}
+        anticipation, p_holm = (validation.get(k) for k in ("anticipation_passed",
+                                                            "anticipation_p_holm"))
+        if anticipation is False and p_holm and all(p is None for p in p_holm):
+            anticipation = None  # up to 0.3.0 a check without any p-value was saved as failed
         candidate = {
             "design": "did",
             "treatment": params.get("treatment"),
@@ -141,8 +112,14 @@ def _scan_payload_config(payload: dict) -> dict | None:
             "t0": top.get("t0"),
             "window": top.get("window"),
             "null_kind": scan.get("null_kind"),
+            "not_tested": scan.get("not_tested"),
             "composition_passed": validation.get("composition_passed"),
-            "anticipation_passed": validation.get("anticipation_passed"),
+            "anticipation_passed": anticipation,
+            "side_passed": validation.get("side_passed"),
+            **{k: v for k, v in validation.items() if k == "placebo_passed"},  # without units
+            "check_notes": validation.get("check_notes") or {},
+            "search_complete": (did.get("searched") or {}).get("complete"),
+            "search_notes": (did.get("searched") or {}).get("notes") or [],
             "effects": did.get("effects") or {},
         }
     elif isinstance(payload.get("scan"), dict):
@@ -169,6 +146,7 @@ def _scan_payload_config(payload: dict) -> dict | None:
             "placebo_note": validation.get("placebo_note"),
             "placebo_holm": validation.get("placebo_holm"),
             "density_p": validation.get("density_p"),
+            "places": payload.get("places") or [],
             "effects": payload.get("effects") or {},
         }
         if payload.get("coarse") is not None:
@@ -230,6 +208,8 @@ class ResultsBundle:
             "searched": report.searched,  # coverage verbatim (spec 6b)
             "configs": [rec.to_dict() for rec in report.configs],
             "best_index": report.best_index,
+            "status": report.status,  # the verdict on discontinuities, None when not asked
+            "reason": report.reason,
             "guidance_log_path": guidance_log_path,
             "data": _data_block(dataset, report),
             "intake": _intake_block(intake),
@@ -273,7 +253,7 @@ class ResultsBundle:
         1. ``dir/results.json`` with the ``"natex_bundle"`` key -> bundle as saved;
         2. ``dir/results.json`` WITHOUT the marker -> :meth:`from_scan_payload`;
         3. ``dir/discover_report.json`` -> adapt the DiscoverReport JSON
-           (configs/searched/best_index/guidance_log_path verbatim;
+           (configs/searched/best_index/verdict/guidance_log_path verbatim;
            version/seed/params null);
         4. else FileNotFoundError naming every path it looked for.
         """
@@ -296,6 +276,8 @@ class ResultsBundle:
                 "searched": rep.get("searched"),
                 "configs": rep.get("configs", []),
                 "best_index": rep.get("best_index"),
+                "status": rep.get("status"),
+                "reason": rep.get("reason"),
                 "guidance_log_path": rep.get("guidance_log_path"),
                 "data": None,
                 "intake": None,

@@ -28,7 +28,7 @@ def _panel_df():
             "state": np.repeat([f"s{i}" for i in range(units)], years),
             "year": np.tile(np.arange(1990, 1990 + years), units),
             "smoking": rng.normal(50, 5, units * years),
-            "treated": np.zeros(units * years, dtype=int),
+            "treated": [int(i % 4 == 0 and j >= 6) for i in range(units) for j in range(years)],
         }
     )
 
@@ -53,7 +53,9 @@ def _profile_dict(df):
 
 def _understand(df, context=None):
     be = NullBackend()
-    req = GuidanceRequest(task="understand", payload={"profile": _profile_dict(df), "context": context})
+    req = GuidanceRequest(
+        task="understand", payload={"profile": _profile_dict(df), "context": context}
+    )
     return be.complete(req).content
 
 
@@ -67,7 +69,10 @@ def test_determinism_same_payload_same_bytes():
     prof = _profile_dict(_panel_df())
     for task, payload in [
         ("understand", {"profile": prof, "context": None}),
-        ("search_plan", {"profile": prof, "understanding": _understand(_panel_df()), "context": None}),
+        (
+            "search_plan",
+            {"profile": prof, "understanding": _understand(_panel_df()), "context": None},
+        ),
     ]:
         req = GuidanceRequest(task=task, payload=payload)
         r1 = be.complete(req)
@@ -117,9 +122,8 @@ def test_shape_cross_section_fallback():
     u = Understanding.model_validate(_understand(df))
     assert u.shape == "cross-section"
     assert [g.column for g in u.treatments] == ["T"]
-    assert u.treatments[0].reason == "binary 0/1 column"
-    outcome_cols = [g.column for g in u.outcomes]
-    assert "x" in outcome_cols and "y" in outcome_cols and "T" not in outcome_cols
+    assert u.treatments[0].reason == "two values"
+    assert [g.column for g in u.outcomes] == ["x", "y", "T"]  # an answer can be the outcome too
     assert [g.column for g in u.forcing] == ["x", "y"]
 
 
@@ -143,102 +147,58 @@ def test_understand_quirks():
     assert "holey: 30% missing" in u.quirks
 
 
-def test_prepare_small_profile_no_subsample_drops_bad_columns():
+def _prepare(prof, seed=0):
+    payload = {"profile": prof, "understanding": {}, "seed": seed, "context": None}
+    content = NullBackend().complete(GuidanceRequest(task="prepare", payload=payload)).content
+    return PrepPlan.model_validate(content)  # contract: always a valid PrepPlan
+
+
+def test_prepare_drops_only_columns_that_say_nothing():
+    """Gaps are no reason to lose a column: the rows that report training compute (48% of
+    them) show the cutoff in it. Such columns were dropped, and rows were cut off for them."""
     rng = np.random.default_rng(5)
     n = 100
-    df = pd.DataFrame({"x": rng.normal(0.0, 1.0, n), "const": np.zeros(n)})
-    df["gone"] = np.where(np.arange(n) < 30, 1.0, np.nan)  # 70% missing
-    be = NullBackend()
-    payload = {"profile": _profile_dict(df), "understanding": {}, "seed": 7, "context": None}
-    content = be.complete(GuidanceRequest(task="prepare", payload=payload)).content
-    plan = PrepPlan.model_validate(content)  # contract: always a valid PrepPlan
-    assert plan.subsample is None
-    assert "const" in plan.drop_cols and "gone" in plan.drop_cols
-    assert "x" not in plan.drop_cols
-    assert plan.column_roles == {} and plan.filters == [] and plan.encodings == {}
+    x = rng.normal(size=n)
+    df = pd.DataFrame({
+        "day": np.arange(n), "x": x, "const": np.zeros(n), "empty": np.full(n, np.nan),
+        "since_80": np.where(np.arange(n) < 80, np.nan, x),
+        "too_since_80": np.where(np.arange(n) < 80, np.nan, 2 * x),
+        "one_in_ten": np.where(rng.random(n) < 0.9, np.nan, x),
+    })
+    plan = _prepare(_profile_dict(df))
+    assert plan == PrepPlan(drop_cols=["const", "empty"])
+    assert len(plan.apply(df)[0]) == n
 
 
-def _prefix_missing_df(n=1000, b=800, n_metrics=3, rng=None):
-    """Wearable-style frame: metrics 100% missing before row ``b`` (device
-    activation), ~3% missing after, plus a monotone day counter."""
-    rng = np.random.default_rng(6) if rng is None else rng
-    df = pd.DataFrame({"days_since_start": np.arange(n, dtype=float)})
-    for j in range(n_metrics):
-        v = rng.normal(0.0, 1.0, n)
-        v[:b] = np.nan
-        holes = rng.random(n - b) < 0.03
-        holes[0] = False  # boundary row itself is observed
-        v[b:][holes] = np.nan
-        df[f"metric{j}"] = v
-    return df
-
-
-def test_issue_6_prefix_missing_metrics_share_filter_not_dropped():
-    """Issue #6: columns whose high missingness is structural (all-missing
-    prefix before a shared boundary row) must be rescued by ONE shared
-    row filter on a monotone column, not dropped wholesale."""
-    n, b = 1000, 800
-    df = _prefix_missing_df(n=n, b=b)
-    be = NullBackend()
-    payload = {"profile": _profile_dict(df), "understanding": {}, "seed": 0, "context": None}
-    content = be.complete(GuidanceRequest(task="prepare", payload=payload)).content
-    plan = PrepPlan.model_validate(content)  # contract: always a valid PrepPlan
-    assert plan.drop_cols == []  # the metric columns survive
-    assert len(plan.filters) == 1  # ONE shared filter, not one per column
-    f = plan.filters[0]
-    assert f.col == "days_since_start" and f.op == ">=" and f.value == float(b)
-    out, _ = plan.apply(df)
-    assert len(out) == n - b
-    assert set(out.columns) == set(df.columns)
-    # residual missingness after the filter is below the quirk threshold
-    assert (out[[c for c in out.columns if c != "days_since_start"]]
-            .isna().mean() < 0.2).all()
-
-
-def test_issue_6_unclustered_or_random_missingness_still_dropped():
-    """A lone prefix-missing column (no >= 2 cluster) and a randomly holey
-    column keep the old behavior: dropped, no filters."""
-    rng = np.random.default_rng(7)
-    n = 1000
-    df = pd.DataFrame({"days_since_start": np.arange(n, dtype=float)})
-    lone = rng.normal(0.0, 1.0, n)
-    lone[:800] = np.nan  # prefix-missing but nothing shares its boundary
-    df["lone_metric"] = lone
-    holey = rng.normal(0.0, 1.0, n)
-    holey[rng.random(n) < 0.6] = np.nan  # 60% missing, scattered
-    df["holey"] = holey
-    be = NullBackend()
-    payload = {"profile": _profile_dict(df), "understanding": {}, "seed": 0, "context": None}
-    content = be.complete(GuidanceRequest(task="prepare", payload=payload)).content
-    plan = PrepPlan.model_validate(content)
-    assert set(plan.drop_cols) == {"lone_metric", "holey"}
-    assert plan.filters == []
-
-
-def test_issue_6_no_monotone_column_falls_back_to_drop():
-    """Without a monotone column to express the boundary, the cluster cannot
-    be filtered and stays dropped (never an invalid filter)."""
-    df = _prefix_missing_df(n=1000, b=800)
-    rng = np.random.default_rng(8)
-    df["days_since_start"] = rng.permutation(df["days_since_start"].to_numpy())
-    be = NullBackend()
-    payload = {"profile": _profile_dict(df), "understanding": {}, "seed": 0, "context": None}
-    content = be.complete(GuidanceRequest(task="prepare", payload=payload)).content
-    plan = PrepPlan.model_validate(content)
-    assert set(plan.drop_cols) == {"metric0", "metric1", "metric2"}
-    assert plan.filters == []
-
-
-def test_prepare_large_profile_subsamples_with_payload_seed():
+def test_prepare_draws_rows_only_from_very_large_tables_and_never_from_a_panel():
     prof = _profile_dict(_fake_test_score_df())
-    prof["n_rows"] = 60000  # fabricated large profile
-    be = NullBackend()
-    payload = {"profile": prof, "understanding": {}, "seed": 123, "context": None}
-    content = be.complete(GuidanceRequest(task="prepare", payload=payload)).content
-    plan = PrepPlan.model_validate(content)
-    assert plan.subsample is not None
-    assert plan.subsample.n == 20000
-    assert plan.subsample.seed == 123
+    prof["n_rows"] = 500_000
+    assert _prepare(prof, seed=123).subsample is None
+    prof["n_rows"] = 1_000_000  # fabricated
+    sample = _prepare(prof, seed=123).subsample
+    assert (sample.n, sample.seed) == (200_000, 123)
+    # a random part of a panel has no unit with all its years, so adoption dates would shift
+    panel = _profile_dict(_panel_df())
+    panel["n_rows"] = 1_000_000
+    assert _prepare(panel).subsample is None
+
+
+def test_a_table_of_states_is_not_searched_again_as_a_table_of_zones():
+    """The law is the same in a whole zone, so zones over years are a pair to average as well.
+    The group search tries zones anyway, and with a second pair it described the treated half
+    by the names of its 13 states."""
+    n_states, years = 12, range(2000, 2012)
+    df = pd.DataFrame([(f"s{i}", y, "north" if i < 6 else "south", int(i < 6 and y > 2005))
+                       for i in range(n_states) for y in years],
+                      columns=["state", "year", "zone", "law"])
+    df["wage"] = np.random.default_rng(0).normal(size=len(df))
+
+    def units(frame):
+        found = _understand(frame)["did_structures"]
+        return profile(frame).cells_to_average, [(s["unit"], s["time"]) for s in found]
+
+    assert units(df) == ([("zone", "year")], [("state", "year")])
+    assert units(df.drop(columns="state")) == ([("zone", "year")], [("zone", "year")])
 
 
 def test_search_plan_fake_test_score():
@@ -253,7 +213,7 @@ def test_search_plan_fake_test_score():
     treat = [c for c in plan.candidates if c.treatment == "treat" and c.design == "rdd"]
     assert treat and treat[0].forcing  # nonempty forcing, model-validated anyway
     assert [c.priority for c in plan.candidates] == list(range(len(plan.candidates)))
-    assert plan.budget == {"k": 50, "q": 99, "coarse": False, "n_coarse": 2000}
+    assert plan.budget == {}  # settings are natex's own, see tests/test_study.py
     assert plan.ranked()[0].priority == 0
 
 
@@ -285,8 +245,9 @@ def test_search_plan_panel_yields_did_candidate():
     dids = [c for c in plan.candidates if c.design == "did"]
     assert dids and dids[0].unit == "state" and dids[0].time == "year"
     assert dids[0].treatment == "treated"
-    # the only forcing guess (smoking) is consumed as outcome -> the rdd candidate is skipped
-    assert all(c.design == "did" for c in plan.candidates)
+    # smoking is the only number: the treatment may jump along it, and it may be the outcome
+    rdd = [(c.treatment, c.outcome, c.forcing) for c in plan.candidates if c.design == "rdd"]
+    assert rdd == [("treated", None, ["smoking"])]
     assert [c.priority for c in plan.candidates] == list(range(len(plan.candidates)))
 
 

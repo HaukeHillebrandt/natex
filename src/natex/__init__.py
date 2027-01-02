@@ -28,11 +28,12 @@ from natex.rdd.lord3 import LoRD3Result, lord3_scan
 from natex.report.bundle import ResultsBundle
 from natex.scan.coarse import CoarseToFineResult, coarse_to_fine_scan
 
-# NOTE: binds the name ``survey`` to the function, shadowing the subpackage
-# attribute — same module/function precedent as ``discover`` above.
+# NOTE: binds the names ``survey`` and ``sweep`` to the functions, shadowing the subpackage
+# attributes — same module/function precedent as ``discover`` above.
 from natex.survey.runner import FamilyResult, SurveyResult, survey
+from natex.sweep.runner import SweepResult, sweep
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 __all__ = [
     "CoarseToFineResult",
     "ConfigRecord",
@@ -51,6 +52,7 @@ __all__ = [
     "SearchPlan",
     "SuDDDSResult",
     "SurveyResult",
+    "SweepResult",
     "build_panel",
     "coarse_to_fine_scan",
     "covariate_kinks",
@@ -72,6 +74,7 @@ __all__ = [
     "study",
     "suddds_scan",
     "survey",
+    "sweep",
     "voronoi_knn_repair",
     "__version__",
 ]

@@ -9,7 +9,7 @@ Bernoulli replicas are direct Bernoulli(p_hat) draws (audit item 2).
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -25,6 +25,18 @@ class RandomizationReport:
     observed_max_llr: float
     null_max_llrs: np.ndarray
     q: int
+
+    def threshold(self, alpha: float = 0.05) -> float:
+        """The score that a neighbourhood has to exceed to be significant at ``alpha``; NaN when
+        too few tables were drawn for any to be."""
+        rank = int(alpha * (self.q + 1) + 1e-9)
+        return float(np.sort(self.null_max_llrs)[-rank]) if rank else float("nan")
+
+    def p_of(self, llr: float) -> float:
+        """The p-value of a neighbourhood with this score, corrected for the whole search: how
+        often the best one of a table without a cutoff scores as high. It is conservative for all
+        but the best."""
+        return (1.0 + float(np.sum(self.null_max_llrs >= llr))) / (self.q + 1.0)
 
 
 def _draw_null_treatment(kind, p_or_mu, sigma2, rng):
@@ -105,9 +117,10 @@ def randomization_test(
     null_max = np.empty(Q)
     for q_i in range(Q):
         t_star = _draw_null_treatment(kind, fitted, sigma2, rng)
-        df_star = dataset.df.copy()
-        df_star[dataset.spec.treatment] = t_star
-        ds_star = Dataset(df_star, dataset.spec)
+        if kind == "bernoulli" and np.ptp(t_star) == 0:
+            null_max[q_i] = 0.0  # one class only: no split gains anything
+            continue
+        ds_star = dataset.with_treatment(t_star)
         if search is None:
             res_star = lord3_scan(
                 ds_star, model=kind, rng=rng, geometry=geometry, centers=centers, **scan_kwargs
@@ -124,5 +137,5 @@ def randomization_test(
             f"non-finite replicas={int(np.sum(~np.isfinite(null_max)))} of {Q}); "
             "the scan statistic is degenerate and cannot be ranked"
         )
-    p = (1.0 + float(np.sum(null_max >= observed))) / (Q + 1.0)
-    return RandomizationReport(p_value=p, observed_max_llr=observed, null_max_llrs=null_max, q=Q)
+    report = RandomizationReport(float("nan"), observed, null_max, Q)
+    return replace(report, p_value=report.p_of(observed))

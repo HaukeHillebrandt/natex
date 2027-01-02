@@ -1,5 +1,8 @@
-"""Honest discovery/estimation splitting — the primary post-selection guarantee
-(audit: cleaner than any claim of exactness for the fitted-null test)."""
+"""Split a table into rows for discovery and rows for estimation.
+
+The cleanest guarantee after a search (audit section 3), at the price of half the rows. The
+caller decides: ``natex instruments`` splits, ``natex discover`` does not.
+"""
 
 from __future__ import annotations
 

@@ -39,12 +39,12 @@ def _write_fake_test_score(root, n=60):
     return path
 
 
-def _write_synthetic_csv(root):
+def _write_synthetic_csv(root, n=300):
     """make_synthetic(n=300) binary-treatment CSV with a decoy binary column
     'holiday' inserted BEFORE T, so the Null search plan has >= 2 candidates
     and ranks the decoy first (as tests/test_study.py)."""
     ds, _ = make_synthetic(
-        n=300, px=3, pz=2, zeta=6.0, kind="binary", rng=np.random.default_rng(0)
+        n=n, px=3, pz=2, zeta=6.0, kind="binary", rng=np.random.default_rng(0)
     )
     df = ds.df.copy()
     df.insert(df.columns.get_loc("T"), "holiday",
@@ -74,8 +74,9 @@ def test_study_null_end_to_end(tmp_path):
         assert name in result.output
     report = json.loads((out / "intake_report.json").read_text())
     assert any(c["treatment"] == "treat" for c in report["search_plan"]["candidates"])
-    # NullBackend run: no fallbacks, so no "warning: " lines
-    assert "warning:" not in result.output
+    # NullBackend run: no fallbacks. The one warning says that nobody read the context.
+    warning, = [line for line in result.output.splitlines() if line.startswith("warning:")]
+    assert "context was not used" in warning and "--backend" in warning
 
 
 def test_study_unknown_backend_exit_2(tmp_path):
@@ -285,7 +286,7 @@ def test_discover_plan_scans_the_full_role_space_and_reports_effects_by_outcome(
     """Plan mode must not stop at the plan's candidates: the intake profile
     drives exhaustive role enumeration and every scanned rdd boundary is
     estimated against every candidate outcome."""
-    csv = _write_synthetic_csv(tmp_path)
+    csv = _write_synthetic_csv(tmp_path, n=1000)
     out1, out2 = tmp_path / "out1", tmp_path / "out2"
     res1 = runner.invoke(app, ["study", str(csv), "--seed", "0", "--out", str(out1)])
     assert res1.exit_code == 0, res1.output
@@ -302,3 +303,68 @@ def test_discover_plan_scans_the_full_role_space_and_reports_effects_by_outcome(
     scanned = [c for c in payload["configs"] if c["status"] == "scanned"]
     assert scanned and all("effects_by_outcome" in c["summary"] for c in scanned)
     assert any(c["summary"]["effects_by_outcome"] for c in scanned)
+
+
+def test_discover_plan_takes_the_options_of_the_policy_search(tmp_path):
+    """--windows, --restarts, --bins, --degree and --method were ignored without a word."""
+    rng = np.random.default_rng(0)
+    state, year = np.repeat(np.arange(12), 12), np.tile(np.arange(2000, 2012), 12)
+    law = ((state < 4) & (year >= 2006)) * 1
+    pd.DataFrame(
+        {
+            "state": [f"s{i:02d}" for i in state],
+            "year": year,
+            "law": law,
+            "sales": rng.normal(size=144) + 3 * law,
+        }
+    ).to_csv(tmp_path / "law.csv", index=False)
+    run = ["--out", str(tmp_path / "study")]
+    assert runner.invoke(app, ["study", str(tmp_path / "law.csv"), *run]).exit_code == 0
+    res = runner.invoke(app, [
+        "discover", str(tmp_path / "law.csv"), "--plan", str(tmp_path / "study/intake_report.json"),
+        "--design", "did", "--q", "9", "--windows", "3,5", "--restarts", "2", "--bins", "3",
+        "--degree", "2", "--method", "greedy", "--max-configs", "1", "--out", str(tmp_path)])
+    assert res.exit_code == 0, res.output
+    report = json.loads((tmp_path / "discover_report.json").read_text())
+    said = {"windows": [3, 5], "restarts": 2, "bins": 3, "degree": 2, "method": "greedy"}
+    assert report["searched"]["budget"].items() >= said.items()
+    assert report["configs"][0]["summary"]["searched_windows"] == [3, 5]
+    assert report["configs"][0]["summary"]["degree"] == 2  # although the law is a yes/no column
+
+
+def test_plan_mode_says_what_a_table_without_a_treatment_lacks(tmp_path):
+    """"candidate index 0 out of range for 0 ranked candidates" helped nobody."""
+    csv, out = tmp_path / "t.csv", tmp_path / "out"
+    rng = np.random.default_rng(0)
+    pd.DataFrame({"x": rng.normal(size=60), "y": rng.normal(size=60)}).to_csv(csv, index=False)
+    res = runner.invoke(app, ["study", str(csv), "--out", str(out)])
+    assert res.exit_code == 0 and "no column has exactly two values" in res.output
+    res = runner.invoke(app, ["discover", "--plan", str(out / "intake_report.json"),
+                              "--out", str(tmp_path / "d")])
+    assert res.exit_code == 2
+    assert "no column has exactly two values" in res.output and "natex sweep" in res.output
+
+
+def test_discover_plan_uses_the_roles_of_the_prep_plan(tmp_path):
+    """family_income jumps together with the grant. As long as nobody says that it was fixed
+    before, it may be an effect; declared as a covariate it rejects the design."""
+    rng = np.random.default_rng(0)
+    score = rng.uniform(40, 100, 300)
+    grant = (score >= 70).astype(int)
+    csv, out = tmp_path / "exam.csv", tmp_path / "study"
+    pd.DataFrame({"score": score, "grant": grant, "gpa": grant + rng.normal(0, 0.5, 300),
+                  "family_income": 20 * grant + rng.normal(50, 5, 300)}).to_csv(csv, index=False)
+    assert runner.invoke(app, ["study", str(csv), "--out", str(out)]).exit_code == 0
+    plan = json.loads((out / "prep_plan.json").read_text())
+    plan["column_roles"] = {"family_income": "covariate"}
+    edited = tmp_path / "edited.json"
+    edited.write_text(json.dumps(plan))
+    verdicts = []
+    for extra in ([], ["--prep-plan", str(edited)]):
+        res = runner.invoke(app, ["discover", "--plan", str(out / "intake_report.json"), str(csv),
+                                  "--design", "rdd", "--out", str(tmp_path / "out"), *extra])
+        assert res.exit_code == 0, res.output
+        verdicts.append(json.loads((tmp_path / "out" / "discover_report.json").read_text()))
+    assert verdicts[0]["status"] == "credible"
+    assert verdicts[1]["status"] == "null"
+    assert "family_income, fixed before the treatment, jumps there, too" in verdicts[1]["reason"]

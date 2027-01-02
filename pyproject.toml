@@ -1,6 +1,6 @@
 [project]
 name = "natex-discovery"
-version = "0.3.0"
+version = "0.4.0"
 description = "Discover and estimate natural experiments, including RDD, DiD, RKD, DiK, IV, and synthetic control"
 readme = "README.md"
 license = { text = "MIT" }
@@ -18,6 +18,7 @@ dependencies = [
 [project.optional-dependencies]
 plot = ["matplotlib>=3.8"]
 report = ["jinja2>=3.1"]
+files = ["openpyxl>=3.1", "pyarrow>=14"]  # Excel and Parquet
 paperbanana = ["paperbanana>=0.1"]  # diagram generation; needs its own provider key; CI never installs this
 # numba/shap floors keep the resolver off broken back-solves (econml -> sparse
 # -> numba 0.53 does not build; econml -> shap 0.46 breaks at import on
@@ -30,7 +31,7 @@ gp = ["torch>=2.2", "gpytorch>=1.13", "botorch>=0.12"]
 # in CI: tests/test_llm_api.py injects fake clients (no network, no keys) and its
 # real-SDK smoke tests skip gracefully when this extra is absent.
 llm = ["anthropic>=0.40", "google-genai>=1.0"]
-dev = ["pytest>=8", "ruff>=0.4", "pytest-cov"]
+dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.4", "pytest-cov"]
 
 [project.scripts]
 natex = "natex.cli:app"
