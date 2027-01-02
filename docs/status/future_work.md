@@ -59,6 +59,7 @@ does not know at all.
 | Ask how often other groups show a jump of this size at any date, and how much is left if the product families had stayed as before | Meta's non-commercial licences end with Llama 2. They end for Llama only, and 6 of 11 firms have some label that jumps as much |
 | Count how many labels must be wrong before a change of a share is no longer clear | OpenAI keeps fewer models to itself from 2020 on. Three wrong labels would do, and six of the 37 are wrong |
 | Where nearly all rows on each side have one value, print the two values and not the ends of two fitted lines | AI chips go from 28 to 16 nanometres in April 2016. natex says from 28.2 to 17.3 |
+| Draw more random panels where q lies close to a limit, as is done for the held-out halves | The bend of the preprints in May 2020 is moderate with four of six random seeds and weak with the other two: q is between 0.6% and 1.2%, and the limit is 1% |
 | Follow a column that points to other rows of the same table | Models that others built on Llama took over its new licence. The column with the base model shows it, and nobody asked |
 | Know that a column was computed when its rule is not in the table | The type of chip followed from the opening day |
 | Report what comes back every year | Governments cut the internet during exams each summer. The search takes that for the season |

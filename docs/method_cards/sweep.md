@@ -156,24 +156,27 @@ best set is found by sorting the units by their change (Neill 2012), so no combi
 The p-value comes from the same panel with its yearly shocks in random order. Where units are seen
 only now and then (states surveyed every other year, half of them in even years), neighbouring
 periods are put together until most units are seen in each. If that leaves fewer than ten periods,
-there is no answer, and the reason is given. A single unit that jumps is no group; that is a
-question of its own (`did`). The group that is found is then tested and checked like one that
-somebody named. It goes by the name of a column that describes it ("region = East"), or else by the
-names of its units. A headline names four of them at most; below the paragraph the report lists all
-of them. Then the units that are left are asked again: a law often comes in waves. Units that
-changed at another date are no comparison for the others: every group, a single unit too, is
-measured against those that never changed, as far as the search knows, and the sentence names who is
-left out. A change that is only there next to another group that changed is none: a note names it,
-and says next to whom. One unit with a law of its own is too few to test the law, but if a yes/no
-column switches for the group within the interval of its date, and not for the others, the paragraph
-says so. Two waves of about the same size can hide each other, since a panel in which groups jump
-now and then has no quiet years to compare with. In 500 made-up panels each of 16 units over 20
-years in which no group moves, p ≤ .05 comes up in 0.4% (independent years), 0.2% (years that carry
-on), 5.4% (random walks), 10.8% (half of the units jump, each at its own date) and 13.0% (three
-years with four times the noise), and p ≤ .01 in 0.2%, 0.0%, 1.2%, 5.8% and 3.8%. In 2,000 panels
-each over 40 years in which half of the units are seen in even years and the others in odd ones, or
-two years in five at random, p ≤ .05 comes up in 0.1% and 0.5%
-(`benchmarks/run_test_calibration.py`).
+there is no answer, and the reason is given. The change can have begun in any of the periods that
+were put together, so each of them is asked whether the group broke away there. A single unit that
+jumps is no group; that is a question of its own (`did`). The group that is found is then tested and
+checked like one that somebody named. It goes by the name of a column that describes it ("region =
+East"), or else by the names of its units. A headline names four of them at most; below the
+paragraph the report lists all of them. Then the units that are left are asked again: a law often
+comes in waves. Units that changed at another date are no comparison for the others: every group, a
+single unit too, is measured against those that never changed, as far as the search knows, and the
+sentence names who is left out. A change that is only there next to another group that changed is
+none: a note names it, and says next to whom. One unit with a law of its own is too few to test the
+law, but if a yes/no column switches for the group within the interval of its date, and not for the
+others, the paragraph says so. Two waves of about the same size can hide each other, since a panel
+in which groups jump now and then has no quiet years to compare with. In 500 made-up panels each of
+16 units over 20 years in which no group moves, p ≤ .05 comes up in 0.4% (independent years), 0.2%
+(years that carry on), 5.4% (random walks), 10.8% (half of the units jump, each at its own date) and
+13.0% (three years with four times the noise), and p ≤ .01 in 0.2%, 0.0%, 1.2%, 5.8% and 3.8%. In
+2,000 panels each over 40 years in which half of the units are seen in even years and the others in
+odd ones, or two years in five at random, p ≤ .05 comes up in 0.1% and 0.5%
+(`benchmarks/run_test_calibration.py`). Gaps cost little in the first case: four of 16 units that
+rise by 3 SD halfway are found in 96 to 98 of 100 such panels. They cost a lot in the second, where
+four that rise by 5 SD are found in 38.
 
 **Amounts that were there before.** Often there is no group but an amount that was there before. A
 minimum wage bites where many earned little, and a tax on space makes large flats dearer.
@@ -816,7 +819,7 @@ discoveries they would make the other designs less careful.
 | year after year | the years that go the other way count for more than a third of the others, or most of the effect is gone without one year | `feast` |
 | no single day | at a feast: the size depends on a few days with very many rows. For a temporary change: most of it is gone without the day that has the most rows, although other periods have rows on several days. For a jump: most of it is gone without one of the days that brought three rows or more, such as three models of one paper right after the date, also if that is a day of those that a group is compared with. All sizes of a new model and all tables of one paper are one event. Decides on its own. Open, and the jump never strong, if that day has more than a quarter of the rows of one side, so that chance can do as much, or if too little is left without it to measure anything. The latter speaks against the jump if the day has more than half of the rows before or after it | `feast` (numbers of rows), temporary changes, jumps in `its` and `did` where every row is an event |
 | not only a season | next to the time around it there is no change, only the lack of what other years have at that time: a summer without the usual peak. Then four other years or more have to be known, and alike. Decides on its own | temporary changes, where a season was taken out |
-| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the halves, at least). Ten halves are asked first, and up to a hundred while the answer is close, so that it does not hang on the draw. Rows that lie where the first half has none, right beside the change, count on neither side. Decides on its own at a place that only the search has found, but not where somebody named the place or a rule explains it. Stays open if there are too few independent rows to split, or if the change lies so near to an end of the table that half of the rows cannot show it there; a corner that no column records fails then, because twenty people under four contracts are only four cases | `rd`, `within`, `its`, `did`, `exposure`, `trial` |
+| held-out halves | a break found in one half of the data is not confirmed in the other half (needed in half of the halves, at least). Ten halves are asked first, and up to a hundred while the answer is close, so that less hangs on the draw. Rows that lie where the first half has none, right beside the change, count on neither side. Decides on its own at a place that only the search has found, but not where somebody named the place or a rule explains it. Stays open if there are too few independent rows to split, or if the change lies so near to an end of the table that half of the rows cannot show it there; a corner that no column records fails then, because twenty people under four contracts are only four cases | `rd`, `within`, `its`, `did`, `exposure`, `trial` |
 | sorting | the number of rows itself jumps at the cutoff: rows may choose their side | `rd`, `within` |
 | other columns | a third or more of at least four other columns change at the same cutoff: different kinds of rows meet there. In a `trial`: more than a quarter of at least three other columns differ between the two groups, which a fair draw does not do unless the treatment changes a lot | `rd`, `within`, `trial` |
 | missing values | more values are missing under one setting, so those that are left were no longer drawn by lot | `trial` |
@@ -1067,33 +1070,34 @@ or moderate.
 | panel | 30 areas over 40 quarters, common shocks, autocorrelation | 60 | 272 | 3% | 0% | – | – |
 | series | 5 monthly series over 8 years, one a random walk | 60 | 19 | 3% | 0% | – | – |
 | growing field | 900 dated rows, exponential growth, values that go missing | 60 | 283 | 0% | 0% | – | – |
-| score rule | aid from 60 points raises later pay by 1 SD (fuzzy) | 60 | 591 | 93% | 0% | 80% | 80% |
+| score rule | aid from 60 points raises later pay by 1 SD (fuzzy) | 60 | 586 | 93% | 0% | 80% | 80% |
 | rule for one region | 3,000 people, aid for 55% instead of 15% from 60 points in one of 4 regions | 60 | 411 | 47% | 0% | 45% | 45% |
-| new rule for all | sizes jump by 60% (0.9 SD) one day | 60 | 280 | 88% | 2% | 88% | 87% |
+| new rule for all | sizes jump by 60% (0.9 SD) one day | 60 | 280 | 87% | 2% | 85% | 83% |
 | new rule for one kind | one of three kinds jumps by 70% (1 SD) | 60 | 260 | 17% | 3% | 10% | 10% |
-| adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 280 | 92% | 77% | 92% | 92% |
-| threshold | 60% of the people just above 40,000 report just below | 60 | 290 | 70% | 0% | 62% | 60% |
-| allies | 4 of 16 areas rise together by 3 SD, no column says which | 60 | 136 | 67% | 63% | 63% | 63% |
+| adoption at own dates | 12 of 30 areas adopt a law, +1.2 SD | 60 | 277 | 90% | 75% | 90% | 90% |
+| threshold | 60% of the people just above 40,000 report just below | 60 | 288 | 72% | 0% | 62% | 60% |
+| allies | 4 of 16 areas rise together by 3 SD, no column says which | 60 | 137 | 67% | 63% | 63% | 63% |
 | moving holiday | 4,000 dated sales, one of three kinds stops at the Chinese New Year | 60 | 278 | 75% | 73% | 72% | 72% |
-| cutoff of each school | 1,500 pupils, 8 schools admit from scores of their own: later pay +0.5 SD | 60 | 147 | 93% | 53% | 92% | 92% |
+| cutoff of each school | 1,500 pupils, 8 schools admit from scores of their own: later pay +0.5 SD | 60 | 147 | 95% | 50% | 93% | 93% |
 | two conditions | 2,500 people, a card from 65 on with a low income: 70% more visits | 60 | 392 | 100% | 77% | 100% | 100% |
-| two conditions, unrecorded | 4,000 people, the same without a column for the card | 60 | 358 | 60% | 0% | 60% | 60% |
-| tax in steps | 40 states change a tax in steps, −0.6 SD for every point | 60 | 312 | 100% | 92% | 100% | 100% |
-| capped benefit | a benefit of 40% of earlier pay stops rising at 2,400; +0.7 SD per 100 | 60 | 426 | 92% | 90% | 92% | 92% |
-| wage floor | 40 counties over 24 years, from 2002 on pay rises by 1 SD more where 1 SD more people earn little | 60 | 494 | 45% | 35% | 45% | 45% |
+| two conditions, unrecorded | 4,000 people, the same without a column for the card | 60 | 358 | 62% | 0% | 60% | 60% |
+| tax in steps | 40 states change a tax in steps, −0.6 SD for every point | 60 | 313 | 100% | 92% | 100% | 100% |
+| capped benefit | a benefit of 40% of earlier pay stops rising at 2,400; +0.7 SD per 100 | 60 | 425 | 92% | 90% | 92% | 92% |
+| wage floor | 40 counties over 24 years, from 2002 on pay rises by 1 SD more where 1 SD more people earn little | 60 | 494 | 47% | 35% | 45% | 45% |
 | dear space | 1,500 dated sales, from one day on twice the size costs twice as much | 60 | 262 | 80% | 53% | 68% | 68% |
 | for a while | sizes are 60% larger (0.9 SD) for three months | 60 | 264 | 38% | 3% | 37% | 35% |
-| rush | three times as many sales as usual in one month | 60 | 266 | 38% | 0% | 38% | 37% |
+| rush | three times as many sales as usual in one month | 60 | 266 | 40% | 0% | 40% | 38% |
 | a bad day | 600 pupils with a score of two years in two columns; lessons that do nothing go to those who did badly in the first test | 60 | 165 | 17% | 0% | – | – |
 | lessons | the same, but the lessons go to those who know little: +0.5 SD | 60 | 164 | 47% | 0% | 45% | 45% |
 
-Of the 300 tables of the first five kinds 7 had a reported finding, and none a strong one. In 32
-of the 1,080 tables with a break something is reported, but not the planted one. In 22 of these it
+Of the 300 tables of the first five kinds 7 had a reported finding, and none a strong one. In 36
+of the 1,080 tables with a break something is reported, but not the planted one. In 25 of these it
 is the same event told in another way: only the treatment that jumps (8 tables of the score rule),
-another date (7 of the dear space), the upper end of the gap (4 of the threshold), a group with a
-few others in it (2 of the allies), or all rows instead of one kind (1 of the moving holiday). The
-other 10 are false alarms. In 6 of the 480 tables with daily dates a strong finding was about a
-feast at which nothing was planted: that is the 1% which q ≤ 0.01 allows.
+another date (7 of the dear space and 1 of the new rule for all), the upper end of the gap (5 of the
+threshold), a group with a few others in it (2 of the allies), one of the two conditions alone (1),
+or all rows instead of one kind (1 of the moving holiday). The other 11 are false alarms. In 6 of
+the 480 tables with daily dates a strong finding was about a feast at which nothing was planted:
+that is the 1% which q ≤ 0.01 allows.
 
 Before and after in two columns is the hardest kind. Where the lessons do nothing, 10 of 60 tables
 have a reported finding, none a strong one. Four say that the lessons helped: next to pupils with

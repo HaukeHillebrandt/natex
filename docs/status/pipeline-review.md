@@ -275,6 +275,14 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
   22% of the tables. One state alone is named but never tested. And the check whether the group had
   moved before the date misses half of the jump one period early in six of ten tables; it says how
   large a move it may have missed.
+- The grade of a break close to a limit still hangs on the random seed. In 14 tables of Epoch, each
+  run with six seeds, 18 breaks were moderate at least once: 11 of them every time, and seven in two
+  to four of the six runs. Mostly q was close to 1%, or about half of the held-out halves agreed.
+  Before more halves were drawn it was 10 of 20.
+- The search for states that change together finds little where the years of each state are missing
+  at random. With two years in five known, four of 16 states that rise by 5 SD are found in 38 of
+  100 tables. Where half of the states are surveyed in even years and half in odd ones, a rise by
+  3 SD is found in 96 to 98.
 - A law that moves shares of one whole (the market shares of ten firms) is compared with nobody
   when natex finds the date, but still with the other shares when the law is a column.
 - If ten similar columns pile up at one round number, this counts as ten signs and not as one.
