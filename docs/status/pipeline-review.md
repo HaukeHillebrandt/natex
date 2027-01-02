@@ -223,11 +223,13 @@ one month that is ten times as high as any other. And several states adopt the s
 different times, so a later group was held against an earlier one. The search now asks for two
 breaks, for temporary changes, and once more for what is left.
 
-Seventy questions were also fixed before anybody looked at an outcome, each with a date, a group
-and a reason, and natex was asked them by name; 59 could be answered. That showed other faults than
-the blind search. Headlines claimed "a jump" where p was 1. An interval rested on a single month and
-was four times too narrow. "Remains without any one group" passed because the one that mattered
-gave no number. A refusal did not say what was missing.
+Seventy questions were also fixed before the tables were analysed, each with a date, a group and a
+reason, and natex was asked them by name. That showed other faults than the blind search. Headlines
+claimed "a jump" where p was 1. An interval rested on a single month and was four times too narrow.
+"Remains without any one group" passed because the one that mattered gave no number. A refusal did
+not say what was missing. The version of that time answered 59 of the questions, and nine answers
+survived the correction for their number. The last version answers 60, and three survive. The other
+six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the limit is 5%.
 
 ## What it cannot do
 
