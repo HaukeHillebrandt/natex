@@ -83,7 +83,7 @@ from natex.sweep.agree import second_column
 from natex.sweep.amounts import amount_or_switch
 from natex.sweep.breaks import AT_AN_END, SHARP, bin_series
 from natex.sweep.columns import ColumnTable, Variable, WrongName, build_table
-from natex.sweep.comparable import parts_notes, whole
+from natex.sweep.comparable import parts_notes, stays, whole
 from natex.sweep.corners import (
     TwoColumns,
     edges_of,
@@ -922,7 +922,10 @@ def _as_groups(table: ColumnTable, hits: list[Test], rng) -> list[Test]:
             t.running, t.unit, t.target) for u in (*o.moved, *o.without)} - {*t.moved}
         if len(names - away) < 2:  # hardly anybody never changed
             away = {*t.without}
-        group = table.group(t.unit, sorted(t.moved), sorted(names - away))
+        sides = sorted(t.moved), sorted(names - away)
+        group = table.group(t.unit, *sides)
+        if t.target != ROWS and stays(table[t.target].values[group.values == 1]):
+            group = table.group(t.unit, *sides[::-1])  # nothing happens there, but elsewhere
         what = ("arrivals", t.running, (f"{ROWS}: {group.key}",)) if t.target == ROWS else (
             "did", t.running, (t.target,), group.key)
         free, fixed = (run_job(table, Job(*what, at=c), rng.spawn(1)[0], replicas=199)

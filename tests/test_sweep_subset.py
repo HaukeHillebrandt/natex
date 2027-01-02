@@ -1,5 +1,7 @@
 """Groups of units that change together: the scan alone, and as a design of the sweep."""
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -7,7 +9,7 @@ import pytest
 from natex import sweep
 from natex.sweep.columns import build_table
 from natex.sweep.designs import ROWS, plan, run_job
-from natex.sweep.findings import called, who
+from natex.sweep.findings import TooLittle, called, examine, who
 from natex.sweep.report import write_report
 from natex.sweep.subset import _precision, subset_break
 
@@ -285,6 +287,25 @@ def test_a_group_that_is_never_seen_together_with_the_others_gets_the_true_reaso
     assert not r.findings
     assert "; ".join(r.notes).endswith("the group and the others are never seen at the same time")
     assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_where_a_few_never_say_yes_the_others_are_the_group_that_changed(seed):
+    """Nine of twelve states began to say yes, three never do. The three were the smaller group, and
+    nothing ever happens there: "computation failed: weights sum to zero", and nothing was told."""
+    rng = np.random.default_rng(seed)
+    i, t = (np.repeat(k.ravel(), 6) for k in np.indices((12, 30)))
+    yes = rng.random(i.size) < np.where(i < 3, 0.0, np.where(t >= 15, 0.5, 0.1))
+    d = pd.DataFrame({"state": np.array(STATES)[i], "year": 1985 + t,
+                      "answer": np.where(yes, "yes", "no")})
+    r = sweep(d, rng=np.random.default_rng(seed), designs=["subset"])
+    assert not [n for n in r.notes if "could not check" in n]
+    assert [f.headline for f in r.findings] == [
+        "A jump in the share of rows with answer for Arkansas, California, Colorado or 6 more in "
+        "2000"]
+    nobody = replace(r.findings[0].test, cutoff=float("nan"), reason="only 2 rows of the group")
+    with pytest.raises(TooLittle, match="only 2 rows of the group"):
+        examine(r.table, nobody, rng)
 
 
 def test_few_units_with_many_gaps_get_a_reason():

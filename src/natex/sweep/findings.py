@@ -1500,6 +1500,8 @@ def _by_design(table: ColumnTable, test: Test, rng: np.random.Generator, rule: b
                treatment: Sequence[str], window: float | None = None) -> Finding:
     """``window``: how far the lines on both sides reach, if not as far as they are straight."""
     r = table[test.running]
+    if test.design == "did" and test.reason is not None:
+        raise TooLittle(test.reason)  # the search has found a group that nobody can compare
     if test.design == "did" and (
             why := nobody_else(table, test.running, test.group, test.target)):
         return _by_itself(table, test, r, rng, why)
