@@ -175,7 +175,10 @@ the ChatGPT use of a survey panel, and their page lets no AI take them in withou
 |---|---|---|---|---|
 | first | 351,245 | 33 | 134 | 709 |
 | second | 255,421 | 6 | 88 | 479 |
-| last | 232,486 | 0 | 26 | 551 |
+| last | 233,520 | 0 | 24 | 554 |
+
+In each pass natex followed up the 40 clearest breaks of a table, as it does unless `--max-findings`
+says otherwise. Five of the largest tables have more.
 
 Seventy-four strong and moderate finds of the later passes went to two checkers, one after the
 other. They had the table, its documentation and the task to refute the find.
@@ -189,14 +192,15 @@ other. They had the table, its documentation and the task to refute the find.
 | Real, and the cause is open | 3 |
 | Real, and a cause is likely | 8 |
 
-So a break that natex grades moderate in such tables is a lead and not a result. What the
-search is good for is the other direction: 287 tables shrink to 26 finds that a person can look up
-in an afternoon. Sixteen of them did not hold up. Six events among the others have a likely cause,
-and natex found them without a hint: mathematics papers since AI tools help with the proofs, the
-biology and the economics papers of the first lockdown, the day from which medical journals printed
-registered trials only, the quarter in which low-paid work vanished from the average of US
-productivity, and thirteen days on which Iran cut its mobile networks. A seventh is an event and no
-effect of one: the spring in which NVIDIA's chips moved to a finer process.
+So a break that natex grades moderate in such tables is a lead and not a result. What the search is
+good for is the other direction: 287 tables shrink to 24 finds that a person can look up in an
+afternoon. Fourteen of them did not hold up, and one is real without a known cause. The other nine
+belong to seven events with a likely cause, which natex found without a hint: mathematics papers
+since AI tools help with the proofs, the biology and the economics papers of the first lockdown, the
+day from which medical journals printed registered trials only, the quarter in which low-paid work
+vanished from the average of US productivity, thirteen days on which Iran cut its mobile networks,
+and the spring of 2016, in which NVIDIA's Pascal chips came and ran 40% faster than those that they
+replaced.
 
 Most sharp changes in these tables come from how they were made. Rows of a dashboard are cells and
 no events, so "more rows from June on" means that somebody added cities. A source changes, a minimum

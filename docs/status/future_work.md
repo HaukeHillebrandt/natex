@@ -38,7 +38,7 @@ rationale recorded by the final review (docs/status/final-review.md §D).
 # What the blind search of January 2027 left open
 
 Two checkers went through what `natex sweep` graded strong or moderate in 287 tables of Epoch AI
-([review](pipeline-review.md)). Sixteen of the last 26 finds did not hold up. Each idea below would
+([review](pipeline-review.md)). Fourteen of the last 24 finds did not hold up. Each idea below would
 have caught one of them or told a real one better. None is built: each can also hide a real effect,
 so its error rates have to be measured first. The last three rows are about things that the search
 does not know at all.
@@ -61,6 +61,8 @@ does not know at all.
 | Count how many labels must be wrong before a change of a share is no longer clear | OpenAI keeps fewer models to itself from 2020 on. Three wrong labels would do, and six of the 37 are wrong |
 | Where nearly all rows on each side have one value, print the two values and not the ends of two fitted lines | AI chips go from 28 to 16 nanometres in April 2016. natex says from 28.2 to 17.3 |
 | Draw more random panels where q lies close to a limit, as is done for the held-out halves | The bend of the preprints in May 2020 is moderate with four of six random seeds and weak with the other two: q is between 0.6% and 1.2%, and the limit is 1% |
+| Say how long a change may have taken: the longest climb that the data do not reject | "It may have taken a while" stands below the jump of the clock rate in April 2016. Anything up to a year and a half fits the rows |
+| Count rows once that agree in several measured columns | 80 rows around that jump are 31 different chips. With one vote per chip the standard error grows from 88 to 124 MHz |
 | Follow a column that points to other rows of the same table | Models that others built on Llama took over its new licence. The column with the base model shows it, and nobody asked |
 | Know that a column was computed when its rule is not in the table | The type of chip followed from the opening day |
 | Report what comes back every year | Governments cut the internet during exams each summer. The search takes that for the season |
