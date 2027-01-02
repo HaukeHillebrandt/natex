@@ -332,12 +332,12 @@ class SpellScanner:
         return [(k, low, high - k + 1) for k in range(2, self.longest + 1) if high - k >= low]
 
     def reaches(self, first: float, end: float) -> bool:
-        """Is a spell from ``first`` to ``end`` one of those that are tried, or one period off?"""
+        """Is a spell from ``first`` to ``end`` one of those that are tried?"""
         if self.reason is not None:
             return False
         low, high = self.scanner.position[[0, -1]]
         a, b = np.searchsorted(self.scanner.start, (first, end))
-        return bool(b == a + 1 or (low - 1 <= a < b <= high + 1 and b - a <= self.longest + 1))
+        return bool(b == a + 1 or (low <= a < b <= high and b - a <= self.longest + 1))
 
     def _prepare(self) -> None:
         """What every curve takes out of every shape, and how much of the shape is left. The curves

@@ -164,34 +164,35 @@ changed. Where units are seen only now and then (states surveyed every other yea
 of five), the panel is asked twice: as it is, and with up to five neighbouring periods put together,
 so that most units are seen in more than three of four. Both looks are paid for. Rows with dates of
 their own are put into periods with about as many rows each, or with as many dates each where a few
-dates hold most of the rows. If putting together leaves fewer than ten periods, only the first look
-counts, and if that finds too few units before and after any date, there is no answer, and the
-reason is given. The change can have begun in any of the periods that were put together, so each of
-them is asked whether the group broke away there. A single unit that jumps is no group; that is a
-question of its own (`did`). The group that is found is then tested and checked like one that
-somebody named. It goes by the name of a column that describes it ("region = East"), or else by the
-names of its units. A headline names four of them at most; below the paragraph the report lists all
-of them. Then the units that are left are asked again: a law often comes in waves. Units that
-changed at another date are no comparison for the others: every group, a single unit too, is
-measured against those that never changed, as far as the search knows, and the sentence names who is
-left out. A change that is only there next to another group that changed is none: a note names it,
-and says next to whom. One unit with a law of its own is too few to test the law, but if a yes/no
-column switches for the group within the interval of its date, and not for the others, the paragraph
-says so. Two waves of about the same size can hide each other, since a panel in which groups jump
-now and then has no quiet years to compare with. In 500 made-up panels each of 16 units over 20
-years in which no group moves, p ≤ .05 comes up in 1.4% (independent years), 0.6% (years that carry
-on), 4.0% (random walks), 12.2% (half of the units jump, each at its own date) and 12.0% (three
-years with four times the noise), and p ≤ .01 in 0.2%, 0.0%, 1.4%, 8.2% and 4.2%. In 1,000 panels
-each over 40 years whose years carry on, p ≤ .05 comes up in 0.2% where half of the units are seen
-in even years and the others in odd ones, and in 0.3% where two years in five are known. For random
-walks with half of the years known it is 4.8%, and p ≤ .01 in 1.6%
-(`benchmarks/run_test_calibration.py`). In 100 panels in which everything rises and some units join
-late p ≤ .05 comes up in 3%, and in 100 with counts that grow by a common factor in 13%. Gaps cost
-little in the first case: four of 16 units that rise by 3 SD halfway are found in 98 of 100 such
-panels. With two years in five known they cost more where units are few: four of 16 that rise by 5
-SD are found in 61 of 100, and eight of 30 over 60 years in all 100. Rare events in small units are
-a hard case, too: in rows from eleven countries, most of them small, of which one in twenty says yes
-and more do every year, p ≤ .01 comes up in 5 of 200 tables.
+dates hold most of the rows. A date with many more rows than the others changes nothing if at least
+half of the units are seen at a usual date: then every date is a period. If putting together leaves
+fewer than ten periods, only the first look counts, and if that finds too few units before and after
+any date, there is no answer, and the reason is given. The change can have begun in any of the
+periods that were put together, so each of them is asked whether the group broke away there. A
+single unit that jumps is no group; that is a question of its own (`did`). The group that is found
+is then tested and checked like one that somebody named. It goes by the name of a column that
+describes it ("region = East"), or else by the names of its units. A headline names four of them at
+most; below the paragraph the report lists all of them. Then the units that are left are asked
+again: a law often comes in waves. Units that changed at another date are no comparison for the
+others: every group, a single unit too, is measured against those that never changed, as far as the
+search knows, and the sentence names who is left out. A change that is only there next to another
+group that changed is none: a note names it, and says next to whom. One unit with a law of its own
+is too few to test the law, but if a yes/no column switches for the group within the interval of its
+date, and not for the others, the paragraph says so. Two waves of about the same size can hide each
+other, since a panel in which groups jump now and then has no quiet years to compare with. In 500
+made-up panels each of 16 units over 20 years in which no group moves, p ≤ .05 comes up in 1.4%
+(independent years), 0.6% (years that carry on), 4.0% (random walks), 12.2% (half of the units jump,
+each at its own date) and 12.0% (three years with four times the noise), and p ≤ .01 in 0.2%, 0.0%,
+1.4%, 8.2% and 4.2%. In 1,000 panels each over 40 years whose years carry on, p ≤ .05 comes up in
+0.2% where half of the units are seen in even years and the others in odd ones, and in 0.3% where
+two years in five are known. For random walks with half of the years known it is 4.8%, and p ≤ .01
+in 1.6% (`benchmarks/run_test_calibration.py`). In 100 panels in which everything rises and some
+units join late p ≤ .05 comes up in 3%, and in 100 with counts that grow by a common factor in 13%.
+Gaps cost little in the first case: four of 16 units that rise by 3 SD halfway are found in 98 of
+100 such panels. With two years in five known they cost more where units are few: four of 16 that
+rise by 5 SD are found in 61 of 100, and eight of 30 over 60 years in all 100. Rare events in small
+units are a hard case, too: in rows from eleven countries, most of them small, of which one in
+twenty says yes and more do every year, p ≤ .01 comes up in 5 of 200 tables.
 
 **Amounts that were there before.** Often there is no group but an amount that was there before. A
 minimum wage bites where many earned little, and a tax on space makes large flats dearer.
@@ -897,14 +898,15 @@ allows for single months that lie far outside by nature, so it is never very sma
 the 7 was one.
 
 **What one half of the data shows, the other half has to show.** A place that was found is the one
-of thousands that stood out most. So a break counts only if it is found in one half of the rows
-and seen in the other one, unless a person or a rule names the place: what is known to be there
-may be too small for half of the rows. Of 51 strong or moderate findings of two blind passes over
-Epoch's tables 7 had failed this check. Three of them went to independent checkers, and none was
-an effect. In 200 made-up series with a change for nine periods 198 pass it. Of 371 chance finds
-in series without any change 282 pass as well: 7 of 36 where the periods are independent of each
-other, but 192 of 229 where a series wanders about like a price. There neighbouring periods share
-their luck, and such a series cannot confirm much by itself.
+of thousands that stood out most. So a break counts only if it is found in one half of the rows and
+seen in the other one, unless a person or a rule names the place: what is known to be there may be
+too small for half of the rows. Nor is it held against a break that it lies too near an end of the
+table for half of the rows, or lasts longer than any change that the halves look for. Of 51 strong
+or moderate findings of two blind passes over Epoch's tables 7 had failed this check. Three of them
+went to independent checkers, and none was an effect. In 200 made-up series with a change for nine
+periods 198 pass it. Of 371 chance finds in series without any change 282 pass as well: 7 of 36
+where the periods are independent of each other, but 192 of 229 where a series wanders about like a
+price. There neighbouring periods share their luck, and such a series cannot confirm much by itself.
 
 **Unless luck would have to strike twice.** It picks a place for every column by itself. In a table
 of deaths by age, all deaths jump at 21, and one in 40 breaks this clear is a false alarm. But

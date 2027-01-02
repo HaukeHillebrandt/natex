@@ -981,7 +981,21 @@ def test_states_with_too_few_rows_each_are_no_missing_column():
     r = sweep(df, designs=["subset"], replicas=99)
     assert r.notes[-1] == (
         "nothing to test with subset: it needs a date with at least 10 distinct values and a "
-        "column with at least 6 units. state was not used: no category with at least 12 rows")
+        "column with at least 6 units that have enough rows each (12, or 10 periods of a panel). "
+        "state was not used: no category with at least 12 rows")
+
+
+def test_units_that_are_seen_too_rarely_are_no_incomplete_rows():
+    """Two in five years of sixteen places are known. "Only 0 complete rows" was the reason of the
+    question how many rows there are, and there are 150, all of them complete."""
+    rng = np.random.default_rng(0)
+    place, year = (k.ravel() for k in np.indices((16, 24)))
+    there = rng.random(place.size) < 0.4
+    df = pd.DataFrame({"place": [f"P{k:02d}" for k in place], "year": 2000 + year,
+                       "score": rng.normal(size=place.size).round(3)})[there]
+    r = sweep(df, designs=["subset"], replicas=99)
+    assert not r.found and "complete rows" not in "; ".join(r.notes)
+    assert r.notes[-1].endswith("the units are seen too rarely, each in other periods")
 
 
 def test_a_named_column_under_the_wrong_design_gets_the_right_one():

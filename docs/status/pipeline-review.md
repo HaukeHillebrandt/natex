@@ -184,8 +184,8 @@ well, and one is real. In the summer of 2023 the share of the models with downlo
 come under the maker's own licence, with conditions, rose from about one in ten to one in three, in
 all regions and within the same firms. Llama 2 came out then, but the rise is nearly as large
 without the models built on it, so the cause is open. Of the other nine, seven are about the list:
-new words for the same task, longer lists of tasks, one launch in three rows. One has a date
-that is a year too early, and one rests on a single known value. Since then a temporary change that fewer
+new words for the same task, longer lists of tasks, one launch in three rows. One has a date that is
+a year too early, and one rests on a single known value. Since then a temporary change that fewer
 than five rows carry is weak. That concerns three of these 34 finds.
 
 Seventy-four strong and moderate finds of the later passes went to two checkers, one after the
@@ -246,7 +246,7 @@ that rise by 5 SD were found in 30 of 100 tables, because in a few years just en
 seen to ask at all. Units that are nearly always at zero looked so steady that two events close
 together seemed impossible, and values that differ in their last digit gave p-values such as 10⁻⁴⁸.
 And where five of forty years held most of the rows, the table was often refused as one of nine
-periods: of 300 such tables in which four of 16 units rise by 5 SD 47 were found, and now 220. Now
+periods: of 300 such tables in which four of 16 units rise by 5 SD 47 were found, and now 289. Now
 the levels of units and years are taken out together, and a panel with gaps is looked at a second
 time with years put together. The random walks give p ≤ .01 in 1.6% of 1,000 tables, the latecomers
 in 1 of 100, and the eight units are found in all 100.
@@ -261,15 +261,18 @@ The check that finds a change in one half of a table and asks the other half sai
 not know: about a change so close to the end that half of the months cannot show it, about a stretch
 that somebody named and that is longer than any that half of the table tries, and about a single
 month in which every shop sold more. The first two are now left open, and a single month is found
-again.
+again. Ten months that lie 3 SD higher and end five or six months before the last one were still
+voted down in 11 of 25 clear cases, and are left open now as well.
 
 Some reasons were not true. Six states that are only surveyed in years without the other ten had
-"too few rows". Eighteen states with nine rows each were "no column with at least 6 units". A shop
-that closes at Easter and never else was "almost the same on every day", so the clearest effect that
-a feast can have got no answer. It has one now, and the other two say what is missing. And where
-nine of twelve states begin to say yes and three never do, the three were the group that had left
-the others. Nothing ever happens there, so the comparison failed, and a note about a failed
-computation was all that natex said. Now the nine are the group, and the jump is found.
+"too few rows"; their jump is told now, with neighbouring years put together. Sixteen places with
+150 complete rows had "only 0 complete rows", and eighteen states with nine rows each were "no
+column with at least 6 units". These two now say what is missing. A shop that closes at Easter and
+never else was "almost the same on every day", so the clearest effect that a feast can have got no
+answer. It has one now. And where nine of twelve states begin to say yes and three never do, the
+three were the group that had left the others. Nothing ever happens there, so the comparison
+failed, and a note about a failed computation was all that natex said. Now the nine are the group,
+and the jump is found.
 
 Seventy questions were also fixed before the tables were analysed, each with a date, a group and a
 reason, and natex was asked them by name. That showed other faults than the blind search. Headlines
@@ -347,9 +350,6 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
   rise of two of them by 1.5 SD halfway is found in 2 of 100 tables, in 1,000 rows in 25, and in
   1,600 rows from 16 firms, of which four rise, in 74 of 76. And a group with fewer than four known
   years before its change is dropped without a word.
-- A change that ended again shortly before the end of the table is often not confirmed by the check
-  on halves. Of 15 made-up series each with ten months that lie 3 SD higher, this happens in 5 if
-  the ten months end five months before the last one, and in 3 if they end six months before it.
 - Where a series climbs ever more steeply up to its end, natex sometimes takes this for a jump. Of
   6,000 made-up series of this kind without any event at least 39 had a moderate one near the end.
 - A law that moves shares of one whole (the market shares of ten firms) is compared with nobody
@@ -362,7 +362,15 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
 - The end of a dip is told as a jump that lasts. The US register of trials took in few drug trials
   while the government was shut in autumn 2025. natex names the return in December, with a rise of
   353 a month. Without the two low months it is 208, and with them counted as part of the time since
-  it is 126.
+  it is 126. In the same way a rise of one group is told as lasting when it is already over: of 36
+  made-up tables in which one of two regions rose for ten months, up to four to eight months before
+  the end, 16 tell of a jump from then on, seven of them as strong.
+- One wrong value can hide what several units do together. Of 30 made-up panels in which four of 16
+  places rise by 6 SD, natex tells the rise in all. With a single 400 among values of about 40 it
+  tells it in two, and no note names that value.
+- In a table of ten years there are few dates at which units can change together, so that those which
+  change on their own often meet by chance. Of 14 places three that rise by 8 SD are then found in a
+  third of the tables, and four in 87 of 100. With twelve years three are found in three quarters.
 - A change that takes weeks in a daily series is not always told as a slow one. Of 12 made-up
   series that fell over 25 days, 8 were told as two bends and 4 as a drop on one day.
 - In a short series in which every value depends strongly on the last one, a date named beforehand

@@ -476,6 +476,12 @@ def subset_break(
     events = per_cell > 1.5 or np.unique(t[ok]).size > n / 5  # else one row per unit and period
     most = int(np.clip(n / units.size / 5, FEWEST_PERIODS, MOST_PERIODS)) if events else (
         MOST_PERIODS)
+    dates, k, rows = np.unique(t[ok], return_inverse=True, return_counts=True)
+    if most < min(20, dates.size) and dates.size <= MOST_PERIODS and rows.max() > n / most:
+        # One date has more rows than a period should. Where at least half of the units are seen at
+        # a usual date, each date is a period. Else few rows are put together as before.
+        at_once = np.bincount(np.unique(k * units.size + u) // units.size)
+        most = MOST_PERIODS if np.median(at_once) >= units.size / 2 else most
     # In whole numbers sums are exact. Else a unit that never changes would differ from itself in
     # the last digit, and next to changes of that size a real one would look enormous.
     y, spread = y[ok] - y[ok].mean(), y[ok].std()

@@ -1145,7 +1145,8 @@ def _held_out(held: HeldOut) -> Check:
         HALVES, share, share >= 0.5,  # chance alone confirms one in twenty
         f"found in one half of the data, confirmed in the other half {hits} of {k} times",
         f"found in one half of the data, but confirmed in the other half only {hits} of {k} times",
-        "half of the data is too little to find it again" if held.drawn else
+        "the halves were not asked: it lies too near an end for them, or lasts longer than they "
+        "look for" if held.drawn else
         "too few independent observations to split the data",
     )
 
@@ -1955,11 +1956,16 @@ def other_labels(table: ColumnTable, t: Test) -> tuple[list[Check], str]:
     return _other_label(table, table[t.group], x, plain(raw), edges, t, raw.source)
 
 
+def seen_together(x: np.ndarray, y: np.ndarray, flag: np.ndarray) -> int:
+    """In how many periods both a group and the others have rows."""
+    known = np.isfinite(x) & np.isfinite(y)
+    return np.intersect1d(x[known & (flag == 1)], x[known & (flag == 0)]).size
+
+
 def nobody_beside(x: np.ndarray, y: np.ndarray, flag: np.ndarray, panel: bool, place: str
                   ) -> TooLittle:
     """Why there is no course of the gap between a group and the others."""
-    known = np.isfinite(x) & np.isfinite(y)
-    both = np.intersect1d(x[known & (flag == 1)], x[known & (flag == 0)]).size
+    both = seen_together(x, y, flag)
     if panel and both < 2 * BESIDE:
         return TooLittle("the group and the others are " + (
             f"seen together in only {both} periods" if both else "never seen at the same time"))
@@ -1971,6 +1977,10 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
     v, g = table.along(r.key, t.target, t.group, break_at=(t.cutoff, t.kind)), table[t.group]
     x, y, flag, c, panel = r.values, v.values, g.values, t.cutoff, table.periods(r.key)
     s = group_series(x, y, flag, split=borders(t, c), panel=panel, shared=2 * BESIDE)
+    if s is None and panel and seen_together(x, y, flag) < 2 * BESIDE:
+        # one half of a survey against the other one: neighbouring periods are put together
+        s = group_series(x, y, flag, split=borders(t, c), shared=2 * BESIDE)
+        panel = s is None
     if s is None:
         raise nobody_beside(x, y, flag, panel, "break")
     drift = t.df > 0

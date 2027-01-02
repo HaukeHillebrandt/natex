@@ -53,6 +53,7 @@ from natex.sweep.findings import (
 from natex.sweep.per_unit import turning
 from natex.sweep.since import FEWEST_PERIODS
 from natex.sweep.spells import SPELL, during
+from natex.sweep.subset import FEWEST_PERIODS as PERIODS_OF_A_UNIT
 from natex.sweep.subset import FEWEST_UNITS
 from natex.sweep.trial import ARM
 from natex.words import all_of, any_of, one_of, value_text
@@ -73,7 +74,8 @@ NEEDS = {
               f"{ROWS_NEEDED['within']} rows on both sides of some value",
     "its": f"a date {_VALUES}", "arrivals": f"a date {_VALUES}",
     "did": f"a date {_VALUES}, or 3 if the same units come back, and a column of groups",
-    "subset": f"a date {_VALUES} and a column with at least {FEWEST_UNITS} units",
+    "subset": f"a date {_VALUES} and a column with at least {FEWEST_UNITS} units that have "
+              f"enough rows each ({rows_needed(0)}, or {PERIODS_OF_A_UNIT} periods of a panel)",
     "exposure": f"a date {_VALUES} and an amount: a measured column that says how much of "
                 "something a row or a unit has",
     "policy": "a date and a yes/no column that switches on for some units and not for others",
@@ -262,7 +264,7 @@ def no_design(name: str) -> str:
 
 def unanswered(table: ColumnTable, tests: Sequence[Test], designs: Sequence[str] | None) -> str:
     """Why none of the questions of a search got an answer: what most of them lacked."""
-    some = [t for t in tests if t.design not in COUNTS] or tests
+    some = [t for t in tests if t.design not in COUNTS and t.target != ROWS] or tests
     if not some:
         return nothing_to_test(table, designs)
     common = Counter((t.design, t.reason) for t in some).most_common(1)[0][0]

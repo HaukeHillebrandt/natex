@@ -272,9 +272,26 @@ def test_a_few_years_with_most_of_the_answers_leave_enough_years(seed):
     assert found.p_value < 0.01 and sorted(found.moved) == list(moved)
 
 
-def test_a_group_that_is_never_seen_together_with_the_others_gets_the_true_reason(recwarn):
-    """Six states are surveyed in even years and ten in odd ones, and the six change. That there
-    are "too few rows of the group or of the others" was not so."""
+def test_three_years_with_many_rows_each_do_not_hide_what_three_places_do():
+    """Fourteen branches over 26 years, and in three of these years twelve rows for each. Years were
+    put together until all periods had about as many rows as those. That left ten periods, and
+    three dates at which something can begin: there three branches that each change on their own
+    meet by chance in every ninth table. So nothing was clear in five of twelve such tables."""
+    for seed in (4, 5, 7, 8):
+        rng = np.random.default_rng(seed)
+        i, t = (k.ravel() for k in np.indices((14, 26)))
+        k = np.where(np.isin(t, rng.choice(26, 3, replace=False)), 12, 1)
+        i, t = np.repeat(i, k), np.repeat(t, k)
+        rise = np.isin(i, (2, 6, 9)) & (t >= 13)
+        y = rng.normal(0, 3, 14)[i] + rng.normal(size=i.size) + 5 * rise
+        found = subset_break(t, y, i, np.random.default_rng(seed))
+        assert found.p_value < 1e-9 and sorted(found.moved) == [2, 6, 9]
+        assert found.cutoff == pytest.approx(13, abs=1)
+
+
+def test_one_half_of_a_survey_that_changes_is_compared_with_the_other_half(recwarn):
+    """Six states are surveyed in even years and ten in odd ones, and the six change. No year knows
+    both, so nothing could be compared, and the report began with "no break stands out"."""
     rng = np.random.default_rng(7)
     i, t = (k.ravel() for k in np.indices((16, 40)))
     even = i < 6
@@ -284,8 +301,9 @@ def test_a_group_that_is_never_seen_together_with_the_others_gets_the_true_reaso
     r = sweep(d, rng=np.random.default_rng(0), designs=["subset"])
     found = r.tests.sort_values("p_value").iloc[0]
     assert found.p_value < 0.001 and sorted(found.moved) == STATES[:6]
-    assert not r.findings
-    assert "; ".join(r.notes).endswith("the group and the others are never seen at the same time")
+    f = r.findings[0]
+    assert f.grade in ("strong", "moderate") and f.test.cutoff in (1999, 2000)
+    assert f.effect.ci[0] < 5 < f.effect.ci[1] and not any("could not" in n for n in r.notes)
     assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
 
 

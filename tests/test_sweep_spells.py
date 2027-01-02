@@ -567,13 +567,15 @@ def test_placebo_stretches_do_not_reach_across_the_spell():
     assert not ((p.cutoffs > 36) & (p.cutoffs < 44)).any()
 
 
-@pytest.mark.parametrize("after, known", [(4, False), (24, True)])
-def test_halves_say_nothing_about_a_spell_that_ends_too_close_to_the_end(after, known):
+@pytest.mark.parametrize("seed, after, known", [
+    (5, 4, False), (4, 5, False), (0, 6, False), (5, 24, True)])
+def test_halves_say_nothing_about_a_spell_that_ends_too_close_to_the_end(seed, after, known):
     """Four months follow it, two in each half, and nobody can look for its end there. So every
     half found something else, and a rise of four standard deviations over ten months was
-    "confirmed in the other half only 0 of 10 times"."""
+    "confirmed in the other half only 0 of 10 times". Nor can they with five or six months."""
     k = np.arange(120)
-    y = np.random.default_rng(5).normal(size=120) + 4.0 * ((k >= 110 - after) & (k < 120 - after))
+    y = np.random.default_rng(seed).normal(size=120)
+    y += 4.0 * ((k >= 110 - after) & (k < 120 - after))
     d = pd.DataFrame({"month": pd.date_range("2016-01-01", periods=120, freq="MS"), "sales": y})
     f = sweep(d, rng=np.random.default_rng(0), workers=1).findings[0]
     assert f.test.kind == "spell" and f.grade == "moderate"
@@ -592,7 +594,8 @@ def test_halves_say_nothing_about_a_named_stretch_that_is_too_long_for_them():
     assert f.test.kind == "spell" and f.test.clear and f.grade == "moderate"
     halves = next(c for c in f.checks if c.name == "held-out halves")
     assert halves.passed is None
-    assert halves.detail == "half of the data is too little to find it again"
+    assert halves.detail == "the halves were not asked: it lies too near an end for them, or " \
+                            "lasts longer than they look for"
 
 
 @pytest.mark.parametrize("size", [3, 15])
