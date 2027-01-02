@@ -2,13 +2,14 @@
 
 Its size is the level during the spell against a straight line through the time before and
 after it. The checks are those of a jump, asked about a stretch of time and not about a date,
-and three of its own:
+and some of its own:
 
 ``back afterwards``  is the level afterwards where it would have been anyway?
 ``not every year``   does the same happen at this time of other years? That is a season, and in
                      a table of two years nothing else tells it from an event
 ``no single day``    is it still there without the day that brought the most rows? All sizes of a
                      new model and all tables of one paper are one event and not many
+``more than one value``  one wrong number in the table looks like one odd year of one town
 ``not only a season``  is it there with the season left in, too? Else it is the lack of a usual
                      peak, and one has to know from several years that it is usual
 """
@@ -288,6 +289,12 @@ def _single_day(
         decisive=True)]
 
 
+def _one_value(n: int) -> list[Check]:
+    """Nobody can tell one odd year of one town from one wrong number in the table."""
+    return [Check("more than one value", None, "it is one single value, and a mistake in the table "
+                  "would look the same", needed=True)] if n == 1 else []
+
+
 def _each(v: Variable, known: np.ndarray) -> np.ndarray | None:
     return None if v.stands is None else v.stands[known]
 
@@ -350,7 +357,8 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
         *(_single_day(r, ok, np.ones(x.size, dtype=bool), inside, b.index, lambda keep: _over(
             without(keep), s.estimate), table.rows_are, _each(v, ok)) if alone else ()),
         *_not_only_a_season(r, seen, None if v.taken is None else spell_size(Course.of(
-            b, y + v.taken[ok], first, end), width=s.width)), _size(s.ci),
+            b, y + v.taken[ok], first, end), width=s.width)), *_one_value(int(inside.sum())),
+        _size(s.ci),
     ]
     e = Effect(s.estimate, s.se, s.ci, s.level - s.estimate, s.level, bandwidth=s.width)
     rows, time, told = table.rows_are, when(r, t), _told(v, e)
@@ -490,7 +498,7 @@ def _of_a_group(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generat
             without(keep), n.estimate), rows, _each(v, everyone)) if alone else ()),
         *_not_only_a_season(r, seen, None if v.taken is None else spell_size(course(group_series(
             x, y + v.taken[everyone], flag, split=borders(t, first, end), panel=panel)),
-            width=n.width)), _size(n.ci),
+            width=n.width)), *_one_value(there), _size(n.ci),
     ]
     level = float(np.average(s.treated[during_it], weights=s.n_treated[during_it]))
     e = Effect(n.estimate, n.se, n.ci, level - n.estimate, level, bandwidth=n.width)

@@ -1274,6 +1274,13 @@ def _moved_itself(table: ColumnTable, t: Test) -> float:
         shape, np.bincount(at, y[ok]) / np.bincount(at), rcond=None)[0][2]))
 
 
+def _all_of(table: ColumnTable, part: np.ndarray, whole: np.ndarray, t: Test) -> bool:
+    """Do these rows have all values of a larger group? What every product of a town repeats is
+    known in the rows of one product only."""
+    known = np.isfinite(table[t.target].values) & whole
+    return bool((part & known).sum() >= 0.95 * known.sum())
+
+
 def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list[Event], int]:
     """Report the break of a group once, not again from every other point of view.
 
@@ -1282,7 +1289,8 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
     and so does the total. So each break in time is tested once more at its own
     date, without the rows of the group whose break in the same variable is
     clearer, and it is kept only if it is still there. Of a group and its
-    subgroup the larger one is reported, unless its break lives in the subgroup.
+    subgroup the larger one is reported, unless its break lives in the subgroup:
+    one of four towns that is up by 40 lifts the average of the four by ten.
     Every variable that broke is judged by itself.
 
     The same holds along a measured variable. There the break of a group comes first, since it
@@ -1309,7 +1317,20 @@ def _without_shadows(table: ColumnTable, events: list[Event], rng) -> tuple[list
                 if t.group is not None and (inside >= 0.95 * mine.sum()  # a part of their group
                                             or _nearly_those_with(table, t, o.lead)):
                     left = [m for m in e.members if not _told_by(table, m, o, rng)]
-                    if not left and t.group != o.lead.group:
+                    mine_alone = [] if left or t.design != "did" or o.lead.design != "did" else [
+                        m for m in e.members if not _all_of(table, mine, theirs, m) and any(
+                            k.target == m.target and _gone_without(table, k, m, rng)
+                            for k in o.members)]
+                    if mine_alone:  # the rest of that group did nothing then
+                        left, taken = mine_alone, {m.target for m in mine_alone}
+                        own = [m for m in o.members if m.target not in taken]
+                        if own:
+                            o.lead, o.members = min(own, key=lambda m: m.p_value), own
+                        else:
+                            e.hides.append(o)
+                            kept.remove(o)
+                            gone += 1
+                    elif not left and t.group != o.lead.group:
                         o.parts.append(t)
                 else:
                     larger = t.group is not None and inside >= 0.95 * theirs.sum()

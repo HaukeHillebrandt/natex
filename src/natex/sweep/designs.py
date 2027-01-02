@@ -1367,6 +1367,7 @@ def part_of(table: ColumnTable, t: Job | Test, events: bool = True) -> ColumnTab
     if t.design in ("density", "arrivals"):
         return table
     targets = t.targets if isinstance(t, Job) else (t.target,)
+    table = _without_far(table, t, targets)
     if t.between is not None:
         table = table.between(t.running, *t.between)
     if t.outside:
@@ -1380,6 +1381,23 @@ def part_of(table: ColumnTable, t: Job | Test, events: bool = True) -> ColumnTab
     for key in along if events else []:  # rows of one launch are one event
         table = by_event(table, key, targets, None if t.design == "subset" else t.group,
                          t.unit if t.design == "subset" else None)
+    return table
+
+
+def _without_far(table: ColumnTable, t: Job | Test, targets: Iterable[str]) -> ColumnTable:
+    """A single value that lies far from everything around it counts for its own unit, or its own
+    series, and for nobody else (see :mod:`natex.sweep.far`)."""
+    if t.design in ("trial", "feast") or t.design == "its" and table.series is not None:
+        return table
+    own = np.zeros(table.n, dtype=bool)
+    if t.design in ("did", "policy") and table.panel is not None:
+        mine = table[t.group].values == 1
+        if np.unique(table.units[table.panel.unit][mine]).size == 1:
+            own = mine
+    for key in targets:
+        far = table[key].far if key in table else None
+        if far is not None and (far & ~own).any():
+            table = table.blank(key, far & ~own)
     return table
 
 

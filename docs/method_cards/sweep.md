@@ -491,6 +491,21 @@ says that it adds up. Read row by row it is a staircase, and any stretch without
 like a break. In 40 made-up tables in which the totals of five chips grew at an even pace, 15 had a
 finding in the total when it was read row by row, and 1 has one now.
 
+**Single values far from everything.** An income of 400 among incomes of about 40 is a mistake in the
+table, or something that happened once in one place. Averaged with three other places it looks like
+a year in which four places did well, and it hides what these four do for good. So no comparison of
+several units counts such a value, and none of rows, and a note names it. Only questions about its
+own unit keep it. In a panel a value is odd if it lies at least 20 times as far from the three
+values before it, and from the three after it, as its unit usually moves from one period to the
+next, and three times as far as these values lie from each other. What all units share in a period
+is taken out first, and if two units are off in the same period that is an event. In any table a
+value is odd if it lies beyond all others by three times their range. If more than one value in a
+hundred is like that, these numbers are like that, and all of them count. In 30 made-up panels in
+which four of 16 places rise by 6 SD, one income of a random place and year was ten times too large.
+natex used to name the four in 12 of them, and now it does in all. Where eight places adopt a law at
+different times, it found nothing in 19 of 30 such panels, and now it finds the rise in all. A
+change that rests on one single value is never strong, since a mistake would look the same.
+
 **In percent or in units.** A wave brings 50 more cases in a small country and 5,000 more in a
 large one. Counted in cases every country leaves the path of the others, in percent none does.
 Logarithms are taken where the units of a panel move alike in percent, and not where they move
@@ -806,17 +821,18 @@ discoveries they would make the other designs less careful.
    it has that is this average minus the effect.
 3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves the
    others, all others leave it. Such mirror images are dropped, and a note names them. An image
-   takes its rows from both sides of what it shows, so a break stays if the rows of one side have
-   it as well: satisfaction jumps at 50 sales, also within the years before both rose. Where more
-   of the mothers work, more of those who work are mothers: of two yes/no columns that change
-   together the one whose own share stays what it was is the group. Counties with low wages are
-   also poor and in the South: if a group moved, or all rows, or if two amounts go together, the
-   change is told as what explains it better when both are measured at once, and the other one is
-   named beside it. Each is told only if it has something of its own to say: next to the other one
-   a third of its change has to be left, in the same direction, and half of it for a set of units
-   that the search put together because they changed most. If a wage floor lifts all low wages,
-   poor states lose jobs because of the wage, and the counties that lost most are those with most
-   of what matters, with some luck added.
+   takes its rows from both sides of what it shows, so a break stays if the rows of one side have it
+   as well: satisfaction jumps at 50 sales, also within the years before both rose. If one town of
+   four is up by 40, the average of the four is up by ten. That is told of the one town if nothing
+   is left of it among the other three. Where more of the mothers work, more of those who work are
+   mothers: of two yes/no columns that change together the one whose own share stays what it was is
+   the group. Counties with low wages are also poor and in the South: if a group moved, or all rows,
+   or if two amounts go together, the change is told as what explains it better when both are
+   measured at once, and the other one is named beside it. Each is told only if it has something of
+   its own to say: next to the other one a third of its change has to be left, in the same
+   direction, and half of it for a set of units that the search put together because they changed
+   most. If a wage floor lifts all low wages, poor states lose jobs because of the wage, and the
+   counties that lost most are those with most of what matters, with some luck added.
 4. **Lead with the outcome.** If a yes/no column flips at the cutoff for at least 40% of the
    rows, the finding is what else changed there; the flip is its reason.
 5. **Check and grade.**
@@ -853,6 +869,7 @@ discoveries they would make the other designs less careful.
 | the world, not the table | never fails, but stays open where a cell is filled in from some date on, or where the group is "unknown", also with other groups left out of the comparison: that may be the work on the table. Never strong | "X is reported", categories such as "unknown" |
 | one kind of rows | the cell is filled in for every row of one kind, more of them are listed from then on, and among the others most of the change is gone | "X is reported" |
 | back afterwards | half of a temporary change or more is still there afterwards, compared with where a straight line through the time before and after would be. Open with fewer than two periods on a side | temporary changes |
+| more than one value | never fails, but stays open where the change is one single value of one unit: a mistake in the table would look the same. Never strong then | temporary changes |
 | not every year | the level changes in the same way at the same time of other years, by half as much or more: a season. Open if the table has no other year. Decides on its own | temporary changes |
 | same number of rows | the number of rows jumps, or is different for a while, at the same date as their average or inside the interval of that date, and by enough to explain it: others may be recorded since then (new customers, another register), so the average can move although nothing has changed for anybody. A few more rows do no harm where they would have to lie three standard deviations away from all others. Both are then told as one event. Where the number of rows jumps at another time inside that interval, that time is named. Only where a row is something that happened, and no cell of a panel | `its`, `did` |
 | not by definition | on one side of the cutoff the outcome never reaches values that are common on the other side: people of 65 count as "64 and older" | `rd`, `within` |

@@ -257,6 +257,17 @@ natex drops such images. It dropped clear breaks with them. In a made-up firm sa
 jump, in 39 of 59 such tables. Now a break stays if the rows on one side of the other change have it
 as well. That brought all 39 back, and of 349 true images three stayed.
 
+One wrong number was enough to hide what several units do, or to make it up. In 30 made-up panels
+four of 16 places rise by 6 SD, and one income of a random place and year is ten times too large.
+natex named the four in 12 of them. In eight it added places that had not moved, in three it told of
+a year in which all four were up, which was the wrong number of one of them, and in four it said
+nothing. Where eight places adopt a law at different times, it said nothing in 19 of 30 such panels,
+and its other eleven answers were too large by a third or more. Now a single value that lies far from
+everything around it counts for its own unit only, and a note names it. natex names the four in all
+30 panels and the effect of the law in all 30, with the same size as without the wrong number. In
+287 tables of Epoch it finds such values in 13 columns. In the same way three good years of one
+place were told of all four that had risen before. Now they are told of that place.
+
 The check that finds a change in one half of a table and asks the other half said no where it could
 not know: about a change so close to the end that half of the months cannot show it, about a stretch
 that somebody named and that is longer than any that half of the table tries, and about a single
@@ -365,9 +376,6 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
   it is 126. In the same way a rise of one group is told as lasting when it is already over: of 36
   made-up tables in which one of two regions rose for ten months, up to four to eight months before
   the end, 16 tell of a jump from then on, seven of them as strong.
-- One wrong value can hide what several units do together. Of 30 made-up panels in which four of 16
-  places rise by 6 SD, natex tells the rise in all. With a single 400 among values of about 40 it
-  tells it in two, and no note names that value.
 - In a table of ten years there are few dates at which units can change together, so that those which
   change on their own often meet by chance. Of 14 places three that rise by 8 SD are then found in a
   third of the tables, and four in 87 of 100. With twelve years three are found in three quarters.

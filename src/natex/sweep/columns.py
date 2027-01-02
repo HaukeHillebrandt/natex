@@ -63,10 +63,11 @@ from natex.data.records import NOTE, only_repeats, record_columns
 from natex.data.units import PER_CELL, find_panels, started
 from natex.sweep.derived import _base_first, _step, find_copies, raw
 from natex.sweep.dose import by_shares, only_kinds, repeats, unit_of
+from natex.sweep.far import beyond_all, off_its_course
 from natex.sweep.quantities import OF_ITS_OWN, take_apart
 from natex.sweep.ratios import computed_from
 from natex.sweep.season import Cycle, cycles_of, seasonal
-from natex.words import any_of, format_number, value_text
+from natex.words import all_of, any_of, format_number, value_text
 
 if TYPE_CHECKING:
     from natex.sweep.trial import Arms
@@ -129,6 +130,7 @@ class Variable:
     # event count for less than one each and a few of them are left
     once: str | None = None  # 1 in the first of the periods that this yes/no column marks
     none: float | None = None  # what 0 counts as in a column of logarithms
+    far: np.ndarray | None = None  # rows with a value that lies far from everything around it
 
     @property
     def n(self) -> int:
@@ -174,7 +176,8 @@ class Variable:
         """The variable in some rows only."""
         return replace(self, values=self.values[rows],
                        taken=None if self.taken is None else self.taken[rows],
-                       stands=None if self.stands is None else self.stands[rows])
+                       stands=None if self.stands is None else self.stands[rows],
+                       far=None if self.far is None else self.far[rows])
 
 
 @dataclass(frozen=True)
@@ -1504,7 +1507,36 @@ def build_table(
     elif totals:
         _read_totals(table)
         table = even_scales(table, table.series)
+    _mark_far(table)
     return table
+
+
+def _mark_far(table: ColumnTable) -> None:
+    """Find the single values that lie far from everything around them, and name them."""
+    unit = when = names = None
+    if table.panel is not None:
+        unit, names = table.units.get(table.panel.unit), table.labels(table.panel.unit)
+        when = next((v for v in table.of_kind("time") if v.source == table.panel.time), None)
+    panel = unit is not None and when is not None
+    for v in table.of_kind("numeric"):
+        if not v.outcome or v.law:
+            continue
+        rows = beyond_all(v.values)
+        if panel:
+            rows |= off_its_course(v.values, unit, when.values)
+        if not rows.any():
+            continue
+        v.far, at = rows, np.flatnonzero(rows)
+        shown = all_of([value_text(x) + (
+            f" for {names[i]} in {when.show(when.values[i])}" if panel else "")
+            for i, x in zip(at, raw(v)[at])], 3)
+        lies, it, slip, case = ("lies", "it", "a mistake", "a case of its own") if (
+            at.size == 1) else ("lie", "them", "mistakes", "cases of their own")
+        where, what, who = (
+            f"far from the values around {it}", "something that happened once", "groups"
+        ) if panel else ("far beyond all others", case, table.rows_are)
+        table.notes.append(f"{v.key}: {shown} {lies} {where}: {slip} in the table, or {what}. "
+                           f"No comparison of {who} counts {it}")
 
 
 def _set_records_aside(table: ColumnTable, about: dict[str, tuple[str, str]]) -> None:
