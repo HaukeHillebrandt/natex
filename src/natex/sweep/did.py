@@ -55,6 +55,7 @@ from natex.sweep.local import (
     Halves,
     HeldOut,
     _wls,
+    as_found,
     in_between,
     left_over,
     local_fit,
@@ -390,20 +391,20 @@ def held_out_group(
         if a is None:
             continue
         scanner = _gap_scanner(a, (kind,), None)
+
+        def measured(c: float) -> GroupEffect | None:
+            sure = test & ~in_between(t, find, c)
+            b = group_series(t[sure], y[sure], g[sure], split=c, panel=panel)
+            return None if b is None else gap_effect(b, c, kind)
+
         if at is not None:
-            b = group_series(t[test], y[test], g[test], split=at, panel=panel)
-            if (b is None or np.searchsorted(a.start, at) not in scanner.position
-                    or np.isnan(gap_effect(b, at, kind).p_value)):
+            i, there = as_found(a.start, at)
+            if i not in scanner.position or (e := measured(there)) is None or np.isnan(e.p_value):
                 continue
         c, sign = scanner.locate(a.difference, kind)
-        if not np.isfinite(c):
-            continue
-        sure = test & ~in_between(t, find, c)
-        b = group_series(t[sure], y[sure], g[sure], split=c, panel=panel)
-        if b is not None:
-            e = gap_effect(b, c, kind)
+        if np.isfinite(c) and (e := measured(c)) is not None:
             some.seen.append((c, sign, e.estimate, e.p_value))
-    return summarise_halves(some.seen)
+    return summarise_halves(some.seen, some.drawn)
 
 
 def group_break(

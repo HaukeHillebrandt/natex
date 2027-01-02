@@ -341,6 +341,20 @@ def test_halves_that_cannot_measure_a_break_there_say_nothing_about_it_either():
         assert {h.n_halves > 0 for h in seen} == {known}
 
 
+@pytest.mark.parametrize("made, after", [(15, 18), (18, 18), (0, 19)])
+def test_halves_that_see_a_break_later_than_it_was_must_be_able_to_measure_it_there(made, after):
+    """A half without the first month of a rise sees it begin one month later, and the month in
+    between counts on neither side. Here that leaves one month too few. Nearly all halves found the
+    right place and could not say more, and those that answered had found something years earlier:
+    "confirmed in the other half only 0 of 2 times" with one seed, and no answer with the next."""
+    x = np.arange(120.0)
+    y = np.random.default_rng([made, 120, after]).normal(size=120) + 2.0 * (x >= 120 - after)
+    seen = [held_out_check(x, y, "jump", np.random.default_rng(seed), serial=True, at=101.0)
+            for seed in range(8)]
+    assert [h.n_halves for h in seen] == [0] * 8 and np.isnan([h.confirmed for h in seen]).all()
+    assert [h.drawn for h in seen] == [10] * 8
+
+
 def test_held_out_halves_never_share_a_unit_or_a_running_value():
     rng = np.random.default_rng(6)
     week = np.repeat(np.arange(60.0), 30)  # noise is shared by all rows of a week

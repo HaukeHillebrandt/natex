@@ -67,6 +67,7 @@ from natex.sweep.local import (
     HeldOut,
     Placebo,
     _ar,
+    as_found,
     in_between,
     left_over,
     summarise_halves,
@@ -336,7 +337,7 @@ class SpellScanner:
             return False
         low, high = self.scanner.position[[0, -1]]
         a, b = np.searchsorted(self.scanner.start, (first, end))
-        return bool(b == a + 1 or low - 1 <= a < b <= high + 1)
+        return bool(b == a + 1 or (low - 1 <= a < b <= high + 1 and b - a <= self.longest + 1))
 
     def _prepare(self) -> None:
         """What every curve takes out of every shape, and how much of the shape is left. The curves
@@ -784,17 +785,20 @@ class SpellScanner:
         alone = alone & self._open[:-1] & self._open[1:]
         return alone if alone.any() else None
 
-    def locate(self, ybar: np.ndarray, alone: np.ndarray | None = None
+    def locate(self, ybar: np.ndarray, alone: np.ndarray | None = None, odd: bool = False
                ) -> tuple[int, int, float] | None:
-        """(first position, first one after it, sign) of the best spell, without a p-value."""
+        """(first position, first one after it, sign) of the best spell, without a p-value. ``odd``:
+        a single period may be one, too, where nothing tells how much one moves by chance."""
         y = np.asarray(ybar, dtype=float)
         if self.reason is not None or not np.ptp(y) > 0:
             return None
         self.scanner._inside, self._least = None, 0.0
         y = ((y - y.mean()) / np.ptp(y) * self.scanner.root_w)[:, None]
         look = self._look(y, 0.0, self._by_itself(alone))
-        kind = min((k for k in ("spell", "single") if k in look.bic),
-                   key=lambda k: look.best(k)[0])
+        kinds = [k for k in ("spell", "single") if k in look.bic]
+        if odd and self._open[look.first("odd")[1].astype(int)].all():  # the last one is not over
+            kinds.append("odd")
+        kind = min(kinds, key=lambda k: look.best(k)[0])
         ground, pair = look.first(kind)
         score, *_, gains = self._explains(y, ground)
         a, b = _whole(pair, gains)
@@ -1363,19 +1367,22 @@ def found_again(
     other half. Half of the quarters may know of a rise one quarter too late. That quarter is then
     no time before the rise, but one of which nothing is known. What each half says is added to
     ``seen``. Nothing is asked of halves in which the spell in question, between ``ends``, could not
-    be measured."""
+    be measured where the other half sees it."""
     seen = [] if seen is None else seen
     for find, test in splits:
+        def measured(first: float, end: float) -> SpellSize | None:
+            return measure(test & ~in_between(x, find, first, end), first, end)
+
         if ends is not None:
-            there = measure(test, *ends)
+            own = [as_found(np.unique(x[find]), at)[1] for at in ends]
+            there = measured(*own) if own[0] < own[1] else None
             if there is None or np.isnan(there.p_value):
                 continue
         found = look(find)
-        size_there = None if found is None else measure(
-            test & ~in_between(x, find, *found[:2]), found[0], found[1])
+        size_there = None if found is None else measured(*found[:2])
         if size_there is not None:
             seen.append((found[0], found[2], size_there.estimate, size_there.p_value))
-    return summarise_halves(seen)
+    return summarise_halves(seen, getattr(splits, "drawn", 0))
 
 
 # ---------------------------------------------------------------------------------------

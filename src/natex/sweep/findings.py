@@ -86,6 +86,7 @@ from natex.sweep.local import (
     ITSELF,
     QUICK,
     Halves,
+    HeldOut,
     LeaveOut,
     LocalFit,
     Placebo,
@@ -1137,12 +1138,14 @@ def _abrupt(t: Test, fit: LocalFit, fake: Placebo, timed: bool, rule: bool = Fal
     return [_sharp(t, timed), _placebo(fake.p_value, k, what)]
 
 
-def _held_out(share: float, k: int, effect: float) -> Check:
+def _held_out(held: HeldOut) -> Check:
+    share, k = held.confirmed, held.n_halves
     hits = int(round(share * k)) if np.isfinite(share) else 0
     return _verdict(
         HALVES, share, share >= 0.5,  # chance alone confirms one in twenty
         f"found in one half of the data, confirmed in the other half {hits} of {k} times",
         f"found in one half of the data, but confirmed in the other half only {hits} of {k} times",
+        "half of the data is too little to find it again" if held.drawn else
         "too few independent observations to split the data",
     )
 
@@ -1571,7 +1574,7 @@ def _along(
     checks = [  # a policy that starts at a date is often the answer to a peak
         *_abrupt(t, fit, fake, timed, rule and not timed),
         _window(width.estimates, width.stable),
-        _held_out(held.confirmed, held.n_halves, held.effect),
+        _held_out(held),
     ]
     if not alone:
         checks.append(_sorting(table, t, r, rng))
@@ -2010,7 +2013,7 @@ def _did(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) -> 
         calm,
         _sharp(t, r.kind == "time"),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
-        _held_out(held.confirmed, held.n_halves, held.effect),
+        _held_out(held),
         _one_group(drop, gap), _size(gap.ci),
         *_in_percent(v, gap.estimate, in_logs),
         *_one_day(table, t, everyone, gap, effect, flag == 1),
@@ -2608,7 +2611,7 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
         a, b = part(find), part(test)
         if np.isfinite(a.estimate) and np.isfinite(b.estimate):
             some.seen.append((0.0, np.sign(a.estimate), b.estimate, b.p_value))
-    held = summarise_halves(some.seen)
+    held = summarise_halves(some.seen, some.drawn)
 
     def left(keep: np.ndarray) -> float:
         some = effect(np.where(keep, y, np.nan))
@@ -2631,7 +2634,7 @@ def _trial(table: ColumnTable, t: Test, rng: np.random.Generator) -> Finding:
                  "rows nothing is drawn again)",
                  f"no larger than chance explains (p = {c.p_value:.2g} from a t-test: that far "
                  "from clear nothing is drawn again)", "too few rows for a t-test"),
-        _held_out(held.confirmed, held.n_halves, held.effect),
+        _held_out(held),
         single,
         _alike(table, arms, v, rng),
         _missing(v, effect(np.isfinite(y).astype(float))),

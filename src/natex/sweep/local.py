@@ -473,7 +473,8 @@ class HeldOut:
     effect: float  # median held-out effect: free of the winner's curse
     p_value: float
     cutoffs: np.ndarray
-    n_halves: int
+    n_halves: int  # those that could tell
+    drawn: int = 0  # all of them
 
 
 class Halves:
@@ -500,6 +501,7 @@ class Halves:
         self.splits = splits if values.size >= 24 else 0
         self.most = min(most, int(ROWS / max(1, x.size)))
         self.seen: list[tuple[float, float, float, float]] = []
+        self.drawn = 0
 
     def __iter__(self) -> Iterator[tuple[np.ndarray, np.ndarray]]:
         done = 0
@@ -507,6 +509,7 @@ class Halves:
             # of each neighbouring pair of blocks one goes to each half
             flip = self.rng.integers(0, 2, size=(self.blocks + 1) // 2)
             side = (np.arange(self.blocks) + np.repeat(flip, 2)[: self.blocks]) % 2 == 0
+            self.drawn += 2
             yield side[self.block], ~side[self.block]
             yield ~side[self.block], side[self.block]
             done += 1
@@ -516,6 +519,13 @@ class Halves:
         said = summarise_halves(self.seen)
         return said.n_halves > 0 and (
             abs(said.confirmed - 0.5) <= CLOSE * 0.5 / np.sqrt(said.n_halves))
+
+
+def as_found(start: np.ndarray, at: float) -> tuple[int, float]:
+    """Where does a half whose positions begin at ``start`` see a change at ``at``? A half without
+    the first month of a rise sees it one month later. (the position, its beginning)"""
+    i = int(np.searchsorted(start, at))
+    return i, float(start[i]) if i < start.size else float("nan")
 
 
 def in_between(x: np.ndarray, find: np.ndarray, *ends: float) -> np.ndarray:
@@ -529,16 +539,17 @@ def in_between(x: np.ndarray, find: np.ndarray, *ends: float) -> np.ndarray:
     return out
 
 
-def summarise_halves(results: list[tuple[float, float, float, float]]) -> HeldOut:
-    """Combine (cutoff, sign found, estimate, two-sided p) from every held-out half."""
+def summarise_halves(results: list[tuple[float, float, float, float]], drawn: int = 0) -> HeldOut:
+    """Combine (cutoff, sign found, estimate, two-sided p) from every held-out half. ``drawn``
+    counts those that could tell nothing, too."""
     done = [r for r in results if np.isfinite(r[3])]
     if not done:
         nan = float("nan")
-        return HeldOut(nan, nan, nan, np.zeros(0), 0)
+        return HeldOut(nan, nan, nan, np.zeros(0), 0, drawn)
     cut, sign, est, p = np.array(done).T
     one_sided = np.where(np.sign(est) == sign, p / 2, 1 - p / 2)
     return HeldOut(float(np.mean(one_sided < 0.05)), float(np.median(est)),
-                   float(min(1.0, 2 * np.median(one_sided))), cut, len(done))
+                   float(min(1.0, 2 * np.median(one_sided))), cut, len(done), drawn)
 
 
 def held_out_check(
@@ -547,9 +558,10 @@ def held_out_check(
 ) -> HeldOut:
     """Find the cutoff in a random half of the data, test it in the other half; repeat.
 
-    Half of a short table can be too little to look for a break as close to the end as the one
-    in question (``at``), or to measure it. Such halves are left out: they are no evidence against
-    it, and what they would count is only the other places that some of them have found.
+    Half of a short table can be too little to look for a break as close to the end as the one in
+    question (``at``), or to measure it where the other half sees it. Such halves are left out: they
+    are no evidence against it, and what they would count is only the other places that some of them
+    have found.
     """
     ok = np.isfinite(x) & np.isfinite(y)
     x, y, unit = x[ok], y[ok], _take(unit, ok)
@@ -558,15 +570,20 @@ def held_out_check(
         if min(find.sum(), test.sum()) < 20:
             continue
         scan, b = row_scanner(x[find], serial=serial, kinds=(kind,))
-        if at is not None and (np.searchsorted(b.start, at) not in scan.position or np.isnan(
-                local_fit(x[test], y[test], at, kind, unit=_take(unit, test)).p_value)):
-            continue
+
+        def measured(c: float) -> LocalFit:
+            sure = test & ~in_between(x, find, c)
+            return local_fit(x[sure], y[sure], c, kind, unit=_take(unit, sure))
+
+        if at is not None:
+            i, there = as_found(b.start, at)
+            if i not in scan.position or np.isnan(measured(there).p_value):
+                continue
         c, sign = scan.locate(b.mean(y[find]), kind)
         if np.isfinite(c):
-            sure = test & ~in_between(x, find, c)
-            f = local_fit(x[sure], y[sure], c, kind, unit=_take(unit, sure))
+            f = measured(c)
             some.seen.append((c, sign, f.estimate, f.p_value))
-    return summarise_halves(some.seen)
+    return summarise_halves(some.seen, some.drawn)
 
 
 @dataclass(frozen=True)

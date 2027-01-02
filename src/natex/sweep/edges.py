@@ -233,7 +233,7 @@ def confirmed(table: ColumnTable, f: Finding, rng: np.random.Generator) -> None:
         held = held_out_check(x, f.evidence["values"].values, f.test.kind, rng, unit=alike,
                               at=f.test.cutoff)
         f.evidence.update(held_out=held.cutoffs, held_out_effect=held.effect)
-        c = _held_out(held.confirmed, held.n_halves, held.effect)
+        c = _held_out(held)
     f.checks[i] = c if c.passed is not None else replace(c, passed=False, detail=(
         "too few independent cases to find it in one half of the data and confirm it in the other"))
     f.regrade()

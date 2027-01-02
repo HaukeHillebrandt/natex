@@ -581,6 +581,37 @@ def test_halves_say_nothing_about_a_spell_that_ends_too_close_to_the_end(after, 
     assert halves.passed is (True if known else None)
 
 
+def test_halves_say_nothing_about_a_named_stretch_that_is_too_long_for_them():
+    """Somebody named four of ten years. Half of the months try stretches up to fifteen of them, and
+    the 24 that were named count for more: a clear rise was "confirmed only 14 of 41 times"."""
+    k = np.arange(120)
+    y = np.random.default_rng(0).normal(size=120) + 1.5 * ((k >= 36) & (k < 84))
+    d = pd.DataFrame({"month": pd.date_range("2010-01-01", periods=120, freq="MS"), "sales": y})
+    f = sweep(d, rng=np.random.default_rng(0), designs=["its"], workers=1, search=False,
+              at=[("month", ("2013-01-01", "2016-12-31"), "the programme")]).findings[0]
+    assert f.test.kind == "spell" and f.test.clear and f.grade == "moderate"
+    halves = next(c for c in f.checks if c.name == "held-out halves")
+    assert halves.passed is None
+    assert halves.detail == "half of the data is too little to find it again"
+
+
+@pytest.mark.parametrize("size", [3, 15])
+def test_one_month_in_which_every_shop_sells_more_is_found_again_in_other_shops(size):
+    """Halves only looked for changes of two months or more. What they found was that month and the
+    one after it, so even fifteen standard deviations were "confirmed 0 of 10 times"."""
+    rng = np.random.default_rng(1)
+    shop, month = np.repeat(np.arange(40), 48), np.tile(np.arange(48), 40)
+    y = rng.normal(size=40)[shop] + rng.normal(size=1920) + size * (month == 24)
+    d = pd.DataFrame({
+        "shop": [f"s{k:02d}" for k in shop], "sales": (50 + 5 * y).round(2),
+        "month": pd.date_range("2018-01-01", periods=48, freq="MS")[month]})
+    f = next(f for f in sweep(d, rng=np.random.default_rng(1), designs=["its"], workers=1,
+                              targets=["sales"]).findings if f.test.clear)
+    assert f.headline == "A temporary rise in sales in Jan 2020" and f.grade == "moderate"
+    halves = next(c for c in f.checks if c.name == "held-out halves")
+    assert halves.passed and "10 of 10 times" in halves.detail
+
+
 def test_halves_split_what_is_independent():
     rng = np.random.default_rng(0)
     months = np.repeat(np.arange(48.0), 30)
@@ -904,6 +935,18 @@ def test_one_period_far_beyond_all_others_is_an_event():
     assert t.p_value < 0.01 and (t.cutoff, t.end) == (70, 71)
     y[150] -= 2000  # a second one that strays nearly as far: nobody knows what is usual
     assert _scanner(240).scan(y, rng, replicas=99).p_value > 0.1
+
+
+def test_one_odd_period_is_located_where_one_is_asked_for():
+    y = np.random.default_rng(0).normal(size=40)
+    y[20] += 9
+    scan = _scanner(40)
+    assert scan.locate(y, odd=True) == (20, 21, 1.0)
+    first, end, _ = scan.locate(y)
+    assert end - first > 1
+    y[39] += 30  # nobody knows yet whether the last one is over
+    first, end, _ = scan.locate(y, odd=True)
+    assert end - first > 1 and end <= 38
 
 
 @pytest.mark.parametrize("tail", [1.0, 2.0, 5.0])

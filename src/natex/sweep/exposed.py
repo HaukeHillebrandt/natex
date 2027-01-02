@@ -96,6 +96,7 @@ from natex.sweep.local import (
     SPLITS,
     Halves,
     HeldOut,
+    as_found,
     drop_groups,
     in_between,
     left_over,
@@ -365,26 +366,28 @@ def held_out(
     else:
         some = Halves(t, None, rng, splits)
 
-    def size(rows: np.ndarray, c: float) -> tuple[float, float]:
-        s = slopes_of(t[rows], y[rows], a[rows], None if unit is None else unit[rows], split=c)
-        if isinstance(s, str):
-            return float("nan"), float("nan")
-        e = gap_effect(s, c, case.kind, drift=case.drift)
-        return e.estimate, e.p_value
-
     for find, test in some:
-        shared, there = ready_for(t[find], y[find], a[find], None if unit is None else unit[find])
+        shared, usable = ready_for(t[find], y[find], a[find], None if unit is None else unit[find])
         if shared.reason is not None:
             continue
-        one = shared.slopes(y[find][there])
+        one = shared.slopes(y[find][usable])
         scanner = shared.scanner(one, (case.kind,), None)
-        if (np.searchsorted(one.start, case.c) not in scanner.position
-                or np.isnan(size(test, case.c)[1])):
+
+        def measured(c: float) -> tuple[float, float]:
+            rows = test & ~in_between(t, find, c)
+            s = slopes_of(t[rows], y[rows], a[rows], None if unit is None else unit[rows], split=c)
+            if isinstance(s, str):
+                return float("nan"), float("nan")
+            e = gap_effect(s, c, case.kind, drift=case.drift)
+            return e.estimate, e.p_value
+
+        i, there = as_found(one.start, case.c)
+        if i not in scanner.position or np.isnan(measured(there)[1]):
             continue
         c, sign = scanner.locate(one.slope, case.kind)
         if np.isfinite(c):
-            some.seen.append((c, sign, *size(test & ~in_between(t, find, c), c)))
-    return summarise_halves(some.seen)
+            some.seen.append((c, sign, *measured(c)))
+    return summarise_halves(some.seen, some.drawn)
 
 
 # ---------------------------------------------------------------------------------------
@@ -991,7 +994,7 @@ def examine_exposure(
                  "too few different amounts to see what happens at the other end"),
         _sharp(t, True),
         _window(estimates, bool(ratio.size and np.all((ratio > 0.4) & (ratio < 2.5)))),
-        _held_out(halved.confirmed, halved.n_halves, halved.effect),
+        _held_out(halved),
         _one_group(drop),
         _others("other variables", fixed, "other columns")[0],
         _all_along(case, th, own, moved),
