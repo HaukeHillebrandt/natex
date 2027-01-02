@@ -269,6 +269,15 @@ def test_a_change_that_stays_in_the_draws_is_named_not_tested(steps, why):
         assert (rep.p_value <= 0.05) == bool(steps)
 
 
+def test_when_all_units_but_one_changed_the_reason_does_not_say_that_one_changed():
+    """The draws only move the difference between that one and the others, so there is no test."""
+    ds = units_that_step([(list(range(1, 14)), 8, 8.0)])
+    res = suddds_scan(ds, rng=np.random.default_rng(0))
+    assert len(res.discoveries[0].subset_values["unit"]) == 13
+    rep = panel_randomization_test(ds, res, Q=39, rng=np.random.default_rng(1))
+    assert np.isnan(rep.p_value) and rep.note.startswith("only one unit did not change, and")
+
+
 def test_a_table_without_units_is_not_told_about_units():
     """Rows are people of nine regions, and one region changes. It is no "unit" that changed."""
     ds = units_that_step([([0], 8, 12.0)])
