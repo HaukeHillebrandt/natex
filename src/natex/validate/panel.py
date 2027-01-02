@@ -21,13 +21,12 @@ Four checks, the first three replacing or repairing the thesis validation stage:
 Null replica kinds (audit item 18 — preserve unit/time dependence):
 
 * ``"shifted"`` (normal-model default) — every unit keeps its own history, with
-  its level and trend in place and everything else moved to other dates
-  (:func:`_own_histories`). No model of the noise is needed: uneven, slow and
-  drifting units keep these properties. The previous default, one AR(1) process
-  fitted to all units, reported random walks at p <= .05 in 25-40% of tables
-  and units with their own trends in 68%; this one stays at or below 8%, but
-  not with a handful of slow units (eight of them still gave 23%) or periods
-  (five with autocorrelation .5 gave 14%).
+  its level and a trend beyond chance in place and everything else moved to other
+  dates (:func:`_own_histories`). No model of the noise is needed: uneven, slow
+  and drifting units keep these properties. One AR(1) process fitted to all units
+  reported random walks at p <= .05 in 25-40% of tables and units with their own
+  trends in 68%; this one stayed between 1 and 7% in 2000 simulated tables each
+  of 35 shapes, from 4 to 30 units and from 2 to 24 periods.
 * ``"rows"`` (default for single people or events, ``CategoricalPanel.thin``) —
   nobody is seen twice, so there is no history to move. Every row keeps what is
   usual for its values and its period and takes the deviation of another row
@@ -83,7 +82,7 @@ class PanelRandomizationReport:
 
 _SETTLED = 10  # replicas at least as extreme as the data that end the draws
 _ONE_CHANGED = ("only one unit changed, and the draws of the test keep its change and only move it "
-                "to another date, so that one unit alone can hardly stand out")
+                "to another date, so that they can judge the date but not the change")
 _FEW_CHANGED = ("few units changed, or not all at the same date, and the draws of the test keep "
                 "all of these changes and only move them, so that one group can hardly stand out")
 
@@ -140,30 +139,51 @@ def _own_histories(
 
     What stays in place is the unit's level and straight trend, whatever changed for
     everybody in a period, and the differences among rows of one unit and period.
-    The rest of a unit's history moves by a random number of periods (what falls off
-    the end comes back at the start), upside down half of the time. A volatile unit
-    stays volatile and a slow swing stays slow. All that is lost is that several
-    units change at the same date, and that is what the scan looks for. The unit
-    ``like_others`` moves as one of the others does, another one in every draw.
+    The rest of a unit's history starts at a random period and turns back where it ends,
+    upside down half of the time. A volatile unit stays volatile and a slow swing stays slow.
+    All that is lost is that several units change at the same date, and that is what the scan
+    looks for. The unit ``like_others`` moves as one of the others does, another one in every
+    draw.
+
+    Noise alone makes trends and common changes, too, and the moved histories bring their own
+    share of both. So only what exceeds chance stays: with all of it every draw strayed further
+    than the data, its steps looked small beside that, and the data stood out for no reason. Of
+    the trends half of what chance makes stays as well, because slow swings look like trends.
     """
     cell, cells = _unit_periods(panel)
-    moves, rest = _ups_and_downs(cells, lines=False), _ups_and_downs(cells)
-    fixed, trend, u = panel.theta - moves[cell], moves - rest, cells["u"].to_numpy()
-    n = np.bincount(u)
+    u, x, at = (cells[c].to_numpy() for c in "uxt")
+    n, at = np.bincount(u), pd.factorize(at)[0]
     start = np.cumsum(n) - n
     place = np.arange(u.size) - start[u]
-    # the fitted lines and period means took a little of the noise with them
-    fitted = np.where(n >= 4, (n - 1.0) / np.maximum(n - 2.0, 1.0), 1.0) * n.size / (n.size - 1.0)
-    rest = rest * np.sqrt(fitted)[u]
+    moves, rest = _ups_and_downs(cells, lines=False), _ups_and_downs(cells)
+    common, trend = x - (np.bincount(u, x) / n)[u] - moves, moves - rest
+
+    def beyond(part: np.ndarray, chance: np.ndarray) -> np.ndarray:
+        return part * np.sqrt(max(1.0 - chance.sum() / max(part @ part, 1e-300), 0.0))
+
+    trend = beyond(trend, 0.5 * (rest**2 / np.maximum(n - 2, 1)[u])[n[u] >= 4])
+    own = moves - trend
+    # how far histories stray once they are turned: around their mean, which moves with the start
+    so_far = np.cumsum(own) - own
+    mean = (so_far + so_far[start[u] + (n[u] - place) % n[u]]) / n[u]
+    strays = own @ own - np.sum(mean**2, where=n[u] > 2)
+    # where nobody moves, only rounding is left, and that is no history
+    left = max(moves @ moves - trend @ trend, 0.0) if strays > 1e-18 * (x @ x) else 0.0
+    own = own * np.sqrt(left / max(strays, 1e-300) * n.size / (n.size - 1.0))
+    fixed = panel.theta - (moves + common)[cell] + beyond(
+        common, own**2 / np.bincount(at)[at])[cell]
 
     def draw() -> np.ndarray:
-        shift, sign = rng.random(n.size), rng.choice([-1.0, 1.0], n.size)
+        begin, sign = rng.random(n.size), rng.choice([-1.0, 1.0], n.size)
         whose = np.arange(n.size)
         if like_others is not None:
             whose[like_others] = rng.choice(np.delete(whose, like_others))
-        long, first = n[whose][u], start[whose][u]
-        later = (place + np.floor(shift[u] * long).astype(int)) % long
-        return fixed + (trend[first + place % long] + rest[first + later] * sign[u])[cell]
+        long, first = n[whose], start[whose]
+        begin = np.floor(begin * np.where(long > 2, 2 * long, 1)).astype(int)
+        long, first = long[u], first[u]
+        there = (place + begin[u]) % (2 * long)
+        there = np.minimum(there, 2 * long - 1 - there)  # and back
+        return fixed + (trend[first + place % long] + own[first + there] * sign[u])[cell]
 
     return draw
 
@@ -303,11 +323,12 @@ def panel_randomization_test(
     the phase-2 test, not a failure code.
 
     The ``"shifted"`` draws hold every change of the data at another date. Several units
-    that change together stand out from them; one unit alone, or a group beside others
-    that changed at other dates, hardly can, however large the change. A p-value above
-    ``alpha`` is no answer then: it becomes NaN with a ``note`` ("named, not tested") if
-    the draws hardly ever reach the observation once the units that clearly changed have
-    lost their step, and the unit that was found, if it is only one, moves as others do.
+    that change together stand out from them. A group beside others that changed at other
+    dates hardly can, however large the change, and a p-value above ``alpha`` is no answer
+    then. With one unit alone none is: the same jump got .025 in the middle of a table and
+    .4 elsewhere. The p-value becomes NaN with a ``note`` ("named, not tested") if the
+    draws hardly ever reach the observation once the units that clearly changed have lost
+    their step, and the unit that was found, if it is only one, moves as others do.
     """
     if rng is None:
         raise ValueError("rng is required: pass one numpy Generator through every stochastic call")
@@ -383,10 +404,11 @@ def panel_randomization_test(
             smooth if null_kind == "iid" else switches)
     p, null_max = _monte_carlo_p(observed, lambda: largest(draw), Q)
     note = ""
-    if null_kind == "shifted" and p > alpha:
-        inside = scan_result.discoveries[0].mask
-        few = min(np.unique(panel.unit[inside]), np.unique(panel.unit[~inside]), key=len)
-        alone, steps = int(few[0]) if len(few) == 1 else None, _clear_steps(panel)
+    inside = scan_result.discoveries[0].mask
+    few = min(np.unique(panel.unit[inside]), np.unique(panel.unit[~inside]), key=len)
+    alone = int(few[0]) if len(few) == 1 else None
+    if null_kind == "shifted" and (p > alpha or alone is not None):
+        steps = _clear_steps(panel)
         still = _own_histories(replace(panel, theta=panel.theta - steps), rng, alone)
         if (alone is not None or steps.any()) and (
                 _monte_carlo_p(observed, lambda: largest(still), Q)[0] <= alpha):

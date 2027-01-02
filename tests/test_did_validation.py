@@ -248,6 +248,7 @@ def units_that_step(steps: list[tuple], seed: int = 0, n_units: int = 14, T: int
 
 @pytest.mark.parametrize("steps, why", [
     ([([0], 4, 8.0)], "only one unit changed"),
+    ([([0], 9, 8.0)], "only one unit changed"),  # in the middle, where every draw is smaller
     ([([0], 7, 8.0, 12)], "only one unit changed"),  # and changed back
     ([(range(4), 5, 4.0), (range(4, 8), 12, 4.0)],
      "few units changed, or not all at the same date"),
@@ -255,7 +256,8 @@ def units_that_step(steps: list[tuple], seed: int = 0, n_units: int = 14, T: int
     ([], "")])
 def test_a_change_that_stays_in_the_draws_is_named_not_tested(steps, why):
     """The draws keep every change of the data and only move it to another date. One unit that
-    jumped by eight standard deviations got p = .4 in this test, which looked like a no."""
+    jumped by eight standard deviations got p = .4 in this test, which looked like a no, and
+    p = .025 if it jumped in the middle of the table: both told the date, not the change."""
     ds = units_that_step(steps)
     res = suddds_scan(ds, rng=np.random.default_rng(0))
     rep = panel_randomization_test(ds, res, Q=39, rng=np.random.default_rng(1))
@@ -269,7 +271,7 @@ def test_a_change_that_stays_in_the_draws_is_named_not_tested(steps, why):
 
 def test_a_table_without_units_is_not_told_about_units():
     """Rows are people of nine regions, and one region changes. It is no "unit" that changed."""
-    ds = units_that_step([([0], 4, 8.0)], n_units=9)
+    ds = units_that_step([([0], 8, 12.0)])
     people = ds.df_input.loc[np.repeat(np.arange(len(ds.df_input)), 3)].reset_index(drop=True)
     people = people.rename(columns={"unit": "region"})
     ds = Dataset(people, DatasetSpec(treatment="theta", outcome=None, forcing=[],
@@ -353,6 +355,8 @@ def test_a_replica_keeps_levels_trends_and_common_changes_in_place():
         return _own_histories(build_panel(Dataset(df, spec)), rng)()
 
     np.testing.assert_allclose(draw(lines), lines, atol=1e-6)
+    for still in u / 3, u / 7, u * 0.1, 1e6 + t / 3, 0.1 * u * t:  # rounding is no move, nor NaN
+        np.testing.assert_allclose(draw(still), still, rtol=1e-9, atol=1e-9)
     size = np.repeat([1.0, 6.0], N // 2)[:, None]
     own = np.repeat(rng.normal(size=(N, T)) * size, 2, axis=1).ravel()
     moved = draw(lines + own) - lines
@@ -365,6 +369,57 @@ def test_a_replica_keeps_levels_trends_and_common_changes_in_place():
 # ---------------------------------------------------------------------------
 # +1-rank rule, determinism, bernoulli dispatch, argument validation
 # ---------------------------------------------------------------------------
+
+
+def own_noise(carry, n_units, T, rng, missing=0.0):
+    """Nothing happened; every unit takes ``carry`` of its ups and downs along."""
+    x = rng.normal(size=(n_units, T))
+    for k in range(1, T):
+        x[:, k] = carry * x[:, k - 1] + np.sqrt(1 - carry**2) * x[:, k]
+    df = pd.DataFrame({"unit": np.repeat(np.arange(n_units), T),
+                       "time": np.tile(np.arange(T, dtype=float), n_units), "theta": x.ravel()})
+    return Dataset(df[rng.random(len(df)) >= missing].reset_index(drop=True), DatasetSpec(
+        treatment="theta", outcome=None, forcing=[], covariates=[], time="time", unit="unit"))
+
+
+@pytest.mark.filterwarnings("ignore:Mean of empty slice")
+@pytest.mark.parametrize("carry, n_units, T, missing", [
+    (0.0, 6, 16, 0.0), (0.5, 14, 8, 0.0), (0.5, 14, 12, 0.3), (0.0, 14, 2, 0.0)])
+def test_steps_are_about_as_large_in_the_draws_as_without_a_change(carry, n_units, T, missing):
+    """What counts is a step beside how far its unit strays. Squared, short steps were up to 17%
+    too small in the draws and long ones up to 48% too large."""
+    rng, widths = np.random.default_rng(0), {T // 4 or 1, T // 2}
+
+    def steps(panel, theta):
+        """Squared steps within W of a date, averaged over units and dates, beside the variance."""
+        x = np.full((n_units, T), np.nan)
+        x[panel.unit_values[panel.unit], panel.t.astype(int)] = theta
+        x = x - np.nanmean(x, axis=1, keepdims=True)
+        x = x - np.nanmean(x, axis=0)
+        return [np.nanmean(np.square([np.nanmean(x[:, d:d + W], 1) - np.nanmean(x[:, d - W:d], 1)
+                                      for d in range(W, T - W + 1)])) / np.nanmean(x**2)
+                for W in widths]
+
+    data, drawn = [], []
+    for _ in range(200):
+        panel = build_panel(own_noise(carry, n_units, T, rng, missing))
+        draw = _own_histories(panel, rng)
+        data.append(steps(panel, panel.theta))
+        drawn.append(np.mean([steps(panel, draw()) for _ in range(5)], axis=0))
+    ratio = np.mean(drawn, axis=0) / np.mean(data, axis=0)
+    assert np.all((0.9 < ratio) & (ratio < 1.15)), ratio
+
+
+@pytest.mark.parametrize("carry, n_units, T", [(0.5, 14, 5), (0.5, 6, 5), (0.0, 6, 16)])
+def test_few_units_or_periods_give_no_more_false_alarms(carry, n_units, T):
+    """p <= .2 came out in 18, 21 and 25 of 60 tables in which nothing happened."""
+    p = []
+    for seed in range(60):
+        rng = np.random.default_rng(seed)
+        ds = own_noise(carry, n_units, T, rng)
+        res = suddds_scan(ds, rng=rng)
+        p.append(panel_randomization_test(ds, res, Q=19, rng=rng).p_value)
+    assert np.sum(np.array(p) <= 0.05) <= 6 and np.sum(np.array(p) <= 0.2) <= 15, p
 
 
 def test_plus_one_rank_exact_value():
