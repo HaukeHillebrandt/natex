@@ -209,14 +209,14 @@ The gap between the cigarette sales of California and the other states opens ste
 about 1987 on, before the tax, and is graded weak. The banks closed over several weeks. Told the
 outcome, natex names the end of these weeks, January 1931, and grades it moderate.
 
-All 150 tables together take 290,083 questions. In 46 of them nothing is reported, and in 54 only
+All 150 tables together take 288,914 questions. In 46 of them nothing is reported, and in 52 only
 weak breaks:
 
 | Grade | Findings | Tables |
 |---|---|---|
-| strong | 10 | 9 |
-| moderate | 85 | 45 |
-| weak | 858 | 87 |
+| strong | 11 | 9 |
+| moderate | 90 | 47 |
+| weak | 835 | 85 |
 
 Among the strong and moderate breaks outside the first list are events that everybody knows: the
 approval of the American president jumps in September 2001, share prices fall in October 1987,
