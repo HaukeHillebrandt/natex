@@ -35,6 +35,7 @@ from natex.sweep.nearest import LONGEST, steps_of
 from natex.words import apart, capitalized
 
 ENOUGH = 10  # rows on each side of a date that a count needs
+FEWEST = 5  # rows that a change has to be carried by: a launch of three is no change of a habit
 SPANS = (  # along a calendar, and how many rows they need on each side
     (1 / 12, "month", ENOUGH), (0.25, "3 months", ENOUGH), (1.0, "12 months", ENOUGH // 2))
 RARE = 20  # rows without exception for each one in which a beginning may lie beside its date
@@ -247,21 +248,29 @@ def in_counts(table: ColumnTable, f: Finding) -> None:
 
 
 def in_few_rows(table: ColumnTable, f: Finding) -> None:
-    """How many rows carry a change of a group that ended again, if they are few. Of one launch or
-    two, all is known but whether the next one would have been like that as well."""
+    """How many rows carry a change that ended again, if they are few. Of one launch or two, all is
+    known but whether the next one would have been like that as well. And three rows in a row that
+    have what one in twenty has come up somewhere in a long list, by luck alone."""
     t, count = f.test, f.evidence.get("carried")  # as many as they count for
     if count is None or count >= 3 * MIN_SIDE:
         return
-    part, mine = part_of(table, t, events=False), f"{table.rows_are} with {called(table[t.group])}"
+    part, group = part_of(table, t, events=False), None if t.group is None else table[t.group]
     x, y = part[t.running].values, part[t.target].values
-    here = (x >= t.cutoff) & (x < t.end) & (table[t.group].values == 1)
+    here = (x >= t.cutoff) & (x < t.end) & (True if group is None else group.values == 1)
     there, known = int(here.sum()), int((here & np.isfinite(y)).sum())
-    _say(f, f"There are {there} {mine} at that time" + (
+
+    def mine(n: int, more: str = "") -> str:
+        whose = " and".join(filter(None, (f" {called(group)}" if group else "", more)))
+        rows = table.rows_are.removesuffix("s") if n == 1 else table.rows_are
+        return f"{n} {rows}{' with' if whose else ''}{whose}"
+
+    _say(f, f"There {'is' if there == 1 else 'are'} {mine(there)} at that time" + (
         "." if known == there else f", and {part[t.target].source} is known for {known} of them."))
     if count < MIN_SIDE:
-        what = mine if known == there else f"{mine} and a known {part[t.target].source}"
-        f.add(Check("enough rows", None, f"only {known} {what} at that time" if known == count else
-                    f"the {known} {what} at that time count as {count}", needed=True))
+        what = mine(known, "" if known == there else f" a known {part[t.target].source}")
+        f.add(Check("enough rows", False if count < FEWEST else None, f"only {what} at that time"
+                    if known == count else f"the {what} at that time count as {count}",
+                    decisive=count < FEWEST, needed=True))
 
 
 def or_smooth(f: Finding) -> None:

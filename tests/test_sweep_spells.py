@@ -815,17 +815,72 @@ def _launches(at_once, others=440, seed=0):
                       .strftime("%Y-%m-%d")).drop(columns="day")
 
 
-@pytest.mark.parametrize("rows, strong", [(4, False), (16, True)])
-def test_what_rests_on_a_few_rows_is_not_strong_and_says_so(rows, strong):
+@pytest.mark.parametrize("rows, grade", [(4, "weak"), (7, "moderate"), (16, "strong")])
+def test_what_rests_on_a_few_rows_is_not_strong_and_says_so(rows, grade):
     """Four models of one launch were "100% instead of 0%", and strong."""
     f = _finding(_launches(rows), "did", "firm = G", "kind = picture")
     assert f.test.p_value < 0.05 and f.effect.estimate > 0.8
     assert f"There are {rows} visits with kind = picture at that time." in f.sentence
     few = [c for c in f.checks if c.name == "enough rows"]
-    assert len(few) == (not strong)
+    assert len(few) == (grade != "strong") and f.grade == grade
     if few:
-        assert few[0].passed is None and few[0].needed and f.grade != "strong"
-        assert few[0].detail == "only 4 visits with kind = picture at that time"
+        assert few[0].passed is (False if rows < 5 else None) and few[0].needed
+        assert few[0].detail == f"only {rows} visits with kind = picture at that time"
+
+
+def test_one_row_makes_no_stretch():
+    """"The share of models in format FP32 is 99% instead of 3%" from January to April 2023: of 13
+    models at that time the format was known for one."""
+    df = _launches(7)
+    df.loc[(df.kind == "picture") & df.date.between("2022-12-03", "2022-12-16"), "firm"] = None
+    table = build_table(df, rows="visits")
+    test = replace(next(t for t in run_job(build_table(_launches(7), rows="visits"), Job(
+        "did", "date", ("firm = G",), "kind = picture"), np.random.default_rng(1))
+        if t.kind == "spell"), q_value=1e-4)
+    f = examine(table, test, np.random.default_rng(0))
+    few = _check(f, "enough rows")
+    assert few.passed is False and few.decisive and f.grade == "weak"
+    assert few.detail == "only 1 visit with kind = picture and a known firm at that time"
+    assert "There are 7 visits with kind = picture at that time, and firm is known for 1 of them." \
+        in f.sentence
+
+
+@pytest.mark.parametrize("group", [None, "kind = picture"])
+def test_three_rows_of_one_firm_are_no_stretch_either(group):
+    """Three models of one launch, 100% instead of 2%, where nobody else has such models: what is
+    told of the group alone, and of a whole table, had not been asked how many rows carry it."""
+    rng, n = np.random.default_rng(3), 900
+    day = np.sort(rng.choice(np.r_[0:700, 704:1400], n))
+    firm = np.where(rng.random(n) < 0.04, "G", rng.choice(list("ABCDEF"), n))
+    kind = np.full(n, "picture") if group is None else np.where(
+        rng.random(n) < 0.5, "picture", "text")
+    firm[(kind == "text") & (firm == "G")] = "A"  # nobody to compare with
+    df = pd.concat([pd.DataFrame({"day": day, "firm": firm, "kind": kind}), pd.DataFrame(
+        {"day": [700, 702, 703], "firm": "G", "kind": "picture"})], ignore_index=True)
+    date = pd.Timestamp("2021-01-01") + pd.to_timedelta(df.pop("day"), unit="D")
+    df = df.assign(date=date.dt.strftime("%Y-%m-%d"))
+    table = build_table(df, rows="visits")
+    day = table["date"].values
+    a, b = np.sort(day[np.flatnonzero((df.firm == "G") & df.date.between(
+        "2022-12-02", "2022-12-06"))])[[0, -1]]
+    job = Job("did" if group else "its", "date", ("firm = G",), group)
+    test = next(t for t in run_job(table, job, np.random.default_rng(1)) if t.kind == "spell")
+    f = examine(table, replace(test, cutoff=float(a), end=float(b + 1 / 365), q_value=1e-4,
+                               p_value=1e-5), np.random.default_rng(0))
+    few = _check(f, "enough rows")
+    assert few.passed is False and few.decisive and f.grade == "weak", f.sentence
+    assert few.detail.startswith("only 3 visits")
+
+
+def test_a_few_months_of_a_series_are_enough():
+    """One row for every month: a strike of four months is four rows, and the other months say how
+    sure that is."""
+    rng = np.random.default_rng(5)
+    month = pd.period_range("2012-01", periods=120, freq="M")
+    value = 50 + rng.normal(0, 1, 120)
+    value[60:64] += 12
+    f = _finding(pd.DataFrame({"date": month.astype(str), "value": value.round(2)}), "its", "value")
+    assert f.grade == "moderate" and not [c for c in f.checks if c.name == "enough rows"]
 
 
 def test_rows_of_a_few_launches_are_told_as_rows_and_count_as_launches():

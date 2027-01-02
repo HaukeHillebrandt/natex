@@ -365,8 +365,11 @@ def _of_all(table: ColumnTable, t: Test, r: Variable, rng: np.random.Generator) 
                 WHAT) + season_words(v.season),
         f"{CAUSAL} nothing else was different at that time; there is no comparison group.",
         comparison=False,
-        evidence=seen.evidence | {"held_out": held.cutoffs, "held_out_effect": held.effect,
-                                  "values": v, "season": v.season, "mix": kept})
+        evidence=seen.evidence | {
+            "held_out": held.cutoffs, "held_out_effect": held.effect, "values": v,
+            "season": v.season, "mix": kept,
+            # of an average the other periods say how sure three of them are, of a label they do not
+            "carried": int(inside.sum()) if alone and v.kind == "binary" else None})
 
 
 def _rise(e: Effect, told) -> str:
