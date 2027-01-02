@@ -251,6 +251,12 @@ the levels of units and years are taken out together, and a panel with gaps is l
 time with years put together. The random walks give p ≤ .01 in 1.6% of 1,000 tables, the latecomers
 in 1 of 100, and the eight units are found in all 100.
 
+Two columns that change on one day also change along each other, like an image in a mirror, and
+natex drops such images. It dropped clear breaks with them. In a made-up firm satisfaction jumps at
+50 sales, and in March 2020 both rise a little for another reason: natex told that day and lost the
+jump, in 39 of 59 such tables. Now a break stays if the rows on one side of the other change have it
+as well. That brought all 39 back, and of 349 true images three stayed.
+
 The check that finds a change in one half of a table and asks the other half said no where it could
 not know: about a change so close to the end that half of the months cannot show it, about a stretch
 that somebody named and that is longer than any that half of the table tries, and about a single
@@ -301,11 +307,6 @@ six of the nine just miss: their false discovery rates are 5.5 to 8.6%, and the 
   natex asks whether a bend describes the series better than every smooth curve, and a curve that
   begins to climb late does nearly as well (p = 0.39). It has no test against what the years before
   let one expect.
-- A break along a measured column is dropped as the mirror image of a break in time if that one
-  moved both columns, also where it is far weaker. In six made-up tables satisfaction jumps at 50
-  sales, and both rise a little in March 2020. In two of them natex tells the rise and not the jump.
-  In the last pass it dropped 52 breaks in ten tables as mirror images, and how many of them for this
-  reason is not known.
 - Where a count takes off from almost nothing, natex tells the slope at the bend and not the rise
   since then. In the list of AI models the number of multimodal ones a year grows by 1.4 every year
   if one believes natex, and from 2020 to 2025 it grew by 7.7. The bend is also dated to January

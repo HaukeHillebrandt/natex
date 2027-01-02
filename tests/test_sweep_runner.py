@@ -220,6 +220,39 @@ def test_the_changed_variable_as_the_axis_is_a_mirror_image_not_a_finding(plante
     assert any("mirror" in n for n in planted.notes)
 
 
+def _bonus(seed, gain=1.0, sales=4.0, mood=0.5, n=900, bends=False):
+    """From 50 sales on there is a bonus, and people are happier. In spring 2020 sales and mood go
+    up as well, for some other reason, on that day or (``bends``) little by little."""
+    rng = np.random.default_rng(seed)
+    day = np.sort(rng.integers(0, 2200, n))
+    since = np.maximum(0, day - 1300) / 365.25 if bends else day >= 1300
+    sold = np.round(np.clip(rng.normal(48 + sales * since, 12, n), 1, None))
+    return pd.DataFrame({
+        "date": pd.to_datetime("2016-09-01") + pd.to_timedelta(day, "D"), "sales": sold,
+        "mood": np.round(5 + gain * (sold >= 50) + mood * since + rng.normal(0, 1, n), 2)})
+
+
+@pytest.mark.parametrize("seed, more", [(3, {}), (4, {}), (1, {"sales": 12.0, "mood": 1.0})])
+def test_a_clear_break_is_no_image_of_a_small_change_in_time(seed, more):
+    """Both columns change in spring 2020. That was enough to drop the bonus, which is far clearer,
+    and the day of the change was the only find."""
+    out = sweep(_bonus(seed, **more), rng=np.random.default_rng(seed), replicas=199,
+                designs=["rd", "its"])
+    along = [f.test for f in out.findings if f.test.running == "sales"]
+    assert [(t.target, t.kind) for t in along] == [("mood", "jump")]
+    assert along[0].cutoff == pytest.approx(50, abs=1)
+
+
+@pytest.mark.parametrize("bends, sales, mood", [(False, 30.0, 3.0), (True, 15.0, 1.5)])
+def test_two_columns_that_change_at_one_date_are_no_break_along_each_other(bends, sales, mood):
+    """Few sales and a low mood are from before, many and a high one from after. Nothing happens at
+    a number of sales, and the rows of one side show that."""
+    for seed in range(3):
+        df = _bonus(seed, 0.0, sales, mood, bends=bends)
+        out = sweep(df, rng=np.random.default_rng(seed), replicas=199, designs=["rd", "its"])
+        assert out.findings and {f.test.running for f in out.findings} == {"date"}
+
+
 def test_a_policy_panel_leads_with_the_outcome_not_with_the_policy_itself():
     rng = np.random.default_rng(3)
     rows = []

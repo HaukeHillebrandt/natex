@@ -164,7 +164,7 @@ from natex.sweep.findings import (
     while_words,
 )
 from natex.sweep.listed import who_is_listed, who_is_there
-from natex.sweep.local import local_fit, pick_bandwidth
+from natex.sweep.local import MIN_SIDE, local_fit, pick_bandwidth
 from natex.sweep.news import always_there, filled_in, tell, under_what_was_measured
 from natex.sweep.other_laws import each_alone
 from natex.sweep.per_unit import add_per_unit, by_rule, is_treatment, paid, treatments
@@ -837,6 +837,63 @@ def _gone_without(table: ColumnTable, m: Test, o: Test, rng) -> bool:
     return not _still(rest, m, rng).p_value <= 0.05
 
 
+def _sides(table: ColumnTable, o: Test) -> np.ndarray:
+    """Where the rows stand to a break: 0 before it, 1 after it, 2 after it among those that it is
+    not about. -1 where nobody can tell, also so near to it that they may be on either side."""
+    out = np.full(table.n, -1)
+    if o.design == "policy":  # every unit has a date of its own
+        on = table[o.group].values
+        out[np.isfinite(on)] = on[np.isfinite(on)]
+        return out
+    if o.running not in table or not np.isfinite(o.cutoff):
+        return out
+    x = table[o.running].values
+    known, after = np.isfinite(x), x >= o.cutoff
+    first, last = min(o.cutoff, o.cutoff_ci[0], o.gap[0]), max(o.cutoff, o.cutoff_ci[1], o.gap[1])
+    near = (x > first) & (x < last)
+    if o.kind == SPELL:  # its end is as uncertain as its beginning
+        after &= x < o.end
+        near |= (x > o.end - (o.cutoff - first)) & (x < o.end + (last - o.cutoff))
+    out[known] = after[known]
+    out[near] = -1
+    if o.group is not None:
+        g = table[o.group].values
+        out[(out == 1) & (g == 0)] = 2
+        out[(out == 1) & (g != 1)] = -1
+    return out
+
+
+def _seen_apart(table: ColumnTable, t: Test, others: list[Test], rng) -> bool:
+    """Is a break there as well among rows that stand on one side of all the others? These rows
+    know nothing of the others, so it is no image of them. Where the others bend a series, its
+    straight course on that side is taken out first."""
+    x, y = table[t.running].values, table[t.target].values
+    sides = np.array([_sides(table, o) for o in others])
+    use = (sides >= 0).all(axis=0) & np.isfinite(x) & np.isfinite(y)
+    part = np.unique(sides, axis=1, return_inverse=True)[1].ravel()
+    mine = use if t.group is None else use & (table[t.group].values == 1)
+    left, right = (np.bincount(part[mine & s], minlength=part.max() + 1)
+                   for s in (x < t.cutoff, x >= t.cutoff))
+    few = np.minimum(left, right)
+    found = [k for k in np.argsort(-few, kind="stable")[:4] if few[k] >= MIN_SIDE]
+    way = local_fit(x[mine], y[mine], t.cutoff, t.kind).estimate
+    course = [table[o.running].values for o in others if o.kind == "kink"]
+    for k in found:
+        here = use & (part == k)
+        apart = table.blank(t.target, ~here)
+        if course:
+            z = np.column_stack([np.ones(int(here.sum())), *(v[here] for v in course)])
+            rest = np.full(y.size, np.nan)
+            rest[here] = y[here] - z @ np.linalg.lstsq(z, y[here], rcond=None)[0]
+            apart = table.with_values(t.target, rest, kind="numeric")
+        again = _ask_at(apart, t, rng.spawn(1)[0], 999)
+        v, now = apart[t.target].values, here & mine
+        if again.p_value * len(found) <= 0.01 and way * local_fit(
+                x[now], v[now], t.cutoff, t.kind).estimate > 0:
+            return True
+    return False
+
+
 def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list[Event], int]:
     """Drop breaks that only show another one from behind.
 
@@ -845,6 +902,9 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
     variable that a clearer event changed, towards a variable of that same event.
     Nothing moves time, so breaks along time are never mirrors. The mirror of a break
     in one group is found among all rows too, and is gone without that group.
+
+    An image takes rows from both sides of what it shows. So a break stays if the rows on one
+    side have it too: a bonus from 50 sales on, in a firm where sales and pay went up one day.
 
     A group is no group to compare in if another event changed who is in it.
     """
@@ -891,7 +951,9 @@ def _without_mirrors(table: ColumnTable, events: list[Event], rng) -> tuple[list
             continue  # more women among the married, more married among the women
         if e.lead.design == "within" and any(changed_by(e, o) for o in events):
             continue
-        if e.lead.design in ALONG and e.lead.label is None and any(mirrors(e, o) for o in events):
+        if e.lead.design in ALONG and e.lead.label is None and (
+                images := [o.lead for o in events if mirrors(e, o)]) and not _seen_apart(
+                table, e.lead, images, rng):
             continue
         keep.append(e)
     return keep, len(events) - len(keep)

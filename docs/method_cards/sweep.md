@@ -804,7 +804,9 @@ discoveries they would make the other designs less careful.
    it has "from then on" is the average of the group in the table, and the level "instead of" which
    it has that is this average minus the effect.
 3. **Say it once.** If y jumps at x = c, then x also jumps along y, and when one group leaves the
-   others, all others leave it. Such mirror images are dropped, and a note names them. Where more
+   others, all others leave it. Such mirror images are dropped, and a note names them. An image
+   takes its rows from both sides of what it shows, so a break stays if the rows of one side have
+   it as well: satisfaction jumps at 50 sales, also within the years before both rose. Where more
    of the mothers work, more of those who work are mothers: of two yes/no columns that change
    together the one whose own share stays what it was is the group. Counties with low wages are
    also poor and in the South: if a group moved, or all rows, or if two amounts go together, the
