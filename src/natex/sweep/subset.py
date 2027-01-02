@@ -99,8 +99,13 @@ def _over(a: np.ndarray, b: np.ndarray | float) -> np.ndarray:
 
 
 def _cells(value: np.ndarray) -> np.ndarray:
-    """Less the median of its period."""
-    return value - _median(value, -2)
+    """Less the median of its unit and that of its period, twice (Tukey's median polish): not all
+    units are seen in the same periods. Without the first one the second would jump from the level
+    of one unit to that of another as units come and go."""
+    for _ in range(2):
+        value = value - _median(value, -1)
+        value = value - _median(value, -2)
+    return value
 
 
 def _shared(own: np.ndarray, n: np.ndarray) -> np.ndarray:
