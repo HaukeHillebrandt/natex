@@ -132,12 +132,13 @@ About five seconds per table and CPU. The results are in the
 [method card](../docs/method_cards/sweep.md); `tests/test_sweep_calibration.py` runs three
 tables in the default suite.
 
-`run_test_calibration.py` does the same for single tests: experiments (`--assigned`) in six kinds
-of tables that are hard for a plain t-test, rules that are in force for a while in three kinds
-of panels, units that change together in five, feasts whose date moves in three kinds of dated
-rows, parts of the rows below or above some value in four, amounts that units change in steps in
-five kinds of panels, dates from which an amount matters more in seven kinds of tables, and changes
-that end again in fourteen kinds of series. A few minutes for 2,000 tables of each.
+`run_test_calibration.py` does the same for single tests: experiments (`--assigned`) in six kinds of
+tables that are hard for a plain t-test, rules that are in force for a while in three kinds of
+panels, units that change together in seven (two of them with gaps), a named group in three, feasts
+whose date moves in three kinds of dated rows, parts of the rows below or above some value in four,
+amounts that units change in steps in five kinds of panels, dates from which an amount matters more
+in seven kinds of tables, and changes that end again in fourteen kinds of series. A few minutes for
+2,000 tables of each.
 
 `run_interval_coverage.py` asks how often the printed 95% intervals hold the truth along time: a
 step in a series, a step or a bend of the gap between two groups, and a change that ends again, in

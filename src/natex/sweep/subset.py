@@ -48,6 +48,8 @@ EDGE = 4  # periods before and after a break, as in every comparison of groups
 MOST_PERIODS = 120
 MOST_CELLS = 4_000_000  # numbers in memory at once
 WIDTHS = (3, 6, 12, 24)
+MOST_TOGETHER = 5  # periods put together where units are seen now and then only
+HOLES = "the units are seen too rarely, each in other periods"
 MARGIN = 4.0  # what one period leaves for the next is rounded up by this / number of periods
 # standard errors added to it for a single unit, which stands out by chance if it wanders
 UPPER = 1.0
@@ -162,6 +164,14 @@ def _widths(periods: int) -> list[int]:
     """Periods on each side of a break; 0 stands for all of them."""
     some = (2, 4) if periods < 12 else WIDTHS
     return [w for w in some if periods - 2 * w + 1 >= max(5, w)] + [0]
+
+
+def _can_be_dated(count: np.ndarray) -> bool:
+    """Is there a date for every width at which enough units are seen before and after it? Where
+    states are surveyed every other year, half of them in even years, a window of three years knows
+    nothing about anybody."""
+    seen = (count > 0).astype(float)
+    return all(np.isfinite(_changes(seen, seen, w)).any() for w in _widths(count.shape[1]))
 
 
 def _looks(value: np.ndarray, weight: np.ndarray, typical: list[np.ndarray] | None = None):
@@ -346,8 +356,11 @@ def _precision(count: np.ndarray, total: np.ndarray, squares: np.ndarray) -> np.
 
 def _p_value(null: np.ndarray, top: np.ndarray) -> tuple[float, int, int]:
     """(p-value, the clearest width, replicas that are as clear) over several widths. A wide
-    window has fewer dates to choose from, so every width is measured by its usual top."""
+    window has fewer dates to choose from, so every width is measured by its usual top. NaN if a
+    width mostly has none: then too few units are seen before and after one and the same date."""
     level = np.median(null, axis=0)
+    if not (level > 0).all():
+        return float("nan"), 0, 0
     joint, mine = (null / level).max(axis=1), float((top / level).max())
     best = int((top / level).argmax())
     return tail_p_value(joint * level[best], mine * level[best]), best, int((joint >= mine).sum())
@@ -388,16 +401,26 @@ def subset_break(
     units, u = np.unique(ids[ok], return_inverse=True)
     per_cell = n / np.unique(u * n + np.unique(t[ok], return_inverse=True)[1]).size
     events = per_cell > 1.5 or np.unique(t[ok]).size > n / 5  # else one row per unit and period
-    start, count, total, squares = _grid(t[ok], u, y[ok] - y[ok].mean(), int(np.clip(
-        n / units.size / 5, FEWEST_PERIODS, MOST_PERIODS)) if events else MOST_PERIODS)
-    if start.size < FEWEST_PERIODS:
-        return _nothing(f"only {start.size} periods (need {FEWEST_PERIODS})", n)
-    often = (count > 0).sum(axis=1)
-    use = np.flatnonzero(often >= max(6, 0.3 * start.size))
-    use = np.sort(use[np.argsort(-often[use], kind="stable")][:MOST_UNITS])
-    if use.size < FEWEST_UNITS:
-        return _nothing(f"only {use.size} units seen often enough (need {FEWEST_UNITS})", n)
-    count, total, squares = count[use], total[use], squares[use]
+    most = int(np.clip(n / units.size / 5, FEWEST_PERIODS, MOST_PERIODS)) if events else (
+        MOST_PERIODS)
+    periods = 0  # as the table has them
+    for together in range(1, MOST_TOGETHER + 1):
+        start, *cells = _grid(t[ok], u, y[ok] - y[ok].mean(), most)
+        if start.size < FEWEST_PERIODS:
+            return _nothing(f"only {start.size} periods (need {FEWEST_PERIODS})" if together == 1
+                            else HOLES, n)
+        often = (cells[0] > 0).sum(axis=1)
+        use = np.flatnonzero(often >= max(6, 0.3 * start.size))
+        use = np.sort(use[np.argsort(-often[use], kind="stable")][:MOST_UNITS])
+        if use.size < FEWEST_UNITS:
+            return _nothing(f"only {use.size} units seen often enough (need {FEWEST_UNITS})", n)
+        count, total, squares = (c[use] for c in cells)
+        if _can_be_dated(count) and (together == 1 or np.median((count > 0).mean(axis=1)) > 0.7):
+            break
+        periods = periods or start.size
+        most = periods // (together + 1)
+    else:
+        return _nothing(HOLES, n)
     value, weight = _over(total, count), _precision(count, total, squares)
     if np.nanmean(np.abs(np.diff(_cells(value), axis=1)) > 0) < 0.5 and np.nanmedian(
             np.nanmax(np.abs(np.diff(_cells(value), axis=1)), axis=1)) == 0:
@@ -438,6 +461,8 @@ def subset_break(
         return p, *place(looks, best), looks, level
 
     p, who, c, score, looks, level = clearest(_several)
+    if np.isnan(p):
+        return _nothing(HOLES, n)
     if p <= 0.05:
         moved = _several([_shifted(z, rng.random((199, use.size))) for z in looks])
         mine = (_several([z[None] for z in looks]) / level).max()

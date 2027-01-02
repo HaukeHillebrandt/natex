@@ -389,10 +389,11 @@ def around(
     use = _rows_used(day, cal, values, keep)
     at = (day[use] - cal.first).astype(int)
     rows = np.bincount(at, minlength=cal.size).astype(float)
-    if values is None:
-        return _of_counts(np.minimum(rows, 1) if once else rows, cal)
-    level = float(values[use].mean()) if at.size else 0.0  # so that sums stay exact
-    out = _of_values(rows, np.bincount(at, values[use] - level, minlength=cal.size), cal)
+    level = float(values[use].mean()) if values is not None and at.size else 0.0
+    out = _of_counts(np.minimum(rows, 1) if once else rows, cal) if values is None else _of_values(
+        rows, np.bincount(at, values[use] - level, minlength=cal.size), cal)  # sums stay exact
+    if out.reason is None and np.isnan(out.p_value):
+        return unanswered("almost the same on every day: nothing says what is usual")
     return out if out.reason else replace(out, left=out.left + level, right=out.right + level)
 
 

@@ -150,26 +150,30 @@ before. The book's own estimate is 2.4. The same is asked of a group of units in
 only one period lies before the change: nothing else shows there whether the two groups moved alike.
 
 **Units that change together.** Four states of sixteen that change in the same year have to stand
-out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does
-for a treatment:
-at which date do which units change in the same direction while the rest does not? The best set is
-found by sorting the units by their change (Neill 2012), so no combination is left out. The
-p-value comes from the same panel with its yearly shocks in random order. A single unit that jumps
-is no group; that is a question of its own (`did`). The group that is found is then tested and
-checked like one that somebody named. It goes by the name of a column that describes it ("region =
-East"), or else by the names of its units. A headline names four of them at most; below the
-paragraph the report lists all of them. Then the units that are left are asked again: a law
-often comes in waves. Units that changed at another date are no comparison for the others: every
-group, a single unit too, is measured against those that never changed, as far as the search knows,
-and the sentence names who is left out. A change that is only there next to another group that
-changed is none: a note names it, and says next to whom. One unit with a law of its own is too few
-to test the law, but if a yes/no column switches for the group within the interval of its date, and
-not for the others, the paragraph says so. Two waves of about the same size can hide
-each other, since a panel in which groups jump now and then has no quiet years to compare with. In
-500 made-up panels each of 16 units over 20 years in which no group moves, p ≤ .05 comes up in 0.4%
-(independent years), 0.2% (years that carry on), 5.4% (random walks), 10.8% (half of the units jump,
-each at its own date) and 13.0% (three years with four times the noise), and p ≤ .01 in 0.2%, 0.0%,
-1.2%, 5.8% and 3.8% (`benchmarks/run_test_calibration.py`).
+out each on its own if they are asked one by one. `subset` asks once per outcome, as SuDDDS does for
+a treatment: at which date do which units change in the same direction while the rest does not? The
+best set is found by sorting the units by their change (Neill 2012), so no combination is left out.
+The p-value comes from the same panel with its yearly shocks in random order. Where units are seen
+only now and then (states surveyed every other year, half of them in even years), neighbouring
+periods are put together until most units are seen in each. If that leaves fewer than ten periods,
+there is no answer, and the reason is given. A single unit that jumps is no group; that is a
+question of its own (`did`). The group that is found is then tested and checked like one that
+somebody named. It goes by the name of a column that describes it ("region = East"), or else by the
+names of its units. A headline names four of them at most; below the paragraph the report lists all
+of them. Then the units that are left are asked again: a law often comes in waves. Units that
+changed at another date are no comparison for the others: every group, a single unit too, is
+measured against those that never changed, as far as the search knows, and the sentence names who is
+left out. A change that is only there next to another group that changed is none: a note names it,
+and says next to whom. One unit with a law of its own is too few to test the law, but if a yes/no
+column switches for the group within the interval of its date, and not for the others, the paragraph
+says so. Two waves of about the same size can hide each other, since a panel in which groups jump
+now and then has no quiet years to compare with. In 500 made-up panels each of 16 units over 20
+years in which no group moves, p ≤ .05 comes up in 0.4% (independent years), 0.2% (years that carry
+on), 5.4% (random walks), 10.8% (half of the units jump, each at its own date) and 13.0% (three
+years with four times the noise), and p ≤ .01 in 0.2%, 0.0%, 1.2%, 5.8% and 3.8%. In 2,000 panels
+each over 40 years in which half of the units are seen in even years and the others in odd ones, or
+two years in five at random, p ≤ .05 comes up in 0.1% and 0.5%
+(`benchmarks/run_test_calibration.py`).
 
 **Amounts that were there before.** Often there is no group but an amount that was there before. A
 minimum wage bites where many earned little, and a tax on space makes large flats dearer.

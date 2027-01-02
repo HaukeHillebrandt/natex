@@ -248,6 +248,17 @@ def test_two_years_are_too_few():
     assert tests and all(np.isnan(t.p_value) and t.reason for t in tests)
 
 
+def test_what_is_the_same_on_almost_every_day_gets_a_reason():
+    """Nearly all firms told their name. Nothing says then what is usual around a date: there was no
+    p-value, and no word about it."""
+    day = np.arange(_day("2010-01-01"), _day("2020-12-31"))
+    told = np.where(day == day[700], 0.0, 1.0)
+    for feast in FEASTS[:2]:
+        m = around(day, calendars(feast, day, np.random.default_rng(0), 99), values=told)
+        assert np.isnan(m.p_value)
+        assert m.reason == "almost the same on every day: nothing says what is usual"
+
+
 def test_a_feast_that_stays_in_its_season_cannot_be_told_from_it():
     # over five years Ramadan moves by 44 days only: no day of it is far from another Ramadan
     day = np.arange(_day("2020-01-01"), _day("2023-12-31"))
@@ -309,8 +320,11 @@ def test_three_feasts_need_rows_to_expect():
     day = _few_launches(0, a_year=90)
     assert _easter(day)[1].reason.startswith("only 3 of these feasts have rows around them, with "
                                              "fewer than 5 to be expected")
-    many = np.repeat(np.arange(day[0], day[-1]), 2)
-    assert _easter(many)[1].reason is None
+    days = np.arange(day[0], day[-1])
+    many = _easter(np.repeat(days, np.random.default_rng(0).integers(1, 4, days.size)))[1]
+    assert many.reason is None and np.isfinite(many.p_value)
+    always = _easter(np.repeat(days, 2))[1]  # two rows on every day: nothing ever strays
+    assert np.isnan(always.p_value) and always.reason.startswith("almost the same on every day")
     assert _easter(_few_launches(0, years=8, a_year=60))[1].reason is None
 
 

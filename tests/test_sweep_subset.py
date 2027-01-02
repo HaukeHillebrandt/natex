@@ -109,6 +109,37 @@ def test_a_larger_step_of_a_unit_is_no_harder_to_see(effect):
         assert np.median(p) < 0.01 and max(p) < 0.05
 
 
+@pytest.mark.parametrize("moved", [(2, 5, 7), (5,)])
+def test_states_that_are_surveyed_every_other_year_can_be_searched(moved):
+    """Half of the states are seen in even years, the others in odd ones. A window of three years
+    knows nothing about any of them, and it took the answer of all years with it: no p-value, and
+    no word about it. Two years together show every state once."""
+    t, y, unit = panel(np.random.default_rng(1), units=12, periods=24, moved=moved, at=12, effect=5)
+    seen = (t + unit) % 2 == 0
+    found = subset_break(t[seen], y[seen], unit[seen], np.random.default_rng(0),
+                         alone=len(moved) == 1)
+    assert found.p_value < 0.01 and sorted(found.moved) == list(moved) and found.cutoff == 12
+    short = seen & (t >= 6)  # nine pairs of years are too few
+    found = subset_break(t[short], y[short], unit[short], np.random.default_rng(0), alone=True)
+    assert np.isnan(found.p_value) and not found.moved.size
+    assert found.reason == "the units are seen too rarely, each in other periods"
+
+
+@pytest.mark.filterwarnings("error")
+def test_few_units_with_many_gaps_get_a_reason():
+    """Too few of twelve units are seen around the same date, in this table or in the shuffled
+    ones. The search divided by a usual size of 0 there."""
+    rng = np.random.default_rng(21)
+    y = rng.normal(size=(12, 24)) + rng.normal(0, 3, (12, 1))
+    unit, t = np.indices(y.shape)
+    seen = rng.random(y.shape) < 0.45
+    for alone in (False, True):
+        found = subset_break(t[seen].astype(float), y[seen], unit[seen], np.random.default_rng(0),
+                             alone=alone)
+        assert np.isnan(found.p_value) and not found.moved.size
+        assert found.reason == "the units are seen too rarely, each in other periods"
+
+
 def test_what_cannot_be_answered_says_why(rng):
     t, y, unit = panel(rng, units=5)
     assert "only 5 units" in subset_break(t, y, unit, rng).reason
